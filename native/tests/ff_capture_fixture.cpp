@@ -10,7 +10,7 @@ namespace {
 constexpr uint64_t startTick = 10000;
 constexpr uint64_t localWuid = 1777;
 constexpr uint64_t initialLife = 73;
-constexpr uint32_t targetEid = 0x2345;
+uint32_t targetEid = 0x2345;
 constexpr uint32_t localEid = 0x7777;
 constexpr uint64_t connection = 17;
 uint64_t tickMs = startTick - 10;
@@ -186,6 +186,9 @@ int main(int argc, char** argv) {
     if (scenario == "melee" || scenario == "missile") {
         contacts = {{0, 1, 2}, {500, 2, 3}, {1000, 3, 4}, {1500, 4, 2}, {2000, 5, 3}};
         for (auto& hit : contacts) hit.missile = scenario == "missile";
+    } else if (scenario == "host-proxy" || scenario == "host-proxy-retired") {
+        targetEid = 0x1C084D;
+        contacts = {{0, 9.36f, 29.76f}, {13000, 6.56f, 29.76f}};
     } else if (scenario == "single") {
         contacts = {{0, 1, 2}};
     } else if (scenario == "boundary") {
@@ -221,7 +224,7 @@ int main(int argc, char** argv) {
     size_t nextContact = 0, nextEffect = 0;
     for (uint64_t at = 0; at <= contacts.back().at + 800; at += 10) {
         tickMs = startTick + at;
-        if (scenario == "native-life" && at == 100) {
+        if ((scenario == "native-life" || scenario == "host-proxy-retired") && at == 100) {
             lifeEdge = tickMs;
             ++lifeProof;
         }
