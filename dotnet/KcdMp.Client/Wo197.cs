@@ -1,6 +1,7 @@
 // Copyright (C) 2026 the Kingdom Come: Together contributors (AUTHORS). SPDX-License-Identifier: GPL-3.0-only
 // GPLv3 section 7 additional terms: NOTICE. This project's own code only; Kingdom Come: Deliverance II and its
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
+using System.Globalization;
 using KcdMp.Wire;
 
 namespace KcdMp.Client;
@@ -117,26 +118,55 @@ public static class Wo197Rules
 
     public static string ClinchPhaseName(byte flags) => (flags & ClinchPhaseMask) switch { ClinchEnter => "enter", ClinchMove => "move", ClinchLeave => "leave", _ => "?" };
 
-    /// <summary>The clinch event's payload: the master row as the RowEvent's row, the slave row as its name (32 hex digits).</summary>
-    public static RowEvent ClinchEvent(uint ms, byte flags, Guid masterRow, Guid slaveRow, string? opponent = null) =>
-        new(ms, flags, masterRow, (slaveRow == Guid.Empty ? "" : slaveRow.ToString("N")) + (ClinchOpponentOk(opponent) ? "|" + opponent : ""));
-
-    /// <summary>The slave row: the name's first 32 characters (WO-202: a "|opponent" may follow).</summary>
-    public static Guid ClinchSlaveRow(RowEvent e)
+    // WO-224 from the upstream 0.65.6-beta tag: keep the existing row envelope and put the optional
+    // FNV-1a name hash after an underscore. Two rows plus a long name cannot fit the 42-byte field.
+    public static RowEvent ClinchEvent(uint ms, byte flags, Guid masterRow, Guid slaveRow, string? opponent = null)
     {
-        string s = e.Name;
-        int bar = s.IndexOf('|');
-        if (bar >= 0) s = s[..bar];
-        return s.Length == 32 && Guid.TryParseExact(s, "N", out var g) ? g : Guid.Empty;
+        string row = slaveRow == Guid.Empty ? "" : slaveRow.ToString("N");
+        string name = ClinchOpponentOk(opponent)
+            ? row + "_" + ClinchNameHash(opponent!).ToString("x8", CultureInfo.InvariantCulture)
+            : row;
+        return new(ms, flags, masterRow, name);
     }
 
-    /// <summary>WO-202 IV.3: the body the sender's player clinched (his engine's own opponent), or null.</summary>
-    public static string? ClinchOpponent(RowEvent e)
+    public static Guid ClinchSlaveRow(RowEvent e)
     {
-        int bar = e.Name.IndexOf('|');
-        if (bar < 0) return null;
-        string n = e.Name[(bar + 1)..];
-        return ClinchOpponentOk(n) ? n : null;
+        ReadOnlySpan<char> row = e.Name.AsSpan();
+        int split = row.IndexOf('_');
+        if (split >= 0) row = row[..split];
+        return row.Length == 32 && Guid.TryParseExact(row, "N", out var guid) ? guid : Guid.Empty;
+    }
+
+    public static uint ClinchOpponentHash(RowEvent e)
+    {
+        ReadOnlySpan<char> field = e.Name.AsSpan();
+        int split = field.IndexOf('_');
+        if (split is not (0 or 32) || field.Length != split + 9) return 0;
+        if (split == 32 && !Guid.TryParseExact(field[..split], "N", out _)) return 0;
+        return uint.TryParse(field[(split + 1)..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint hash)
+            ? hash : 0;
+    }
+
+    // Names admitted by ClinchOpponentOk are ASCII, so these bytes are exactly upstream's UTF-8 bytes.
+    private static uint ClinchNameHash(string name)
+    {
+        uint hash = 2166136261u;
+        foreach (char c in name) hash = unchecked((hash ^ c) * 16777619u);
+        return hash == 0 ? 1u : hash;
+    }
+
+    /// <summary>Only resolve the hint when it identifies a single existing copy. Never guess on a collision.</summary>
+    public static KeyValuePair<string, uint>? ResolveClinchOpponent(uint hash, IEnumerable<KeyValuePair<string, uint>> copies)
+    {
+        if (hash == 0) return null;
+        KeyValuePair<string, uint>? match = null;
+        foreach (var copy in copies)
+        {
+            if (!ClinchOpponentOk(copy.Key) || ClinchNameHash(copy.Key) != hash) continue;
+            if (match is not null) return null;
+            match = copy;
+        }
+        return match is { Value: not 0 } ? match : null;
     }
 
     private static bool ClinchOpponentOk(string? n) =>

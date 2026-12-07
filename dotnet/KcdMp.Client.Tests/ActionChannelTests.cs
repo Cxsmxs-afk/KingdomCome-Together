@@ -58,6 +58,29 @@ public class ActionChannelTests
         Assert.Equal("slash", got.AttackTypeName);
     }
 
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 0)]
+    public void Named_clinch_keeps_existing_peer_epoch_and_duplicate_rules(int sender, int receiver)
+    {
+        var outbox = new ActionOutbox(Run);
+        var inbox = new ActionInbox();
+        var row = Wo197Rules.ClinchEvent(47, Wo197Rules.ClinchEnter, Guid.Empty, Guid.Empty, "bandit-long.name");
+        var up = outbox.Build(ActionKind.AvatarClinch, ActionPhase.Commit, row.ToBytes());
+        var inbound = inbox.Accept(Down((byte)sender, up), out var rejection);
+        Assert.Equal(ActionReject.None, rejection);
+        Assert.NotNull(inbound);
+        Assert.Equal(sender, inbound.Value.SourceGhostId);
+        Assert.NotEqual(receiver, inbound.Value.SourceGhostId);
+        Assert.True(RowEvent.TryFromBytes(inbound.Value.Payload, out var decoded));
+        Assert.Equal(row, decoded);
+        Assert.Null(inbox.Accept(Down((byte)sender, up), out _));
+        outbox.BumpEpoch();
+        var next = outbox.Build(ActionKind.AvatarClinch, ActionPhase.Commit, row.ToBytes());
+        Assert.NotNull(inbox.Accept(Down((byte)sender, next), out _));
+        Assert.Null(inbox.Accept(Down((byte)sender, up), out _));
+    }
+
     [Fact]
     public async Task Concurrent_reaction_publishers_get_unique_sequences_of_the_same_kind()
     {

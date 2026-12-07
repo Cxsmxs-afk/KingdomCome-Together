@@ -258,15 +258,18 @@ public class Wo202Tests
         // the field: 4 of the host's clinches reached the joiner and were skipped, "his figure has no opponent body here"
         var slave = Guid.Parse("69b615fd-4fee-3ef7-a02d-4bbca37f88d2");
         var e = Wo197Rules.ClinchEvent(1, 0x05, Guid.NewGuid(), slave, "tvez_man_18");
-        Assert.Equal(slave, Wo197Rules.ClinchSlaveRow(e));
-        Assert.Equal("tvez_man_18", Wo197Rules.ClinchOpponent(e));
-        var old = Wo197Rules.ClinchEvent(1, 0x05, Guid.NewGuid(), slave);   // 0.61.9's form: no opponent
+        Assert.True(RowEvent.TryFromBytes(e.ToBytes(), out var decoded));
+        Assert.Equal(slave, Wo197Rules.ClinchSlaveRow(decoded));
+        var copies = new Dictionary<string, uint> { ["tvez_man_18"] = 73, ["other"] = 99 };
+        Assert.Equal("tvez_man_18", Wo197Rules.ResolveClinchOpponent(Wo197Rules.ClinchOpponentHash(decoded), copies)?.Key);
+        var old = Wo197Rules.ClinchEvent(1, 0x05, Guid.NewGuid(), slave);
         Assert.Equal(slave, Wo197Rules.ClinchSlaveRow(old));
-        Assert.Null(Wo197Rules.ClinchOpponent(old));
+        Assert.Equal(0u, Wo197Rules.ClinchOpponentHash(old));
         var noRows = Wo197Rules.ClinchEvent(1, 0x01, Guid.Empty, Guid.Empty, "tvez_man_18");
-        Assert.Equal(Guid.Empty, Wo197Rules.ClinchSlaveRow(noRows));
-        Assert.Equal("tvez_man_18", Wo197Rules.ClinchOpponent(noRows));
-        Assert.Null(Wo197Rules.ClinchOpponent(Wo197Rules.ClinchEvent(1, 0x01, Guid.Empty, Guid.Empty, "bad name\"")));
+        Assert.True(RowEvent.TryFromBytes(noRows.ToBytes(), out var entered));
+        Assert.Equal(Guid.Empty, Wo197Rules.ClinchSlaveRow(entered));
+        Assert.Equal("tvez_man_18", Wo197Rules.ResolveClinchOpponent(Wo197Rules.ClinchOpponentHash(entered), copies)?.Key);
+        Assert.Equal(0u, Wo197Rules.ClinchOpponentHash(Wo197Rules.ClinchEvent(1, 0x01, Guid.Empty, Guid.Empty, "bad name\"")));
         var p = new byte[8 + 11];
         BitConverter.GetBytes(0x40837u).CopyTo(p, 0); p[4] = p[5] = 255; p[7] = 11;
         System.Text.Encoding.ASCII.GetBytes("tvez_man_18").CopyTo(p, 8);

@@ -124,6 +124,37 @@ public class Wo197Tests
         Assert.Equal(25, Wo197Rules.ClinchGuardType(25, true));
     }
 
+    [Theory]
+    [InlineData("bandit_a", false)]
+    [InlineData("tkop_vrahBandit_5", true)]
+    [InlineData("a_long_entity_name_of_the_games_own_that_never_fits_42_bytes", true)]
+    public void Named_clinch_survives_the_production_row_wire(string opponent, bool move)
+    {
+        Guid master = move ? Guid.NewGuid() : Guid.Empty, slave = move ? Guid.NewGuid() : Guid.Empty;
+        byte flags = move ? (byte)(Wo197Rules.ClinchMove | Wo197Rules.ClinchRows) : Wo197Rules.ClinchEnter;
+        var packet = Wo197Rules.ClinchEvent(47, flags, master, slave, opponent).ToBytes();
+        Assert.True(RowEvent.TryFromBytes(packet, out var received));
+        Assert.Equal(flags, received.Flags);
+        Assert.Equal(master, received.Row);
+        Assert.Equal(slave, Wo197Rules.ClinchSlaveRow(received));
+    }
+
+    [Fact]
+    public void Clinch_hash_resolves_one_copy_but_never_a_collision_or_missing_body()
+    {
+        var named = Wo197Rules.ClinchEvent(7, Wo197Rules.ClinchLeave, Guid.Empty, Guid.Empty, "npc_f4707b80d6c");
+        var other = Wo197Rules.ClinchEvent(7, Wo197Rules.ClinchLeave, Guid.Empty, Guid.Empty, "npc_5d78dc959b3");
+        uint hash = Wo197Rules.ClinchOpponentHash(named);
+        Assert.Equal(0xdbd288fcu, hash);
+        Assert.Equal(hash, Wo197Rules.ClinchOpponentHash(other));
+        Assert.Equal(7u, Wo197Rules.ResolveClinchOpponent(hash, new Dictionary<string, uint> { ["npc_f4707b80d6c"] = 7 })?.Value);
+        Assert.Null(Wo197Rules.ResolveClinchOpponent(hash, new Dictionary<string, uint> { ["npc_f4707b80d6c"] = 7, ["npc_5d78dc959b3"] = 8 }));
+        Assert.Null(Wo197Rules.ResolveClinchOpponent(hash, new Dictionary<string, uint> { ["npc_f4707b80d6c"] = 0 }));
+        Assert.Null(Wo197Rules.ResolveClinchOpponent(hash, new Dictionary<string, uint> { ["unrelated"] = 9 }));
+        Assert.Equal(0u, Wo197Rules.ClinchOpponentHash(named with { Name = "x_dbd288fc" }));
+        Assert.Equal(0u, Wo197Rules.ClinchOpponentHash(named with { Name = "_dbd288f" }));
+    }
+
     [Fact]
     public void ClinchGuardRows_BothHalvesOfOneFamilyAndGuardType()
     {

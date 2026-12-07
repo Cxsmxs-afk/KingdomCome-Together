@@ -29,6 +29,7 @@ public partial class GameBridge
     private readonly ConcurrentDictionary<string, bool> _w197Cat = new(StringComparer.Ordinal);
     private long _w197TickN, _w197RecoilOut, _w197RecoilIn, _w197RecoilPlayed, _w197RecoilNoRow, _w197ClinchOut, _w197ClinchIn, _w197ClinchPlayed,
                  _w197PairAsked, _w197PairPlayed, _w197PairNoVictimRow, _w197PairNoVictim, _w197KnockDown, _w197KnockUp;
+    private long _w197ClinchMalformed;
     private readonly ConcurrentDictionary<byte, byte> _w197PeerFlags = new();
     private readonly ConcurrentDictionary<string, byte> _w197FightFrom = new(StringComparer.Ordinal);   // copy -> the host's ghost that sent its NpcCombat
 
@@ -265,7 +266,13 @@ public partial class GameBridge
 
     private async Task Wo197OnClinchInAsync(InboundAction a, ActionRowCatalog? catalog, CancellationToken ct)
     {
-        if (!RowEvent.TryFromBytes(a.Payload, out var re)) return;
+        if (!RowEvent.TryFromBytes(a.Payload, out var re))
+        {
+            long rejected = Interlocked.Increment(ref _w197ClinchMalformed);
+            if ((rejected & (rejected - 1)) == 0)
+                Console.WriteLine($"MP-ACTION section=inbound ghost={a.SourceGhostId} kind=AvatarClinch dispatch=dropped-malformed len={a.Payload.Length} total={rejected}");
+            return;
+        }
         Interlocked.Increment(ref _w197ClinchIn);
         string gid = a.SourceGhostId.ToString(CultureInfo.InvariantCulture);
         bool master = (re.Flags & Wo197Rules.ClinchMaster) != 0;
@@ -276,11 +283,12 @@ public partial class GameBridge
         // his figure's opponent here (the DLL's read; a copy -- never this player, whose body is his own input's)
         var q = await Wo197PairOpAsync(feid, 0, 0, "", "", ct);
         if (q is not { Ok: true } && Wo197CopyFighting(a.SourceGhostId) is uint cf) q = await Wo197PairOpAsync(feid, cf, 0, "", "", ct);
-        // WO-202 IV.3: the clinch names the body his player clinched (his engine's value): that copy here
-        if (q is not { Ok: true } && W202("recoil_clinch") && Wo197Rules.ClinchOpponent(re) is string on && _npcEntityIds.TryGetValue(on, out uint oe) && oe != 0)
+        // A WO-224 hash is only a fallback hint. The existing native pair check still vets the resolved body.
+        if (q is not { Ok: true } && W202("recoil_clinch") &&
+            Wo197Rules.ResolveClinchOpponent(Wo197Rules.ClinchOpponentHash(re), _npcEntityIds) is { } named)
         {
-            q = await Wo197PairOpAsync(feid, oe, 0, "", "", ct);
-            if (q is { Ok: true }) Console.WriteLine($"{head} opponent={on} (named by the clinch: the copy of the body his player clinched)");
+            q = await Wo197PairOpAsync(feid, named.Value, 0, "", "", ct);
+            if (q is { Ok: true }) Console.WriteLine($"{head} opponent=0x{named.Value:X} source=clinch-hash");
         }
         if (q is not { Ok: true, Payload.Length: >= 4 } qa) { Console.WriteLine($"{head} dispatch=skipped (his figure has no opponent body here)"); return; }
         uint opp = BinaryPrimitives.ReadUInt32LittleEndian(qa.Payload);
