@@ -400,7 +400,7 @@ int spots(const Spot** out, bool force) {
         // A world with no spots is re-walked at most every 30 s, not per call.
         if (force || levelChanged || GetTickCount() - g_cacheAt > 30000) {
             g_cacheAt = GetTickCount();
-            walk();
+            g_count = walk();  // A failed fresh walk retires the previous list as well.
         }
     }
     return g_count;

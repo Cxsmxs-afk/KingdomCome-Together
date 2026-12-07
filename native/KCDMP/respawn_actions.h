@@ -11,6 +11,7 @@
 // with the rest (a respawn without a fade is still a respawn).
 
 #include <cstdint>
+#include <functional>
 #include <cstddef>
 #include "fader_rules.h"
 
@@ -43,7 +44,7 @@ bool teleport_available();
 bool teleport_to_spot(uint64_t spotWuid);
 // XGenAI relocation, with IEntity::SetPos fallback and a ground re-snap.
 // The validated P4 source identifies the one owner of the entire placement.
-bool teleport_player(float x, float y, float z, p4rules::Source source);
+bool teleport_player(float x, float y, float z, p4rules::Source source, const std::function<bool()>& current = {});
 
 // wh_rpg_ExcludePlayerFromTargeting for the knockdown wake-up.
 bool exclude_from_targeting(bool on);

@@ -5,11 +5,16 @@ namespace kcdmp::p4 {
 using p4rules::Context;
 using p4rules::Source;
 struct Placement {
-    bool ok = false, snapped = false, fallHeld = false; int tried = 0;
+    bool groundRejected = false, writeAttempted = false, ok = false, snapped = false, fallHeld = false; int tried = 0;
     float target[3]{}, before[3]{}, after[3]{}, residual = -1;
 };
 // All player teleport policies and writes use this main-thread entry.
 Placement place(const float partner[3], float dist, Context c, bool recovery = false, const float* death = nullptr);
+struct WakeScope {
+    uint64_t generation, sessionEpoch, lifeEdge;
+    bool (*sessionActive)(uint64_t epoch);
+};
+Placement death_wake(const float* partner, Context snapshot, const float* death, WakeScope scope);
 void tick();
 void note_life_edge(const char* why); // main-thread actual down/up edges fence stale challenges
 void invalidate(); // off-main safe: invalidate protection; no engine call

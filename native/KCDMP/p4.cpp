@@ -20,6 +20,8 @@ uint64_t kcdmp_p4_test_now();
 #endif
 #include <windows.h>
 #include <atomic>
+#include <algorithm>
+#include <array>
 #include <cstring>
 #include <random>
 
@@ -123,9 +125,18 @@ void arm_recovery(void* soul) {
     g_until.store(now_ms() + p4rules::kRecoveryMs, std::memory_order_release);
     logf("T3-RECOVERY armed duration_ms=5000 generation=%llu hp_guard=survival mod_damage=blocked vanilla_zero_damage=unverified", static_cast<unsigned long long>(gen));
 }
-Placement place(const float partner[3], float dist, Context c, bool recovery, const float* death) {
+static bool wake_current(const WakeScope& scope) {
+    return scope.generation && scope.generation == generation() && gameplay() &&
+        scope.lifeEdge == life_edge_tick() && scope.sessionActive(scope.sessionEpoch);
+}
+
+static Placement place_checked(const float partner[3], float dist, Context c, bool recovery,
+                               const float* death, const WakeScope* wake, bool gameSpot) {
+    auto current = [&] {
+        return (!wake || wake_current(*wake)) && (gameSpot || ready_context(c));
+    };
     Placement r{};
-    if (!ready_context(c) || !p4rules::finite3(partner) || !std::isfinite(dist) || dist < 0 || dist > 30) {
+    if (!current() || !p4rules::finite3(partner) || !std::isfinite(dist) || dist < 0 || dist > 30) {
         bump(8); logf("T3-TP refused=stale_or_context source=%s generation=%llu deadline=%llu", p4rules::source_name(c.source), static_cast<unsigned long long>(c.generation), static_cast<unsigned long long>(c.deadline)); return r;
     }
     if (!actions::player_position(r.before) || !p4rules::finite3(r.before) || !player_flags(recovery)) { bump(7); return r; }
@@ -147,10 +158,10 @@ Placement place(const float partner[3], float dist, Context c, bool recovery, co
         if (p4rules::distance(ground, partner) > 30.0f) continue;
         std::memcpy(r.target, ground, 12); std::memcpy(originalTarget, input, 12); r.snapped = true; break;
     }
-    if (!r.snapped) { if (refusedDrop) bump(9); logf("T3-TP refused=no_safe_ground source=%s candidates=%d", p4rules::source_name(c.source), r.tried); return r; }
+    if (!r.snapped) { r.groundRejected = true; if (refusedDrop) bump(9); logf("T3-TP refused=no_safe_ground source=%s candidates=%d", p4rules::source_name(c.source), r.tried); return r; }
     // All checks remain immediately adjacent to the actual write. No accepted
     // old deadline or generation is reset by the main queue or ground search.
-    if (!ready_context(c)) { bump(8); return r; }
+    if (!current()) { bump(8); return r; }
     if (!player_flags(recovery)) { bump(7); return r; }
     int beforeFlying = 1;
     if (!npcdrive::living_flying(engine::entity_by_id(0x7777), &beforeFlying)) {
@@ -159,8 +170,10 @@ Placement place(const float partner[3], float dist, Context c, bool recovery, co
     const bool previousLease = g_landing.held;
     r.fallHeld = actions::suppress_fall_damage(true);
     if (!r.fallHeld) { logf("T3-TP refused=fall_guard_unavailable source=%s", p4rules::source_name(c.source)); return r; }
-    if (!ready_context(c)) { if (!previousLease) actions::suppress_fall_damage(false); bump(8); return r; }
-    const bool ran = actions::teleport_player(r.target[0], r.target[1], r.target[2], c.source);
+    if (!current()) { if (!previousLease) actions::suppress_fall_damage(false); bump(8); return r; }
+    r.writeAttempted = true;
+    const std::function<bool()> atWrite = wake ? std::function<bool()>(current) : std::function<bool()>{};
+    const bool ran = actions::teleport_player(r.target[0], r.target[1], r.target[2], c.source, atWrite);
     const bool afterKnown = actions::player_position(r.after);
     r.residual = afterKnown ? p4rules::distance(r.target, r.after) : -1;
     r.ok = ran && afterKnown && r.residual < 1.5f;
@@ -171,10 +184,15 @@ Placement place(const float partner[3], float dist, Context c, bool recovery, co
         if (confirmed) {
             g_lastTpAt = now_ms(); g_lastTpGen = c.generation; g_lastSource = c.source;
             std::memcpy(g_lastTp, r.target, 12); bump(0); bump(source_field(c.source));
-            if (c.source == Source::Respawn && r.ok) { maximum(5, p4rules::distance(r.after, partner)); maximum(6, drops.source); }
+            if (!gameSpot && c.source == Source::Respawn && r.ok) { maximum(5, p4rules::distance(r.after, partner)); maximum(6, drops.source); }
         }
         else logf("T3-TP call_returned_without_confirmed_movement source=%s; not counted as actual teleport", p4rules::source_name(c.source));
     } else if (!previousLease) actions::suppress_fall_damage(false);
+    if (gameSpot) {
+        logf("T3-WAKE game_spot write=%d confirmed=%d target=(%.1f,%.1f,%.1f) residual_m=%.2f",
+             ran, r.ok, r.target[0], r.target[1], r.target[2], r.residual);
+        return r;
+    }
     const uint64_t executed = now_ms();
     const uint64_t age = executed >= c.deadline - p4rules::kFreshMs ? executed - (c.deadline - p4rules::kFreshMs) : 0;
     logf("T3-TP source=%s generation=%llu write=%d ok=%d dist_m=%.3f partner_dist_m=%.3f source_drop_m=%.3f placement_drop_m=%.3f source_dz=%.3f placement_dz=%.3f age_upper_ms=%llu original_target=(%.3f,%.3f,%.3f) target=(%.3f,%.3f,%.3f) residual_3d=%.3f landing=pending_proxy target_combat=peer_snapshot_contract nearby_hostility=unverified",
@@ -182,6 +200,53 @@ Placement place(const float partner[3], float dist, Context c, bool recovery, co
         p4rules::distance(r.before, r.target), p4rules::distance(partner, r.target), drops.source, drops.placement, drops.sourceDz, drops.placementDz,
         static_cast<unsigned long long>(age), originalTarget[0], originalTarget[1], originalTarget[2], r.target[0], r.target[1], r.target[2], r.residual);
     return r;
+}
+Placement place(const float partner[3], float dist, Context c, bool recovery, const float* death) {
+    return place_checked(partner, dist, c, recovery, death, nullptr, false);
+}
+
+Placement death_wake(const float* partner, Context snapshot, const float* death, WakeScope scope) {
+    if (!wake_current(scope) || !p4rules::finite3(death)) {
+        logf("T3-WAKE refused=retired_scope_or_unknown_death_position");
+        return {};
+    }
+    if (partner) {
+        snapshot.source = Source::Respawn;
+        auto result = place_checked(partner, 3, snapshot, true, death, &scope, false);
+        if (result.writeAttempted) return result;
+    } else refused_stale(Source::Respawn);
+
+    if (!wake_current(scope)) { logf("T3-WAKE refused=scope_changed"); return {}; }
+    const hangover::Spot* spots = nullptr;
+    const int count = hangover::spots(&spots, true);
+    struct Candidate { int index; bool preferred; float distance; };
+    std::array<Candidate, hangover::kMaxSpots> candidates{};
+    int used = 0;
+    for (int i = 0; spots && i < count && i < hangover::kMaxSpots; ++i) {
+        const auto& s = spots[i];
+        const float original[] = {s.x, s.y, s.z}, grounded[] = {s.nx, s.ny, s.nz};
+        p4rules::Drops drops;
+        if (!s.wuid || !s.onNavmesh || !p4rules::ground_ok(death, original, grounded, &drops)) continue;
+        const float dx = s.nx - death[0], dy = s.ny - death[1];
+        candidates[used++] = {i, dx*dx + dy*dy >= 100.f*100.f, p4rules::distance(death, grounded)};
+    }
+    std::sort(candidates.begin(), candidates.begin()+used, [](const Candidate& a, const Candidate& b) {
+        if (a.preferred != b.preferred) return a.preferred;
+        return a.distance < b.distance;
+    });
+    for (int i = 0; i < used; ++i) {
+        if (!wake_current(scope)) { logf("T3-WAKE refused=scope_changed"); return {}; }
+        const auto& s = spots[candidates[i].index];
+        const float original[] = {s.x, s.y, s.z};
+        auto result = place_checked(original, 0, {Source::Respawn, 0, scope.generation},
+                                    true, death, &scope, true);
+        if (!result.groundRejected) {
+            if (!result.writeAttempted) logf("T3-WAKE refused=local_player_or_scope_guard");
+            return result;
+        }
+    }
+    logf("T3-WAKE refused=no_safe_game_spot candidates=%d", used);
+    return {};
 }
 void note_damage(void* soul, float hp, const char* source, uint8_t peer) {
     if (hp <= 0 || canonical(soul) != canonical(rttr::read_player_soul())) return;

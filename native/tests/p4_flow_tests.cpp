@@ -27,6 +27,9 @@ float pos[3] = {0,0,10}, groundZ = 10;
 bool writeResult = true, writeMoves = true, writeFar = false, unknownAfter = false, positionKnown = true;
 bool groundKnown = true, changeGenAtProbe = false, lifeAtProbe = false, combatAtProbe = false;
 uint64_t delayAtProbe = 0, delayAtFlag = 0;
+std::array<kcdmp::hangover::Spot, 4> wakeSpots;
+int wakeCount = 0;
+bool session = true, disconnectAtProbe = false, disconnectAtWrite = false, worldAtWrite = false;
 struct Body { float xyz[3]; };
 std::array<Body,8198> world;
 int pass = 0, fail = 0;
@@ -54,7 +57,10 @@ namespace kcdmp::actions {
 uint64_t entity_wuid(void*) { return playerWuid; }
 bool player_position(float* out) { ++positionReads; std::memcpy(out,pos,12); return positionKnown; }
 bool suppress_fall_damage(bool on) { if (!on) ++fallOff; return true; }
-bool teleport_player(float x, float y, float z, p4rules::Source source) {
+bool teleport_player(float x, float y, float z, p4rules::Source source, const std::function<bool()>& current) {
+    if (disconnectAtWrite) session = false;
+    if (worldAtWrite) ++worldGen;
+    if (current && !current()) return false;
     writeSource = source;
     ++writes;
     if (writeMoves) { pos[0] = writeFar ? x + 100 : x; pos[1] = y; pos[2] = z; }
@@ -68,7 +74,9 @@ bool living_flying(void*,int* out) { *out=flying;return physicsKnown && physical
 bool physics_status(void*,PhysicsStatus* out) { *out={};out->present=physicalPresent?1:0;out->living=living?1:0;return physicsKnown; }
 }
 namespace kcdmp::hangover {
+int spots(const Spot** out, bool) { *out = wakeSpots.data(); return wakeCount; }
 bool snap_to_ground(const float* in,float* out,bool) {
+    if (disconnectAtProbe) session = false;
     ++probes;clockMs+=delayAtProbe;delayAtProbe=0;
     if (changeGenAtProbe) { ++worldGen;changeGenAtProbe=false; }
     if (lifeAtProbe) { p4::note_life_edge("fixture-life");lifeAtProbe=false; }
@@ -89,6 +97,36 @@ bool soul_position(void* soul,float* out) { auto* b=static_cast<Body*>(soul);std
 }
 int p4_flow_tests(int* passed) {
     for(size_t i=0;i<world.size();++i) { world[i].xyz[0]=i<8195?10000.0f+static_cast<float>(i):3.0f;world[i].xyz[1]=0;world[i].xyz[2]=10; }
+    const float death[3] = {0,0,10};
+    auto setup = [] {
+        reset(); session = true; disconnectAtProbe = disconnectAtWrite = worldAtWrite = false;
+        wakeCount = 3;
+        for (int i = 0; i < wakeCount; ++i) {
+            auto& s = wakeSpots[i]; s = {}; s.x = s.nx = i == 0 ? 24.f : i == 1 ? 120.f : 100.f;
+            s.z = s.nz = 10; s.onNavmesh = true; s.wuid = i + 1;
+        }
+    };
+    auto wake = [&](const float* peer, bool stale = false) {
+        auto proof = ctx(kcdmp::p4::Source::Respawn);
+        if (stale) proof.deadline = clockMs - 1;
+        return kcdmp::p4::death_wake(peer, proof, death,
+            {worldGen, 1, kcdmp::p4::life_edge_tick(), [](uint64_t){ return session; }});
+    };
+    setup(); wake(nullptr); PCHECK(writes==1 && pos[0]==100, "solo host uses closest spot at least 100 m away");
+    setup(); wake(partner,true); PCHECK(writes==1 && pos[0]==100, "stale peer proof uses local spot, independent of role");
+    setup(); wakeCount=1; wake(nullptr); PCHECK(writes==1 && pos[0]==24, "near spot if none beyond 100 m");
+    setup(); wakeCount=0; wake(nullptr); PCHECK(writes==0,"no game spot: no write");
+    setup(); wake(partner); PCHECK(writes==1 && pos[0]==3,"fresh peer first");
+    setup(); writeMoves=false; wake(partner); PCHECK(writes==1,"unconfirmed physical write never gets a second write");
+    setup(); disconnectAtProbe=true; wake(nullptr); PCHECK(writes==0,"session lost during local probe");
+    setup(); changeGenAtProbe=true; wake(nullptr); PCHECK(writes==0,"world changed during local probe");
+    setup(); float badPeer[3]={0,0,90}; wake(badPeer); PCHECK(writes==1 && pos[0]==100,"unsafe peer ground, safe game spot");
+    setup(); session=false; wake(nullptr); PCHECK(writes==0,"vanilla without session");
+    setup(); disconnectAtWrite=true; wake(nullptr); PCHECK(writes==0,"disconnect at physical writer refuses game spot");
+    setup(); worldAtWrite=true; wake(nullptr); PCHECK(writes==0,"world change at physical writer refuses game spot");
+    setup(); disconnectAtWrite=true; wake(partner); PCHECK(writes==0,"disconnect at partner writer cannot authorize fallback");
+    setup(); writeResult=false; wake(partner); PCHECK(writes==1,"failed return after movement cannot authorize fallback");
+    setup(); wakeSpots[2].onNavmesh=false; wake(nullptr); PCHECK(writes==1 && pos[0]==120,"skip invalid spot");
     reset();auto r=kcdmp::p4::place(partner,3,ctx());
     PCHECK(r.ok && writes==1,"fresh grounded placement actually writes");
     PCHECK(world.size()==8198 && soulScans==0,"8198-soul world fixture never causes a teleport-frame world scan");
@@ -210,5 +248,6 @@ int p4_flow_tests(int* passed) {
     PCHECK(change(lease,true,1,read,write)==Result::Held && changes==1 && lease.previous==0,"repeat placement shares original CVar ownership without rebasing");
     cvar=2;PCHECK(change(lease,false,1,read,write)==Result::Foreign && cvar==2 && changes==1 && !lease.held,"foreign2 is never overwritten on release");
     cvar=0;change(lease,true,1,read,write);PCHECK(change(lease,false,1,read,write)==Result::Restored && cvar==0,"still-owned value restores verified original");
-    if(passed)*passed=pass;return fail;
+    if (passed) *passed = pass;
+    return fail;
 }

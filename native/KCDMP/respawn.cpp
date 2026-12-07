@@ -171,6 +171,8 @@ struct Exec {
     uint32_t fadeToken = 0;
     int   gameOverId = -1;
     DWORD t0 = 0;
+    bool deathPosKnown = false;
+    uint64_t downEdge = 0;
     float deathPos[3]{};
     float wakePos[3]{};
     bool  haveWake = false;
@@ -423,7 +425,8 @@ void start(Kind k, int gameOverId, uint64_t expectedGeneration, uint64_t expecte
     static uint32_t nextFadeToken = 1; if (++nextFadeToken == 0) ++nextFadeToken; g_x.fadeToken = nextFadeToken;
     g_x.gameOverId = gameOverId;
     g_x.t0 = GetTickCount();
-    actions::player_position(g_x.deathPos);
+    g_x.downEdge = p4::life_edge_tick();
+    g_x.deathPosKnown = actions::player_position(g_x.deathPos);
     if (expectedGeneration != p4::generation() || expectedEpoch != g_cancelEpoch.load() || !p4::gameplay() || !g_session.load() || !g_enabled.load()) { g_busy.store(false); return; }
     logf("MP-RESPAWN downed kind=%s at (%.1f, %.1f, %.1f)%s", kind_name(k),
          g_x.deathPos[0], g_x.deathPos[1], g_x.deathPos[2],
@@ -593,7 +596,17 @@ void step_act() {
 
     {
         float partner[3]{}; p4::Context context;
-        if (partner_get(partner, &context)) {
+        const bool havePartner = partner_get(partner, &context);
+        if (k == Kind::Death) {
+            const p4::WakeScope scope{g_x.generation, g_x.sessionEpoch, g_x.downEdge, [](uint64_t epoch) {
+                return g_session.load() && g_enabled.load() && g_cancelEpoch.load() == epoch;
+            }};
+            const auto placed = p4::death_wake(havePartner ? partner : nullptr, context,
+                                               g_x.deathPosKnown ? g_x.deathPos : nullptr, scope);
+            g_x.haveWake = placed.ok;
+            if (placed.ok) std::memcpy(g_x.wakePos, placed.target, 12);
+            else actions::hud_message("No confirmed safe wake placement.");
+        } else if (havePartner) {
             context.source = p4::Source::Respawn;
             const auto placed = p4::place(partner, 3.0f, context, true, g_x.deathPos);
             g_x.haveWake = placed.ok;

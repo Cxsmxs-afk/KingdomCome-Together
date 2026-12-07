@@ -248,10 +248,13 @@ bool entity_world_pos(void* e, float out[3]) {
 }
 
 bool entity_set_pos(void* e, const float pos[3], holders::Holder owner, const char* path) {
+    return entity_set_pos_checked(e, pos, owner, path, {});
+}
+bool entity_set_pos_checked(void* e, const float pos[3], holders::Holder owner, const char* path, const std::function<bool()>& current) {
     const uint32_t eid = entity_id(e);
     if (!eid) return false;
     auto permit = holders::may_place(eid, owner, path);
-    if (!permit) return false;
+    if (!permit || (current && !current())) return false;
     const bool ok = vcall_void(KCDMP_SITE_CALL("engine::entity_set_pos/SetPos"), e, kEntSetPos, pos, 0, false, false);
     // Keep the reservation's write fence if the engine faulted after mutating the entity.
     permit.wrote();

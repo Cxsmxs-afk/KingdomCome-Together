@@ -1190,7 +1190,7 @@ constexpr size_t kXGenTeleport     = 0x3A8;
 
 enum class XGenPlacement { Unavailable, Denied, Written };
 
-XGenPlacement teleport_xgen(const float pos[3], holders::Holder owner, const char* path) {
+XGenPlacement teleport_xgen(const float pos[3], holders::Holder owner, const char* path, const std::function<bool()>& current) {
     void* p = c_player(); void* npc = nullptr;
     if (!p || !vcall(p, kPlayerXGenObject, &npc) || !npc) return XGenPlacement::Unavailable;
     void* fn = vslot(npc, kXGenTeleport);
@@ -1198,26 +1198,28 @@ XGenPlacement teleport_xgen(const float pos[3], holders::Holder owner, const cha
     anchor::Range text{};
     if (!fn || !xg || !anchor::section(xg, ".text", &text) || !text.contains(fn)) return XGenPlacement::Unavailable;
     auto permit = holders::may_place(kLocalPlayerEid, owner, path);
-    if (!permit) return XGenPlacement::Denied;
+    if (!permit || (current && !current())) return XGenPlacement::Denied;
     struct QuatT { float q[4]; float t[3]; } tm = { {0, 0, 0, 1}, {pos[0], pos[1], pos[2]} };
     const bool ok = vcall_void(npc, kXGenTeleport, static_cast<const void*>(&tm), false);
     // The engine may have changed the actor before faulting. Only this path
     // may use the fallback during the current frame.
     permit.wrote();
-    return ok ? XGenPlacement::Written : XGenPlacement::Unavailable;
+    if (ok) return XGenPlacement::Written;
+    // A scoped wake cannot issue a second placement after an uncertain engine call.
+    return current ? XGenPlacement::Denied : XGenPlacement::Unavailable;
 }
 
 // C_Actor ground re-snap (+-1.75 m ray correction), within the same placement.
-void resnap_player(holders::Holder owner, const char* path) {
+void resnap_player(holders::Holder owner, const char* path, const std::function<bool()>& current) {
     void* p = c_player();
     if (!g_resnapArmed || !p) return;
     auto permit = holders::may_place(kLocalPlayerEid, owner, path);
-    if (!permit) return;
+    if (!permit || (current && !current())) return;
     if (vcall_void(p, kActorResnap, false, true)) permit.wrote();
 }
 } // namespace
 
-bool teleport_player(float x, float y, float z, p4rules::Source source) {
+bool teleport_player(float x, float y, float z, p4rules::Source source, const std::function<bool()>& current) {
     using p4rules::Source;
     if (source == Source::Unknown) return false;
     auto owner = holders::Holder::Leash; // JoinPlace, leash/settle, video and scene relocation
@@ -1225,14 +1227,14 @@ bool teleport_player(float x, float y, float z, p4rules::Source source) {
     if (source == Source::Unstuck) owner = holders::Holder::Unstuck;
     const char* path = p4rules::source_name(source);
     const float pos[3] = {x, y, z};
-    const auto result = teleport_xgen(pos, owner, path);
+    const auto result = teleport_xgen(pos, owner, path, current);
     if (result == XGenPlacement::Denied) return false;
     if (result == XGenPlacement::Unavailable) {
         // Last resort, the Framework `goto` shape: IEntity::SetPos with why 0.
-        if (!engine::entity_set_pos(engine::entity_by_id(kLocalPlayerEid), pos, owner, path)) return false;
+        if (!engine::entity_set_pos_checked(engine::entity_by_id(kLocalPlayerEid), pos, owner, path, current)) return false;
     }
     wo179::note_own_teleport();   // WO-179: the relocation watch knows this jump is ours
-    resnap_player(owner, path);
+    resnap_player(owner, path, current);
     return true;
 }
 

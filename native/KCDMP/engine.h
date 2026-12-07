@@ -2,6 +2,7 @@
 // GPLv3 section 7 additional terms: NOTICE. This project's own code only; Kingdom Come: Deliverance II and its
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
 #pragma once
+#include <functional>
 // WO-113: the stock CryEngine services the respawn needs, reached by anchor.
 //
 //   gEnv            lifted out of PlayerModule's C_PlayerModule::ValidateAlcoTeleportPoints
@@ -43,6 +44,7 @@ uint64_t    entity_guid(void* e);
 const char* entity_name(void* e);
 bool        entity_world_pos(void* e, float out[3]);
 bool        entity_set_pos(void* e, const float pos[3], holders::Holder owner, const char* path);
+bool        entity_set_pos_checked(void* e, const float pos[3], holders::Holder owner, const char* path, const std::function<bool()>& current);
 bool        entity_add_flags(void* e, uint32_t flags);
 // LoadGeometry(slot, file, geomName=null, flags). Returns the slot or -1.
 int         entity_load_geometry(void* e, int slot, const char* file, int flags);
