@@ -9,6 +9,8 @@ Ein Koop fühlt sich nur nativ an, wenn die Mod keine Frames frisst, der Partner
 
 Zahlen am H0-Stand `6c8a63e` geprüft. Am aktuellen Tip erneut prüfen.
 
+WO-151 begrenzt Straftatauflösung auf acht geprüfte Kandidaten je 16-ms-Timer-Schritt und eine gemeinsame Kette. Der Radius-Aufruf bleibt ungeteilt. Vergleiche `WO151-CRIME forget ... examined=... batch=8`, `FRAME` und bei Bedarf `MAIN-COST` für Dorf und Stadt.
+
 ## 1. Wo die Zeit hängt (Architektur)
 - **Spiel-Thread (kritisch):** Die DLL hängt sich in `C_ModulesManager::Update` (IAT-Hook, `native/KCDMP/main_thread.cpp:151`, `:259`). Alles dort läuft im Frame des Spiels, bei ~76 fps sind das ~13 ms pro Frame (Live-FRAME 18.11.: `fps=76.9 frame_ms_mean=13.0`).
 - **Vorhandene Budgets, nicht aushebeln:** Pipe-Batches haben eine Obergrenze von `kRequestsPerFrame = 8` und ein Zeitbudget von `kBudgetUs = 2000` µs (`native/KCDMP/wo218_rules.h:25–26`, `:80–81`). Edge-Lanes haben Realtime `1250` µs / 30 Elemente, Bulk `750` µs / 50 Elemente (`native/KCDMP/edge_lanes_rules.h:20–21`, `:105–108`). Die Zeitprüfung greift zwischen Elementen, das erste Element darf laufen. Ein einzelner teurer Handler kann das Budget überschreiten. `MAIN-COST` ordnet ab `kSlowOursUs = 1500` µs die teuerste Einzelaufgabe des Frames zu (`native/KCDMP/main_thread.cpp:101–104`, `:231`).

@@ -429,6 +429,74 @@ do
     check("g: no Lua errors", #ERRS == 0, ERRS[1])
 end
 
+-- Large calls exercise the same live Lua entry point, with the engine message port stubbed.
+do
+    reset(); NOW = 1700
+    for i = 1, 980 do SPHERE[i] = mkEntity("city_" .. i, 1, 0, 0) end
+    KCD2MP_W151Forget(300, "partner-paid")
+    check("g-city: at most 8 of 980 messages in the first tick", #MSGS > 0 and #MSGS <= 8, #MSGS)
+    local peak, passes = 0, 0
+    while #TIMERS > 0 and passes < 160 do
+        passes = passes + 1; NOW = NOW + 0.025
+        local before = #MSGS; runTimers()
+        peak = math.max(peak, #MSGS - before)
+    end
+    check("g-city: the delayed path drains at most 8 messages per tick", peak > 0 and peak <= 8, peak)
+    local unique = {}
+    local duplicates = 0
+    for _, m in ipairs(MSGS) do if unique[m.id] then duplicates = duplicates + 1 end; unique[m.id] = true end
+    check("g-city: all 980 citizens notified exactly once", #MSGS == 980 and duplicates == 0, #MSGS)
+
+    reset(); NOW = 1800
+    for i = 1, 24 do SPHERE[i] = mkEntity("old_city_" .. i, 1, 0, 0) end
+    KCD2MP_W139Session(true, false, true)
+    KCD2MP_W151Forget(300, "partner-paid")
+    KCD2MP_W139Session(false, false, false)
+    local before = #MSGS; runTimers()
+    check("g-city: leaving retires outstanding work", before == 8 and #MSGS == before, #MSGS)
+
+    reset(); NOW = 1900
+    for i = 1, 20 do SPHERE[i] = mkEntity("city_replace_" .. i, 1, 0, 0) end
+    KCD2MP_W151Forget(300, "partner-paid")
+    local original = SPHERE[10]
+    local replacement = mkEntity("city_replace_10", 1, 0, 0)
+    replacement.id = original.id
+    runTimers(); runTimers(); runTimers()
+    local wrong = false
+    for _, m in ipairs(MSGS) do if m.id == original.this.id then wrong = true end end
+    check("g-city: no old message to a recycled body ID", not wrong and #MSGS == 19, #MSGS)
+    reset(); NOW = 2000
+    for i = 1, 16 do SPHERE[i] = mkEntity("city_a_" .. i, 1, 0, 0) end
+    KCD2MP_W151Forget(300, "partner-paid")
+    SPHERE = {}
+    for i = 1, 9 do SPHERE[i] = mkEntity("city_b_" .. i, 1, 0, 0) end
+    KCD2MP_W151Forget(300, "partner-resolved")
+    check("g-city: an overlapping request shares the per-tick allowance", #MSGS == 8, #MSGS)
+    runTimers(); runTimers(); runTimers(); runTimers()
+    check("g-city: both requests still cover their own bodies", #MSGS == 25, #MSGS)
+
+    reset(); NOW = 2100
+    for i = 1, 24 do SPHERE[i] = mkEntity("city_new_crime_" .. i, 1, 0, 0) end
+    KCD2MP_W139Session(false, true, true)
+    KCD2MP_W151Forget(300, "partner-paid")
+    KCD2MP_W139Report("theft", 0, 0, 0, "-", "-", "world")
+    before = #MSGS; runTimers()
+    check("g-city: an old clearance cannot clear a new reported offence", before == 8 and #MSGS == before, #MSGS)
+
+    reset(); NOW = 2200
+    local pausedGuard = mkEntity("city_guard_load", 1, 0, 0)
+    pausedGuard.ctx.crime_isAuthority = true
+    KCD2MP._npcPaused.city_guard_load = NOW
+    SPHERE[1] = pausedGuard
+    for i = 2, 20 do SPHERE[i] = mkEntity("city_before_load_" .. i, 1, 0, 0) end
+    KCD2MP_W151Forget(300, "partner-paid")
+    KCD2MP_W151CancelForget("load", true)
+    before = #MSGS; runTimers()
+    check("g-city: load retires both remaining sends and guard re-pause", before == 8 and #MSGS == before
+        and cmdCount("wh_ai_ResumeNPC city_guard_load") == 1 and cmdCount("wh_ai_PauseNPC city_guard_load") == 0, #MSGS)
+
+end
+
 -- (h) 3.9: doors -- the host's world owns every door. The class-table wraps (AnimDoor's own shape:
 --     DoPlayAnimation is the state change; Lock/Unlock; OnUsed for the player's use).
 do

@@ -7,6 +7,8 @@ description: "Projektkarte für „Kingdom Come: Together“ (KCD2-Koop-Mod). Zu
 
 Stand: H19 auf dem H20-Commit `df301015`, Version `0.65.2` (`VERSION`), Protokoll `Protocol.Version = 10` (`dotnet/KcdMp.Protocol/Protocol.cs:800`). **Vor jeder Nutzung am aktuellen Tip nachprüfen.** Warum: Die Kette ist gestapelt, Zeilen wandern.
 
+**Straftatauflösung (WO-151):** Lua prüft höchstens acht Kandidaten je Timer-Schritt. Laden, Rollenwechsel und neue Straftaten verwerfen offene Löschungen; keine Änderung an Host-Autorität oder Netzwerkformat. [Stadt-Test](../../../docs/BETA-0656-STADT-FREEZE.md)
+
 ## So nutzt du diese Karte
 1. Thema in der Tabelle „Thema → lesen“ suchen und **alle** genannten Dateien gründlich lesen, inklusive Aufrufer und Tests. Warum: passgenauer Code entsteht nur aus dem echten Kontext. Die Karte zeigt, wo du anfangen musst, sie ersetzt das Lesen nicht.
 2. Eine Aussage aus dieser Karte gilt erst, wenn du sie am Code bestätigt hast. Warum: Hier steht nur das Ergebnis einer Prüfung am Tip, kein Beweis für deinen Stand.

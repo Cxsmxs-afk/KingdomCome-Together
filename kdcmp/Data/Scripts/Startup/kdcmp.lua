@@ -4912,6 +4912,7 @@ function KCD2MP_OnChainDeadRestart(key)
     end
     KCD2MP._pauseStats.forgot = (KCD2MP._pauseStats.forgot or 0) + dwells
     if KCD2MP.w131 then KCD2MP.w131.reassert = true end   -- WO-131: re-park on the next sweep
+    if KCD2MP_W151CancelForget then KCD2MP_W151CancelForget("load", true) end
     if KCD2MP_W131ForgetStandIns then pcall(KCD2MP_W131ForgetStandIns, "load:" .. tostring(key)) end   -- WO-200 II.5
     local puppets = 0
     for pname, p in pairs(KCD2MP.npcPuppets or {}) do
@@ -21093,6 +21094,9 @@ function KCD2MP_W139Session(host, joiner, on)
         mp_log(string.format("WO139-SESSION host=%s joiner=%s on=%s shared=%s", tostring(host), tostring(joiner), tostring(on), w.shared and "on" or "off"))
     end
     local wasJoiner = w.joiner
+    if (w.host ~= host or w.joiner ~= joiner or w.on ~= on) and KCD2MP_W151CancelForget then
+        KCD2MP_W151CancelForget("session-changed", false)
+    end
     w.host, w.joiner, w.on = host, joiner, on
     pcall(KCD2MP_W139Install)
     pcall(KCD2MP_W139SkipTimeGate, (host or joiner) and on)
@@ -21175,6 +21179,7 @@ function KCD2MP_W139Report(kind, x, y, z, victim, cls, where)
     local w = KCD2MP.w139
     local side = KCD2MP_W151CrimeReports and KCD2MP_W151CrimeReports()
     if side ~= "joiner" and side ~= "host" then return false end
+    if KCD2MP_W151CancelForget then KCD2MP_W151CancelForget("new-crime", false) end
     x, y, z = tonumber(x) or 0, tonumber(y) or 0, tonumber(z) or 0
     victim = (victim and string.find(tostring(victim), "^[%a][%w_]*$")) and tostring(victim) or "-"
     cls = (cls and string.find(tostring(cls), "^%x%x%x%x%x%x%x%x%-")) and tostring(cls) or "-"
@@ -28652,6 +28657,7 @@ do
         for _, n in ipairs(guardNames or {}) do if #who < 3 then who[#who + 1] = n end end
         if #who == 0 then for _, n in ipairs(civNames or {}) do if #who < 2 then who[#who + 1] = n end end end
         local planted = 0
+        if #who > 0 then KCD2MP_W151CancelForget("new-joint-crime", false) end
         for _, n in ipairs(who) do
             local e = nil
             pcall(function() e = System.GetEntityByName(n) end)
@@ -28690,45 +28696,105 @@ do
         return true
     end
 
-    -- 5.3 (both): the game's own forgetting, to every NPC near this player that can hold a crime of his:
-    -- running brains take it at once; a paused guard copy (a joiner's) gets its brain back for 1.5 s.
+    -- Joint crime: keep the game's own message but never notify a whole city in one update.
+    local W151_FORGET_BATCH, W151_FORGET_DELAY, W151_FORGET_MAX_JOBS = 8, 16, 8
+
+    function KCD2MP_W151CancelForget(why, worldGone)
+        local jobs = W.forgetWork
+        W.forgetWork = nil
+        if worldGone then W.forgetWake = nil end
+        if jobs and #jobs > 0 then
+            mp_log(string.format("WO151-CRIME forget cancelled why=%s jobs=%d", tostring(why), #jobs))
+        end
+    end
+
+    local function w151ForgetOne(e)
+        if not (e and (e.class == "NPC" or e.class == "NPC_Female") and e.this and e.id)
+            or (KCD2MP_W139IsAvatar and KCD2MP_W139IsAvatar(e)) then return false, false end
+        local live = nil
+        pcall(function() live = System.GetEntity(e.id) end)
+        if live ~= e then return false, false end
+        local name, guard = nil, false
+        pcall(function() name = e:GetName() end)
+        local paused = name and KCD2MP._npcPaused and KCD2MP._npcPaused[name]
+        if paused then
+            pcall(function() guard = e.soul:HasScriptContext("crime_isAuthority") == true end)
+            if not guard then return false, false end
+        end
+        local t = nil
+        pcall(function() t = XGenAIModule.MakeTableFromType("crime:forgetCrimesData") end)
+        if not t then return false, false end
+        local woke = false
+        if paused then
+            woke = pcall(KCD2MP_ModBrainCommand, "wh_ai_ResumeNPC " .. name)
+            if woke then
+                W.forgetWake = W.forgetWake or {}
+                local token, id = {}, e.id
+                W.forgetWake[name] = token
+                Script.SetTimer(1500, function()
+                    if not W.forgetWake or W.forgetWake[name] ~= token then return end
+                    W.forgetWake[name] = nil
+                    if KCD2MP._npcPaused and KCD2MP._npcPaused[name] == paused then
+                        local current = nil
+                        pcall(function() current = System.GetEntity(id) end)
+                        if current == e then pcall(KCD2MP_ModBrainCommand, "wh_ai_PauseNPC " .. name) end
+                    end
+                end)
+            end
+        end
+        local sent = pcall(function()
+            t.self = e.this.id
+            XGenAIModule.SendMessageToEntityData(e.this.id, "crime:forgetCrimesData", t)
+        end)
+        return sent, woke
+    end
+
     function KCD2MP_W151Forget(radiusM, why)
         local pp = nil
         pcall(function() pp = player:GetWorldPos() end)
         if not pp then return 0 end
+        local radius = radiusM or 150
+        local jobs = W.forgetWork
+        if jobs and #jobs >= W151_FORGET_MAX_JOBS then
+            mp_log(string.format("WO151-CRIME forget refused why=%s reason=queue-full", tostring(why)))
+            return 0
+        end
         local ents = {}
-        pcall(function() ents = System.GetEntitiesInSphere(pp, radiusM or 150) or {} end)
-        local sent, woke = 0, {}
-        for _, e in ipairs(ents) do
-            if (e.class == "NPC" or e.class == "NPC_Female") and not (KCD2MP_W139IsAvatar and KCD2MP_W139IsAvatar(e)) and e.this then
-                local name = nil
-                pcall(function() name = e:GetName() end)
-                local paused = name and KCD2MP._npcPaused and KCD2MP._npcPaused[name]
-                local guard = false
-                pcall(function() guard = e.soul:HasScriptContext("crime_isAuthority") == true end)
-                if not paused or guard then
-                    if paused then pcall(KCD2MP_ModBrainCommand, "wh_ai_ResumeNPC " .. name); woke[#woke + 1] = name end
-                    local t = nil
-                    pcall(function() t = XGenAIModule.MakeTableFromType("crime:forgetCrimesData") end)
-                    if t then
-                        pcall(function() t.self = e.this.id end)
-                        local ok = pcall(function() XGenAIModule.SendMessageToEntityData(e.this.id, "crime:forgetCrimesData", t) end)
-                        if ok then sent = sent + 1 end
-                    end
-                end
-            end
-        end
-        if #woke > 0 then
-            Script.SetTimer(1500, function()
-                for _, n in ipairs(woke) do
-                    if KCD2MP._npcPaused and KCD2MP._npcPaused[n] then pcall(KCD2MP_ModBrainCommand, "wh_ai_PauseNPC " .. n) end
-                end
-            end)
-        end
+        pcall(function() ents = System.GetEntitiesInSphere(pp, radius) or {} end)
+        local start = jobs == nil
+        if start then jobs = {}; W.forgetWork = jobs end
+        local job = { ents = ents, player = player, i = 1, why = why, radius = radius, sent = 0, woke = 0 }
+        jobs[#jobs + 1] = job
         W.crimeStats.forgets = W.crimeStats.forgets + 1
-        W.crimeStats.forgetNpcs = W.crimeStats.forgetNpcs + sent
-        mp_log(string.format("WO151-CRIME forget why=%s npcs=%d woke_guard_copies=%d radius_m=%.0f -- the game's own crime:forgetCrimesData", tostring(why), sent, #woke, radiusM or 150))
-        return sent
+        local function step()
+            if W.forgetWork ~= jobs then return end
+            local q = jobs[1]
+            if not q then W.forgetWork = nil; return end
+            if q.player ~= player then KCD2MP_W151CancelForget("player-replaced", true); return end
+            for _ = 1, W151_FORGET_BATCH do
+                local e = q.ents[q.i]
+                if not e then break end
+                q.i = q.i + 1
+                local sent, woke = w151ForgetOne(e)
+                if sent then
+                    q.sent = q.sent + 1
+                    W.crimeStats.forgetNpcs = W.crimeStats.forgetNpcs + 1
+                end
+                if woke then q.woke = q.woke + 1 end
+                -- An engine listener can synchronously report a new crime or end this world.
+                if W.forgetWork ~= jobs then return end
+            end
+            if q.i > #q.ents then
+                table.remove(jobs, 1)
+                mp_log(string.format("WO151-CRIME forget why=%s npcs=%d woke_guard_copies=%d radius_m=%.0f examined=%d batch=%d",
+                    tostring(q.why), q.sent, q.woke, q.radius, q.i - 1, W151_FORGET_BATCH))
+            end
+            -- Keep the same chain through the next tick, even after the last job.
+            -- Other clears in this frame queue behind it instead of spending their own 8.
+            Script.SetTimer(W151_FORGET_DELAY, step)
+        end
+        if start then step() end
+        return job.sent
     end
 
     -- ---- Phase 3.2: a living NPC through the quest carry --------------------------------------------------

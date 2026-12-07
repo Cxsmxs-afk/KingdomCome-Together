@@ -7,6 +7,8 @@ description: "Log-Bundles von Lasses Spieltests für „Kingdom Come: Together�
 
 Ziel: Jede Aussage über den Spieltest stützt sich auf **Logzeile + Datei:Zeile im Code**, und die Zeiten stehen in Europe/Berlin. Warum: Nur so lassen sich Fixes und der nächste Zwei-PC-Test darauf aufbauen.
 
+Bei einer Straftatauflösung zeigt `WO151-CRIME forget ... npcs=... examined=... batch=8` den Abschluss der verteilten Lua-Arbeit. `forget cancelled why=load|session-changed|new-crime|new-joint-crime` ist ein Schutzabbruch, keine vollständige Löschung. Hänger nur mit den zeitgleichen `FRAME`-Zeilen beurteilen.
+
 ## 1. Bundle öffnen
 - Ein Bundle ist `<name>.tzst` oder `<name>-partNofM.tzst` (tar + zstd, jede Datei ein eigener Frame, `dotnet/KcdMp.LogPack/Packer.cs`). Entpacken mit `tar --zstd -xf <part>` (so steht es in `MANIFEST.txt`). Vertrauenswürdige Teile aus demselben Bundle zusammen in einen Arbeitsordner entpacken. `MANIFEST.txt`, `BRIEFING.md` und `ERGEBNIS.txt` stehen in Teil 1.
 - Ein Ordner pro PC/Start. Oft bekommst du Ordner mit Hash-Namen, z. B. `837e8bcb157e/`. Warum: Ohne die Zuordnung PC → Rolle sind alle weiteren Schlüsse wertlos.
