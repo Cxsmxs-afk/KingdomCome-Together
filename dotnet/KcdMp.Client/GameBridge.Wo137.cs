@@ -597,23 +597,25 @@ public partial class GameBridge
         await Task.CompletedTask;
     }
 
-    private async Task Wo137OnCheckpointAsync(int part, int nparts, List<Wo137Rules.CheckpointEntry> entries, uint stamp = 0)
+    private async Task Wo137OnCheckpointAsync(int part, int nparts, List<Wo137Rules.CheckpointEntry> entries, uint stamp)
     {
         if (!Wo206Admit(Wo206Cat.Quest, stamp, $"checkpoint part {part}/{nparts}")) return;   // WO-206 E: the host loaded since it was sent
         if (!W137Joiner || !Wo137Active(W151MirrorHolding)) return;
         if (_w137Queue.Count > 0 || !_w137Asked.IsEmpty)
         {
             // not caught up yet: WO-151 3.1 keeps the part for when the queue is empty (was: dropped)
-            if (_w151CatchUp) { _w151CpStash[part] = (nparts, entries, Environment.TickCount64); Interlocked.Increment(ref _w151StashedParts); }
+            if (_w151CatchUp) { _w151CpStash[part] = (nparts, entries, stamp, Environment.TickCount64); Interlocked.Increment(ref _w151StashedParts); }
             return;
         }
         await Wo137CompareCheckpointAsync(part, nparts, entries, stamp);
     }
 
-    private async Task Wo137CompareCheckpointAsync(int part, int nparts, List<Wo137Rules.CheckpointEntry> entries, uint stamp = 0)
+    private async Task Wo137CompareCheckpointAsync(int part, int nparts, List<Wo137Rules.CheckpointEntry> entries, uint stamp)
     {
+        bool CurrentWorld() => Wo206Admit(Wo206Cat.Quest, stamp, $"checkpoint comparison {part}/{nparts}");
+        if (!CurrentWorld()) return;
         var local = await _combat.Wo137ReadStatesAsync(entries.Select(e => e.Path).ToList());
-        if (local is null || local.Count != entries.Count) return;
+        if (local is null || local.Count != entries.Count || !CurrentWorld()) return;
         Interlocked.Increment(ref _w137Checkpoints);
         int mism = 0, fixedN = 0;
         for (int i = 0; i < entries.Count; i++)
@@ -627,6 +629,7 @@ public partial class GameBridge
             // WO-147: only a port known to produce the host's value (the field: "carryingBags SetCart 4->2
             // (the host had 3)" -- the host's last port, not the one for its value).
             string? port = await Wo147CorrectionPortAsync(e.Path, e.Val, null);
+            if (!CurrentWorld()) return;
             // WO-144 4.1: a port that did not land on the host's value last time is not fired again (the
             // field re-ran SetAroundBoulder's consequences every 30 s: 0 -> 3 while the host had 15)
             if (port is not null && Wo144CorrectionSkipped(e.Path, port, e.Val)) continue;

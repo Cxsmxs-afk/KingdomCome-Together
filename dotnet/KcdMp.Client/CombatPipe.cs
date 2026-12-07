@@ -2158,13 +2158,17 @@ public sealed partial class CombatPipe : IAsyncDisposable
 
     // ---- WO-137 (native wo137.h) ---------------------------------------------
 
+    internal Func<byte[], Task<byte[]>>? QuestTestTransport { get; init; }
+
     /// <summary>One WO-137 op: (ok, reason, payload after the 4-byte head), or null when the DLL did not answer.</summary>
     public async Task<(bool Ok, byte Reason, byte[] Payload)?> Wo137Async(byte op, byte[] args, CancellationToken ct = default,
         Func<bool>? beforeWrite = null)
     {
         var p = new byte[1 + args.Length];
         p[0] = op; args.CopyTo(p, 1);
-        var (body, _) = await SendAndAwaitAsync(Wo137, p, Wo137Reply, ct, beforeWrite, exactSequence: beforeWrite is not null);
+        var body = QuestTestTransport is { } transport
+            ? (beforeWrite?.Invoke() != false ? await transport(p) : null)
+            : (await SendAndAwaitAsync(Wo137, p, Wo137Reply, ct, beforeWrite, exactSequence: beforeWrite is not null)).Item1;
         if (body is null || body.Length < 4 || (beforeWrite is not null && body[2] != op)) return null;
         return (body[0] == 1, body[3], body.AsSpan(4).ToArray());
     }

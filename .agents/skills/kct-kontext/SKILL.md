@@ -65,6 +65,8 @@ Ein Koop, der sich nativ anfühlt, auf dem Niveau von Elden Ring Seamless Co-op 
 
 **Clinch-Transport:** Der optionale Gegner-Hinweis in WO-197 nutzt die WO-224-Kodierung aus der öffentlichen Beta: Row plus Unterstrich und 8 Hexstellen. Empfänger binden nur einen eindeutigen bekannten Körper im bestehenden Fallback und lassen die native Paarprüfung unverändert. [Beta-Abgleich](../../../docs/BETA-0656-ABGLEICH.md)
 
+**Quest-Checkpoints:** WO-151 behält beim Zwischenlagern die Empfangsepoche. WO-137 prüft sie beim späteren Vergleich sowie nach den asynchronen Zustands- und Portabfragen. Die Reihenfolge innerhalb einer Welt bleibt offen. [Reader-Reproduktion und Schreibgrenze](../../../docs/QUEST-CHECKPOINT-ORDER.md)
+
 **Dialog:** `ApplyConfirmedDialogVoteAsync` (`GameBridge.Wo204Conv.cs:197`). Mit `WorldSyncEffective` laufen bestätigte Stimmen über den WorldSync-Pfad. Ohne ihn nimmt `Wo204ConvOnVote` die Legacy-Stimme für die Anzeige an (`GameBridge.Wo204Conv.cs:365–367`).
 
 **Live-Avatar (WO-144):** Der Agent nutzt die bestehende `ghostid`-Körperbindung und fragt die native Soul über WO-147 Op 3 ab. GUID-Suffix und aktuelle Körperbindung müssen übereinstimmen. Keine REST-Vollabfrage; die Outfit-Konvergenz wartet auf eine bestätigte Live-Figur. [Beta-Performance-Abnahme](../../../docs/BETA-0656-AVATAR-PERF.md)

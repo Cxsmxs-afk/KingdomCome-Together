@@ -241,7 +241,7 @@ public partial class GameBridge
     private readonly HashSet<int> _w151CpDone = new();
     private bool _w151CpComplete;
     private readonly object _w151CpLock = new();
-    private readonly ConcurrentDictionary<int, (int NParts, List<Wo137Rules.CheckpointEntry> Entries, long AtMs)> _w151CpStash = new();
+    private readonly ConcurrentDictionary<int, (int NParts, List<Wo137Rules.CheckpointEntry> Entries, uint WorldEpoch, long AtMs)> _w151CpStash = new();
     private readonly ConcurrentQueue<QuestChange> _w151HeldAsks = new();
     private readonly ConcurrentDictionary<string, List<int>> _w151Passed = new(StringComparer.Ordinal);
     private long _w151CatchUps, _w151HeldAskSent, _w151HeldAskDropped, _w151PassedVerdicts, _w151StashedParts, _w151SceneDeferred;
@@ -314,7 +314,7 @@ public partial class GameBridge
         {
             if (!_w151CpStash.TryRemove(part, out var p)) continue;
             if (now - p.AtMs > 120_000) continue;   // a newer checkpoint has come since
-            await Wo137CompareCheckpointAsync(part, p.NParts, p.Entries);
+            await Wo137CompareCheckpointAsync(part, p.NParts, p.Entries, p.WorldEpoch);
             if (_w137Queue.Count > 0) break;        // its corrections first; the rest after them
         }
     }
