@@ -70,6 +70,7 @@ public partial class GameBridge
         private readonly (ulong Incarnation, PvpContactWindow Window)[] _received = new (ulong, PvpContactWindow)[256];
         private readonly (ulong Incarnation, PvpLifeState Life, uint RetiredEntity, bool Detached, ulong ObservedTick)[] _targets =
             new (ulong, PvpLifeState, uint, bool, ulong)[256];
+        private readonly ulong[] _nextRosterDiagnostic = new ulong[256];
         private readonly ulong[] _bodyBoundary = new ulong[256];
         private ulong _measurementLife;
         private PvpContactWindow _measurements;
@@ -102,19 +103,27 @@ public partial class GameBridge
             }
         }
 
-        public void NoteTarget(byte ghost, ulong incarnation, uint currentEntity, PvpLifeState life, ulong observedTick)
+        public string? NoteTarget(byte ghost, ulong incarnation, uint currentEntity, PvpLifeState life, ulong observedTick)
         {
+            bool newPeer, proofChanged;
             lock (_received)
             {
                 ref var target = ref _targets[ghost];
-                if (incarnation > target.Incarnation)
+                newPeer = incarnation > target.Incarnation;
+                proofChanged = target.Life.Proof != life.Proof;
+                if (newPeer)
                     target = (incarnation, life, target.Incarnation != 0 && !target.Detached ? currentEntity : 0, false, observedTick);
                 else if (incarnation == target.Incarnation && life.Revision > target.Life.Revision)
                 {
                     target.Life = life;
                     target.ObservedTick = Math.Max(target.ObservedTick, observedTick);
                 }
+                else return null;
+
+                if (observedTick < _nextRosterDiagnostic[ghost]) return null;
+                _nextRosterDiagnostic[ghost] = observedTick + 5000;
             }
+            return $"MP-FF-GUEST-LIFE source=relay-roster peer={ghost} eid=0x{currentEntity:X} tick={observedTick} revision={life.Revision} proof_present={(life.Proof != 0 ? 1 : 0)} proof_changed={(proofChanged ? 1 : 0)} new_peer={(newPeer ? 1 : 0)}";
         }
 
         public (ulong Incarnation, ulong Proof, ulong ObservedTick) FindTarget(byte ghost, uint entity)
@@ -801,7 +810,8 @@ public partial class GameBridge
             (_w213Caps & Protocol.LinkCapPvpLife) == 0 || frame.Length != Protocol.PvpPeerLifeLen ||
             !Protocol.TryReadPvpPeer(frame, out byte ghost, out ulong incarnation, out var life)) return;
         _ghostEntityIds.TryGetValue(ghost.ToString(), out uint currentEntity);
-        scope.Session.NoteTarget(ghost, incarnation, currentEntity, life, (ulong)scope.ReadTick);
+        if (scope.Session.NoteTarget(ghost, incarnation, currentEntity, life, (ulong)scope.ReadTick) is { } diagnostic)
+            Console.WriteLine(diagnostic);
     }
 
     /// <summary>0x45: a partner's friendly-fire hit on our Henry.</summary>

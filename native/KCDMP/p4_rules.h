@@ -6,6 +6,17 @@
 #include <limits>
 
 namespace kcdmp::p4rules {
+inline uint64_t local_life_proof(bool bound, bool gameplay, uint64_t salt, uint64_t revision, const char** source) {
+    const uint64_t proof = bound && gameplay && salt ? salt ^ revision : 0;
+    if (source) {
+        if (!bound) *source = "body-unbound";
+        else if (!gameplay) *source = "authority-not-gameplay";
+        else if (!salt) *source = "salt-unavailable";
+        else *source = proof ? "bound-revision" : "zero-revision-proof";
+    }
+    return proof;
+}
+
 enum class Source : uint8_t { Unknown, Leash, Respawn, Unstuck, Join, LeashSettle, VideoLanding, VideoRollback, SceneNudge };
 constexpr size_t kFields = 19, kStatsBytes = 2 + 9 * kFields;
 constexpr uint64_t kFreshMs = 2000, kRecoveryMs = 5000, kFallMaxMs = 20000, kGroundedMs = 1000;

@@ -148,13 +148,36 @@ std::atomic<uint64_t> c_visualBlocked{0}, c_visualEscape{0};
 
 // ---- the hook's queue (any thread -> main thread) -----------------------------------
 wo155rules::Recipient pvp_scope() {
-    return {p4::generation(), p4::life_edge_tick(), pipe::observation_connection(), p4::gameplay(), p4::pvp_life_proof()};
+    wo155rules::Recipient scope{p4::generation(), p4::life_edge_tick(), pipe::observation_connection(), p4::gameplay()};
+    scope.proof = p4::pvp_life_proof(&scope.proofSource);
+    return scope;
 }
-bool current_pvp_capture(const wo155rules::WatchCapture& capture) {
+bool current_pvp_capture(const wo155rules::WatchCapture& capture, const wo155rules::Recipient& scope, uint64_t load) {
     return capture.tick && !capture.ambiguous && capture.source.proof &&
-        capture.source.matches(pvp_scope(), capture.tick) &&
-        loadsequence::allowed(capture.load, loadsequence::stamp(), loadsequence::Access::Live);
+        capture.source.matches(scope, capture.tick) &&
+        loadsequence::allowed(capture.load, load, loadsequence::Access::Live);
 }
+// Describe the first failed gate from the exact samples used for publication.
+const char* capture_failure(const wo155rules::WatchCapture& c, uint32_t victim, uint64_t measured,
+                            const wo155rules::Recipient& now, uint64_t load) {
+    if (c.victim != victim) return "victim-mismatch";
+    if (c.tick > measured) return "future-capture";
+    if (!c.tick) return "capture-tick-missing";
+    if (c.ambiguous) return "mixed-captures";
+    const auto& from = c.source;
+    if (!from.proof) return "local-proof-missing";
+    if (!from.generation) return "generation-missing";
+    if (!from.connection) return "connection-missing";
+    if (!from.gameplay) return "capture-not-gameplay";
+    if (!now.gameplay) return "measurement-not-gameplay";
+    if (from.generation != now.generation) return "generation-changed";
+    if (from.life != now.life) return "life-edge-changed";
+    if (from.connection != now.connection) return "connection-changed";
+    if (c.tick <= from.life) return "capture-at-or-before-life-edge";
+    if (from.proof != now.proof) return "local-proof-changed";
+    return c.load != load ? "load-stamp-changed" : "load-gate-closed";
+}
+
 struct PvpHit {
     float st, hp;
     wo155rules::WatchCapture capture;
@@ -1137,6 +1160,11 @@ void log_pvp_trace(const PvpTrace& trace) {
          static_cast<unsigned long long>(trace.firstEffectTick), static_cast<unsigned long long>(observed.measuredTick),
          static_cast<unsigned long long>(duration), (trace.flags & 0x02) ? 1u : 0u, trace.final ? "final" : "bounded",
          trace.restoreIncomplete);
+    if (trace.failedCheck)
+        logf("WO121-CAPTURE eid=0x%X capture_tick=%llu check=%s local_proof=%u/%u proof_changed=%u proof_source=%s/%s gameplay=%u/%u proxy=live",
+             trace.victim, static_cast<unsigned long long>(observed.capturedTick), trace.failedCheck,
+             observed.sourceLifeProof != 0, trace.measuredProof, trace.proofChanged, trace.captureProofSource,
+             trace.measuredProofSource, trace.captureGameplay, trace.measuredGameplay);
 }
 
 void tick() {
@@ -1292,15 +1320,34 @@ void tick() {
             const bool damage = w.dh > 0 || w.ds > 0;
             if (damage || !keepWatching || w.pvpRestoreIncomplete) {
                 const auto capture = w.pvp.evidence();
-                const bool current = capture.victim == w.eid && capture.tick <= measuredTick && current_pvp_capture(capture);
+                const auto scope = pvp_scope();
+                const auto load = loadsequence::stamp();
+                const bool current = capture.victim == w.eid && capture.tick <= measuredTick &&
+                    current_pvp_capture(capture, scope, load);
                 const bool send = live && damage && current && g_ff.load() && pvpCount < pvp.size();
                 const auto measurementId = send ? ++g_pvpMeasurementId : 0;
                 const char* result = !live ? "avatar gone, dropped" : !damage ? "no measured loss in this window" :
                     !current ? "dropped (capture scope retired)" : send ? "measured for forwarding" :
                     !g_ff.load() ? "dropped (friendly fire off)" : "dropped (avatar observation capacity)";
-                pipe::queue_pvp_trace({{capture.tick, measuredTick, capture.source.proof, measurementId},
+                PvpTrace trace{{capture.tick, measuredTick, capture.source.proof, measurementId},
                     w.pvpFirstEffectTick, w.eid, w.dh, w.ds, w.landedAt, w.frames, capture.flags, !keepWatching, result,
-                    w.pvpRestoreIncomplete});
+                    w.pvpRestoreIncomplete};
+                if (live && damage && !current) {
+                    // Main-thread only. Keep the detailed line bounded during repeated drops.
+                    static uint64_t lastConnection = 0, nextReport = 0;
+                    if (scope.connection != lastConnection || measuredTick >= nextReport) {
+                        lastConnection = scope.connection;
+                        nextReport = measuredTick + 5000;
+                        trace.failedCheck = capture_failure(capture, w.eid, measuredTick, scope, load);
+                        trace.captureProofSource = capture.source.proofSource;
+                        trace.measuredProofSource = scope.proofSource;
+                        trace.measuredProof = scope.proof != 0;
+                        trace.proofChanged = capture.source.proof != scope.proof;
+                        trace.captureGameplay = capture.source.gameplay;
+                        trace.measuredGameplay = scope.gameplay;
+                    }
+                }
+                pipe::queue_pvp_trace(trace);
                 if (send) pvp[pvpCount++] = {w.ds, w.dh, capture, measuredTick, measurementId};
             }
             if (keepWatching) {
@@ -1359,7 +1406,9 @@ void tick() {
                 bool inHand = true;
                 if (rttr::combat_bool(ps, "HasWeaponInHand", &inHand)) armed = inHand;
             }
-            if (g_ff.load() && current_pvp_capture(h.capture)) {
+            if (g_ff.load()) {
+                const auto scope = pvp_scope();
+                if (!current_pvp_capture(h.capture, scope, loadsequence::stamp())) continue;
                 const wo155rules::Observation observation{h.capture.tick, h.measuredTick, h.capture.source.proof, h.measurementId};
                 const uint8_t flags = h.capture.flags | (armed ? 0 : 0x01);
                 fn(h.capture.victim, h.st, h.hp, flags, h.capture.material, observation, h.capture.source.connection);

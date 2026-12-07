@@ -90,6 +90,10 @@ struct PvpTrace {
     bool final = false;
     const char* result = nullptr; // static reason string
     uint32_t restoreIncomplete = 0;
+    const char* failedCheck = nullptr;
+    const char* captureProofSource = nullptr;
+    const char* measuredProofSource = nullptr;
+    bool measuredProof = false, proofChanged = false, captureGameplay = false, measuredGameplay = false;
 };
 void log_pvp_trace(const PvpTrace& trace);
 

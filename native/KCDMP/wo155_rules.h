@@ -46,6 +46,7 @@ struct Recipient {
     uint64_t connection;
     bool gameplay;
     uint64_t proof = 0;
+    const char* proofSource = "unsampled"; // local diagnostics only, never encoded
     bool matches(Recipient current, uint64_t readTick) const {
         return generation && connection && gameplay && current.gameplay &&
             generation == current.generation && life == current.life &&

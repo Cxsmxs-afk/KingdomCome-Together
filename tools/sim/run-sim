@@ -102,7 +102,7 @@ EOF
         (cd "$native_tmp" && ./ff-capture "$capture") > "$native_tmp/$capture.hex"
         diff -u --strip-trailing-cr "dotnet/KcdMp.Client.Tests/Fixtures/FriendlyFire/$capture.hex" "$native_tmp/$capture.hex"
     done
-    for capture in host-trace-unbound host-trace-wrapper; do
+    for capture in host-trace-unbound host-trace-disabled host-trace-wrapper; do
         (cd "$native_tmp" && ./ff-capture "$capture") > "$native_tmp/$capture.hex"
         test ! -s "$native_tmp/$capture.hex"
     done

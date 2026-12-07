@@ -18,6 +18,7 @@ uint64_t tickMs = startTick - 10;
 int qpcOffsetMs = 0;
 uint64_t loadStamp = 19;
 bool traceReplay = false;
+bool gameplayActive = true;
 std::vector<kcdmp::hits::PvpTrace> measurements;
 uint64_t lifeProof = initialLife;
 uint64_t lifeEdge = startTick - 100;
@@ -130,11 +131,14 @@ void queue_pvp_trace(const hits::PvpTrace& trace) {
 namespace p4 {
 uint64_t generation() { return 1; }
 uint64_t life_edge_tick() { return lifeEdge; }
-uint64_t pvp_life_proof() { return lifeProof; }
+uint64_t pvp_life_proof(const char** source) {
+    constexpr uint64_t salt = 0x100;
+    return p4rules::local_life_proof(lifeProof != 0, gameplayActive, salt, lifeProof ^ salt, source);
+}
 bool protected_player(void*) { return false; }
 void note_damage(void*, float, const char*, uint8_t) {}
 bool pvp_body_matches(void* soul, uint64_t wuid) { return soul == &local && wuid == localWuid; }
-bool gameplay() { return true; }
+bool gameplay() { return gameplayActive; }
 }
 namespace loadsequence { uint64_t stamp() { return loadStamp; } }
 namespace p6 {
@@ -202,9 +206,11 @@ static bool replay_host_trace(std::string_view scenario) {
     constexpr uint32_t otherEid = 0xC002;
     Vitals bystander, replacement;
     const bool overlap = scenario == "host-trace-overlap";
-    const bool missingProof = scenario == "host-trace-unbound";
+    const bool disabled = scenario == "host-trace-disabled";
+    const bool missingProof = scenario == "host-trace-unbound" || disabled;
+    gameplayActive = !disabled;
     const bool replaceWrapper = scenario == "host-trace-wrapper";
-    if (missingProof) lifeProof = 0;
+    if (missingProof && !disabled) lifeProof = 0;
     traceReplay = true;
     kcdmp::hits::g_origMelee = &engine_cause;
     kcdmp::hits::set_pvp_callback(&emit_notice);
@@ -250,6 +256,16 @@ static bool replay_host_trace(std::string_view scenario) {
                 o.measurementId == 0 && std::string_view(m.result) == "avatar gone, dropped";
         }
         const bool dropped = retire || missingProof;
+        // Map hits three and four are less than five seconds apart.
+        const bool detail = dropped && row.capture != samples[3].capture;
+        if ((m.failedCheck != nullptr) != detail) return false;
+        if (detail) {
+            const std::string_view origin = disabled ? "authority-not-gameplay" : missingProof ? "body-unbound" : "bound-revision";
+            if (std::string_view(m.failedCheck) != (retire ? "life-edge-changed" : "local-proof-missing") ||
+                m.captureProofSource != origin || m.measuredProofSource != origin ||
+                m.measuredProof == missingProof || m.proofChanged != retire ||
+                m.captureGameplay == disabled || m.measuredGameplay == disabled) return false;
+        }
         if (std::string_view(m.result) != (dropped ? "dropped (capture scope retired)" : "measured for forwarding")) return false;
         if (m.victim != row.eid || m.firstEffectTick != row.effect || o.capturedTick != row.capture ||
             o.measuredTick != row.measured || m.landedAt != 1 || m.frames != row.frames || m.final != row.final ||
@@ -267,7 +283,7 @@ int main(int argc, char** argv) {
     if (argc != 2) return 2;
     const std::string_view scenario = argv[1];
     if (scenario == "host-trace" || scenario == "host-trace-retired" ||
-        scenario == "host-trace-unbound" || scenario == "host-trace-wrapper" || scenario == "host-trace-overlap")
+        scenario == "host-trace-unbound" || scenario == "host-trace-disabled" || scenario == "host-trace-wrapper" || scenario == "host-trace-overlap")
         return replay_host_trace(scenario) ? 0 : 1;
     std::vector<Contact> contacts;
     if (scenario == "melee" || scenario == "missile") {

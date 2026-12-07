@@ -814,6 +814,22 @@ public sealed class FriendlyFireReceiptIntegrationTests
         return frames;
     }
 
+    [Fact]
+    public void Guest_roster_diagnostic_is_session_scoped_and_never_logs_the_proof()
+    {
+        var session = new GameBridge.PvpContactSession(Stream.Null);
+        var first = new PvpLifeState(1, 987654321);
+        string? line = session.NoteTarget(2, 3, 0xC002, first, 100);
+        Assert.Contains("source=relay-roster peer=2 eid=0xC002", line);
+        Assert.Contains("proof_present=1", line);
+        Assert.DoesNotContain("987654321", line);
+        Assert.Null(session.NoteTarget(2, 3, 0xC002, first, 6000)); // repeated advertisement
+        Assert.Null(session.NoteTarget(2, 3, 0xC002, new(2, 17), 200));
+        Assert.Equal(17UL, session.FindTarget(2, 0xC002).Proof);
+        Assert.Contains("proof_present=0 proof_changed=1", session.NoteTarget(2, 3, 0xC002, new(3, 0), 5100));
+        Assert.Contains("new_peer=1", new GameBridge.PvpContactSession(Stream.Null).NoteTarget(2, 1, 0, first, 101));
+    }
+
     [Theory]
     [InlineData("host-trace", 0, 73UL)]
     [InlineData("host-trace-retired", 1, 74UL)]

@@ -85,10 +85,12 @@ static uint64_t prepare_pvp_salt() {
     }();
     return salt;
 }
-uint64_t pvp_life_proof() {
-    if (!g_pvpBound.load(std::memory_order_acquire) || !gameplay()) return 0;
-    const uint64_t salt = g_pvpSalt.load(std::memory_order_relaxed);
-    return salt ? salt ^ g_pvpLifeRevision.load(std::memory_order_acquire) : 0;
+uint64_t pvp_life_proof(const char** source) {
+    const bool bound = g_pvpBound.load(std::memory_order_acquire);
+    const bool active = bound && gameplay();
+    const uint64_t salt = active ? g_pvpSalt.load(std::memory_order_relaxed) : 0;
+    const uint64_t revision = salt ? g_pvpLifeRevision.load(std::memory_order_acquire) : 0;
+    return p4rules::local_life_proof(bound, active, salt, revision, source);
 }
 bool pvp_body_matches(void* soul, uint64_t wuid) {
     return soul && wuid && g_observedWuid == wuid && g_observedSoul == canonical(soul);
