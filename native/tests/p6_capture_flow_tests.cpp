@@ -46,6 +46,23 @@ int p6_capture_flow_tests(int* passed){
     C6(r.b[18+16]==0x11&&r.b[114+16]==0x11&&r.b[162+16]==0x22,"queued Bow Fire is never relabeled after hand changes to Crossbow");
     C6(r.b[19]==1&&r.b[20]==3&&u64(r.b.data()+2)==gen,"strict native source and known mask are carried");
     reset();step(3);left=0x22;step(3);r=poll();C6(r.b[1]==1&&r.b[18+16]==0x11,"same firing clip plus later hand change cannot invent a second shot or relabel the first");
+    // A still-visible Fire across a world boundary is one observed phase, even if a poll resets the queue.
+    for (const bool pollFirst : {false, true}) {
+        reset();
+        step(1); step(5);
+        r = poll();
+        C6(r.b[1] == 2 && r.b[18] == 1 && r.b[66] == 5, "cancel emits only charge and uncharge");
+        step(1); step(3); step(3);
+        r = poll();
+        C6(r.b[1] == 2 && r.b[18] == 1 && r.b[66] == 3, "new draw emits exactly one fire");
+        ++life;
+        if (pollFirst) poll();
+        step(3);
+        C6(poll().b[1] == 0, "world boundary cannot reissue the previous firing phase");
+        step(2); step(3);
+        r = poll();
+        C6(r.b[1] == 2 && r.b[18] == 2 && r.b[66] == 3, "fresh aim in the new life admits one fire");
+    }
     reset();known=0;left=right=0;step(3);known=3;left=0x44;r=poll();
     C6(r.b[18+1]==0&&r.b[18+2]==0&&r.b[18+16]==0,"unreadable capture stays unknown despite fresh hand before poll");
     uint64_t counts[6]{};t3_counts(counts);C6(counts[2]==1,"unknown hand diagnostic counts actual captured phase");

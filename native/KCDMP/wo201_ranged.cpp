@@ -71,7 +71,7 @@ std::atomic<bool> g_on{false};
 uint8_t g_last=0;bool g_haveLast=false;
 void* g_lastSoul=nullptr;void* g_lastActor=nullptr;
 rangedaim::Block g_aim{};
-bool g_waitForPhaseAfterReplacement = false;
+bool g_waitForNonFiringPhase = false;
 uint64_t g_lastEpoch=0,g_streamEpoch=0,g_lastRead=0;
 constexpr uint64_t kViewRetryMs = 500;
 uint64_t g_lastViewTry = 0;
@@ -84,8 +84,11 @@ std::mutex g_lock;
 p6rules::Queue g_q;
 void stream_reset(uint64_t gen,uint64_t scope,bool identity){
     if(++g_streamEpoch==0)++g_streamEpoch;
+    // Poll and tick can both retire a scope. A Fire already seen before retirement
+    // remains ambiguous until we read a different phase, even across repeated resets.
+    if (identity && g_haveLast && g_last == rangedaim::Firing) g_waitForNonFiringPhase = true;
     g_q.reset(gen,g_streamEpoch);g_haveLast=false;g_lastEpoch=scope;
-    if(identity){g_lastSoul=nullptr;g_lastActor=nullptr;g_holderOk=false;g_aim={};g_waitForPhaseAfterReplacement=false;}
+    if(identity){g_lastSoul=nullptr;g_lastActor=nullptr;g_holderOk=false;g_aim={};}
 }
 
 #ifndef KCDMP_P6_CAPTURE_TEST
@@ -233,7 +236,7 @@ void install() {
 #else
 void install(){g_why="resolved";}
 void set_test_backend(const TestBackend& b){g_test=b;}
-void reset_for_tests(){std::lock_guard<std::mutex> lk(g_lock);g_on=false;g_reset=false;g_q={};g_haveLast=false;g_last=0;g_lastSoul=g_lastActor=nullptr;g_aim={};g_waitForPhaseAfterReplacement=false;g_lastEpoch=g_streamEpoch=g_lastRead=0;g_holderOk=false;c_reads=0;c_changes=0;c_unreadable=0;c_missingActor=0;c_unknownHand=0;g_lastViewTry=g_viewTries=0;g_viewReady=false;g_why="resolved";}
+void reset_for_tests(){std::lock_guard<std::mutex> lk(g_lock);g_on=false;g_reset=false;g_q={};g_haveLast=false;g_last=0;g_lastSoul=g_lastActor=nullptr;g_aim={};g_waitForNonFiringPhase=false;g_lastEpoch=g_streamEpoch=g_lastRead=0;g_holderOk=false;c_reads=0;c_changes=0;c_unreadable=0;c_missingActor=0;c_unknownHand=0;g_lastViewTry=g_viewTries=0;g_viewReady=false;g_why="resolved";}
 #endif
 
 rangedaim::Block sampled_aim(const void* actor) {
@@ -260,7 +263,7 @@ void tick() {
     if (actor != g_lastActor || ps != g_lastSoul) {
         if (g_lastActor || g_lastSoul) {
             stream_reset(gen, epoch, true);
-            g_waitForPhaseAfterReplacement = true;
+            g_waitForNonFiringPhase = true;
         }
         g_lastActor = actor;
         g_lastSoul = ps;
@@ -269,9 +272,9 @@ void tick() {
     const uint8_t phase = sample.phase;
     c_reads.fetch_add(1);
     if (phase == rangedaim::Unreadable) { c_unreadable.fetch_add(1); return; }
-    if (g_waitForPhaseAfterReplacement) {
+    if (g_waitForNonFiringPhase) {
         if (phase == rangedaim::Firing) return; // an in-flight phase of the retired body cannot start a shot
-        g_waitForPhaseAfterReplacement = false;
+        g_waitForNonFiringPhase = false;
     }
 
     const bool readingView = rangedaim::is_hold_phase(phase);
