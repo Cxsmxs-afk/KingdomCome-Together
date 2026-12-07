@@ -65,6 +65,8 @@ Ein Koop, der sich nativ anfühlt, auf dem Niveau von Elden Ring Seamless Co-op 
 
 **Dialog:** `ApplyConfirmedDialogVoteAsync` (`GameBridge.Wo204Conv.cs:197`). Mit `WorldSyncEffective` laufen bestätigte Stimmen über den WorldSync-Pfad. Ohne ihn nimmt `Wo204ConvOnVote` die Legacy-Stimme für die Anzeige an (`GameBridge.Wo204Conv.cs:365–367`).
 
+**Live-Avatar (WO-144):** Der Agent nutzt die bestehende `ghostid`-Körperbindung und fragt die native Soul über WO-147 Op 3 ab. GUID-Suffix und aktuelle Körperbindung müssen übereinstimmen. Keine REST-Vollabfrage; die Outfit-Konvergenz wartet auf eine bestätigte Live-Figur. [Beta-Performance-Abnahme](../../../docs/BETA-0656-AVATAR-PERF.md)
+
 **Outfit (H4):** Der Agent hält je Figur das jüngste Ziel und wartet bei aktueller gezogener oder unbestätigter Hand. Eine neue, an Körper, Handrevision, Session und Pipe gebundene native Leermeldung setzt den vorhandenen Abgleich fort. Lua prüft vor Create und Equip erneut den Körper, die Revision und beide Hand-Slots. [Outfit und Pendelzustände](../../../docs/LANE1-BOGEN-HANDS.md#übergabe-an-h4)
 
 **Partnermarker (W5):** Der Host-Agent reserviert die Farben anhand des Relay-Rosters und verteilt die Tabelle über `W164MarkNote`. Ein Gast lässt beim Host-Hold die bestätigten Slots bestehen. Neue Tabellen gelten nur vom bestätigten Host und erweitern die bisherigen Reservierungen. [Markerfarben und Testgrenzen](../../../docs/CODEX_LANE_3_marker.md)

@@ -3022,7 +3022,8 @@ public partial class GameBridge(ClientConfig config)
         lock (applied) { applied.Clear(); applied.UnionWith(targetSet); }
 
         await Wo201FigurePropCheckAsync(ghostId, targetSet);   // WO-201 B11: a shown weapon prop goes when the partner no longer has it
-        await Wo144EnsureLiveSoulAsync(ghostId);   // WO-144 2.1: reads and writes go to the live avatar's own soul
+        if (!await Wo144EnsureLiveSoulAsync(ghostId, ct) || !Wo214OutfitCurrent(ghostId, outfitStamp))
+            return;   // WO-144: try on the next outfit heartbeat, not on a saved soul with the same name
         var actual = await ReadGhostSetAsync(soulName, ct);
         if (actual is not null) actual = Wo144WithoutLights(actual);
         if (actual is null)

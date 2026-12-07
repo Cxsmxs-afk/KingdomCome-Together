@@ -335,55 +335,85 @@ public partial class GameBridge
 
     // ---------------------------------------------------------------- 2.1: the live avatar's own soul
 
-    private readonly ConcurrentDictionary<byte, long> _w144LiveSoulAskedMs = new();
-    private long _w144LiveSoulsMapped;
+    private readonly object _w144LiveSoulGate = new();
+    private readonly Dictionary<byte, long> _w144LiveSoulAskedMs = new();
+    private readonly Dictionary<byte, object> _w144LiveSoulPending = new();
+    private long _w144LiveSoulMisses;
 
-    /// <summary>
-    /// An avatar's REST calls go to SoulsByName/kcd2mp_N unless its live soul is known. A world saved
-    /// while a partner was connected keeps that avatar's soul, and SoulsByName then answers with the
-    /// saved one (observed on a joiner: a second kcd2mp_0 far away, in a villager's preset; 0.42.0
-    /// dressed it and the partner stayed naked). The mod is asked (once per 10 s while unknown) for
-    /// the live avatar's entity key; <see cref="Wo144OnAvatarKeyAsync"/> maps the name to that soul.
-    /// </summary>
-    private async Task Wo144EnsureLiveSoulAsync(byte ghostId)
+    /// <summary>Do not dress a saved soul registered under the same name while the live avatar is unbound.</summary>
+    private async Task<bool> Wo144EnsureLiveSoulAsync(byte ghostId, CancellationToken ct)
     {
         var http = _httpForMenu;
-        if (http is null || http.LiveSouls.ContainsKey($"kcd2mp_{ghostId}")) return;
-        long now = Environment.TickCount64;
-        if (_w144LiveSoulAskedMs.TryGetValue(ghostId, out long at) && now - at < 10_000) return;
-        _w144LiveSoulAskedMs[ghostId] = now;
+        if (http is null) return false;
+        string name = $"kcd2mp_{ghostId}";
+        lock (_w144LiveSoulGate)
+        {
+            if (http.LiveSouls.ContainsKey(name)) return true;
+            long now = Environment.TickCount64;
+            if (_w144LiveSoulAskedMs.TryGetValue(ghostId, out long at) && now - at < 10_000) return false;
+            _w144LiveSoulAskedMs[ghostId] = now;
+        }
         await ExecLuaAsync($"if KCD2MP_W144AvatarKey then KCD2MP_W144AvatarKey(\"{ghostId}\") end");
-        // the answer comes as a mod line; this outfit waits for it (up to 2 s) so that even the first
-        // read and write go to the live soul, never to a saved one of the same name
-        for (int i = 0; i < 20 && !http.LiveSouls.ContainsKey($"kcd2mp_{ghostId}"); i++) await Task.Delay(100);
+        for (int i = 0; i < 20 && !http.LiveSouls.ContainsKey(name); i++) await Task.Delay(100, ct);
+        return ReferenceEquals(http, _httpForMenu) && http.LiveSouls.ContainsKey(name);
     }
 
-    /// <summary>"w144_avatar id suffix16": the soul whose key ends with the live avatar's entity key.</summary>
-    private async Task Wo144OnAvatarKeyAsync(string? arg)
+    /// <summary>Use the existing local figure binding and verify its native soul against Lua's entity key.</summary>
+    internal async Task Wo144OnAvatarKeyAsync(string? arg, Func<uint, Task<Guid?>>? lookup = null)
     {
         var f = (arg ?? "").Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (f.Length < 2 || !byte.TryParse(f[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte id)) return;
+        if (f.Length != 2 || !byte.TryParse(f[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte id)
+            || f[1].Length != 16 || !ulong.TryParse(f[1], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out _))
+            return;
+
         var http = _httpForMenu;
         if (http is null) return;
         string name = $"kcd2mp_{id}";
-        var keys = await http.ReadSoulKeysAsync();
-        if (keys is null) { Console.WriteLine($"[appearance] ghost {id}: the soul list could not be read -- {name} stays addressed by name (tried again)"); return; }
-        var live = Wo144Rules.SoulsWithEntityKey(keys, f[1]);
-        if (live.Count != 1)
+        FigureBody body;
+        object ticket;
+        lock (_w144LiveSoulGate)
         {
-            Console.WriteLine($"[appearance] ghost {id}: {live.Count} soul(s) carry the avatar's entity key {f[1]} -- {name} stays addressed by name");
-            return;
+            body = Wo214FigureBody(id);
+            if (body.Entity == 0 || http.LiveSouls.ContainsKey(name) || _w144LiveSoulPending.ContainsKey(id)) return;
+            ticket = new();
+            _w144LiveSoulPending[id] = ticket;
         }
-        var byName = await http.ReadGhostSoulGuidAsync(name);
-        http.LiveSouls[name] = live[0];
-        Interlocked.Increment(ref _w144LiveSoulsMapped);
-        _ghostSoulGuidCache.TryRemove(id, out _);   // the WO-17 identity is the live soul's from now on
-        if (byName is Guid bn && bn != live[0])
+
+        string outcome = "not-mapped";
+        long start = Environment.TickCount64;
+        try
         {
-            var other = await http.ReadSoulNameAtAsync(bn);
-            Console.WriteLine($"[appearance] ghost {id}: {name} is another soul too (a saved one at {other?.Position ?? "?"}) -- every read and write goes to the live avatar's soul {live[0].ToString()[..8]}");
+            var result = lookup is null ? await _combat.Wo147SoulGuidOfEidAsync(body.Entity) : await lookup(body.Entity);
+            lock (_w144LiveSoulGate)
+            {
+                if (!ReferenceEquals(_w144LiveSoulPending.GetValueOrDefault(id), ticket)
+                    || !ReferenceEquals(_httpForMenu, http) || Wo214FigureBody(id) != body)
+                    outcome = "stale-binding";
+                else if (result is not Guid soul || soul == Guid.Empty)
+                    outcome = "native-miss";
+                else if (!soul.ToString("N").AsSpan(16).Equals(f[1], StringComparison.OrdinalIgnoreCase))
+                    outcome = "entity-key-mismatch";
+                else
+                {
+                    http.LiveSouls[name] = soul;
+                    _ghostSoulGuidCache.TryRemove(id, out _);
+                    outcome = "bound";
+                }
+            }
         }
-        else Console.WriteLine($"[appearance] ghost {id}: the live avatar's soul {live[0].ToString()[..8]} is the one by name too");
+        catch (Exception ex) { Faults.ReportThrottled("live-avatar-soul", ex); }
+        finally
+        {
+            lock (_w144LiveSoulGate)
+            {
+                if (ReferenceEquals(_w144LiveSoulPending.GetValueOrDefault(id), ticket))
+                    _w144LiveSoulPending.Remove(id);
+            }
+        }
+
+        long misses = outcome == "bound" ? 0 : Interlocked.Increment(ref _w144LiveSoulMisses);
+        if (misses <= 8 || misses % 128 == 0)
+            Console.WriteLine(FormattableString.Invariant($"MP-W144 avatar_soul peer={id} outcome={outcome} elapsed_ms={Environment.TickCount64 - start}"));
     }
 
     /// <summary>A read through the live soul's key failed: that body is gone (a new one took the name) -- found again.</summary>
@@ -396,14 +426,22 @@ public partial class GameBridge
 
     private void Wo144ForgetLiveSoul(byte ghostId)
     {
-        _httpForMenu?.LiveSouls.TryRemove($"kcd2mp_{ghostId}", out _);
-        _w144LiveSoulAskedMs.TryRemove(ghostId, out _);
+        lock (_w144LiveSoulGate)
+        {
+            _w144LiveSoulPending.Remove(ghostId);
+            _w144LiveSoulAskedMs.Remove(ghostId);
+            _httpForMenu?.LiveSouls.TryRemove($"kcd2mp_{ghostId}", out _);
+        }
     }
 
     private void Wo144ForgetLiveSouls()
     {
-        _httpForMenu?.LiveSouls.Clear();
-        _w144LiveSoulAskedMs.Clear();
+        lock (_w144LiveSoulGate)
+        {
+            _w144LiveSoulPending.Clear();
+            _w144LiveSoulAskedMs.Clear();
+            _httpForMenu?.LiveSouls.Clear();
+        }
     }
 
     // ---------------------------------------------------------------- 4.1 corrections that aren't

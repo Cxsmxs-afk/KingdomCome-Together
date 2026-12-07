@@ -665,39 +665,6 @@ public sealed partial class HttpGameTransport(string gameApiBase, int timeoutMs 
     private string SoulPath(string soulName) =>
         LiveSouls.TryGetValue(soulName, out var g) ? $"SoulsByGuid/{g}" : $"SoulsByName/{Uri.EscapeDataString(soulName)}";
 
-    /// <summary>Every soul key (SoulsByGuid, keys only: ~100 KB), or null when the read failed.</summary>
-    public async Task<List<Guid>?> ReadSoulKeysAsync(CancellationToken ct = default)
-    {
-        try
-        {
-            using var link = ProcessorFrameScope.Link(ct);
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(link.Token);
-            cts.CancelAfter(TimeSpan.FromSeconds(10));
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-            var xml = await client.GetStringAsync($"{gameApiBase}/api/rpg/SoulList/SoulsByGuid?depth=1", cts.Token);
-            link.Token.ThrowIfCancellationRequested();
-            ProcessorFrameScope.ThrowIfAbandoned();
-            var keys = new List<Guid>();
-            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(xml, "Key=\"([0-9a-fA-F-]{36})\""))
-                if (Guid.TryParse(m.Groups[1].Value, out var g)) keys.Add(g);
-            return keys;
-        }
-        catch { return null; }
-    }
-
-    /// <summary>A soul's Name and Position by its key (null when the read failed).</summary>
-    public async Task<(string Name, string Position)?> ReadSoulNameAtAsync(Guid key, CancellationToken ct = default)
-    {
-        try
-        {
-            var xml = await GetStringAsync($"{gameApiBase}/api/rpg/SoulList/SoulsByGuid/{key}?depth=1&exclude=DerivedStatsByName,Buffs,Roles,StaticData,PersistentData,Archetype,Inventory,CombatSoul,CompanionManager,EquipmentManager,FactionNode,SoulClass,SocialClass,StormDebug", ct);
-            var n = System.Text.RegularExpressions.Regex.Match(xml, "Name=\"([^\"]*)\"");
-            var p = System.Text.RegularExpressions.Regex.Match(xml, "Position=\"([^\"]*)\"");
-            return (n.Success ? n.Groups[1].Value : "", p.Success ? p.Groups[1].Value : "");
-        }
-        catch { return null; }
-    }
-
     // -------------------------------------------------------------------------
     // Appearance (WO-9)
     // -------------------------------------------------------------------------
