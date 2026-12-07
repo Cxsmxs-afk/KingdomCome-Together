@@ -95,7 +95,7 @@ public partial class GameBridge
     {
         lock (_questOrderGate)
         {
-            if (world != _w206.World || ReferenceEquals(_questFailedRelay, _wo122Stream)) return false;
+            if (world != _w206.World || QuestRelayFailed(_wo122Stream)) return false;
             BindQuestOrder(host, world);
             if (!SameQuestStream(series)) return false;
             if (serial != 0 && _questLatest.GetValueOrDefault(path) >= serial) return true;
@@ -148,7 +148,7 @@ public partial class GameBridge
                 proof.PipeRevision == _combat.EdgeConnectionRevision && !proof.PipeStop.IsCancellationRequested &&
                 LoadSequenceWritable && (!LoadSequenceEnabled || (!proof.LoadStop.IsCancellationRequested && proof.LoadGeneration == _worldLoad.Current.Generation)) &&
                 _hostModeKnown && _hostModeFrom == proof.Host && !_wo122Ct.IsCancellationRequested &&
-                !ReferenceEquals(proof.Relay, _questFailedRelay) && ReferenceEquals(proof.Relay, _wo122Stream);
+                !QuestRelayFailed(proof.Relay) && ReferenceEquals(proof.Relay, _wo122Stream);
     }
 
     private void QuestCheckpointDrop(string reason)
@@ -160,13 +160,19 @@ public partial class GameBridge
 
     // One registration per outstanding physical write. Neither the relay nor a peer chooses these names.
     private readonly Dictionary<QuestWriteLease, string> _questWrites = new();
-    private volatile Stream? _questFailedRelay;
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Stream, object> _questFailedRelays = new();
+    private bool QuestRelayFailed(Stream? relay) => relay is not null && _questFailedRelays.TryGetValue(relay, out _);
+
+    private bool QuestPathBusy(string path)
+    {
+        lock (_questOrderGate) return _questWrites.ContainsValue(path);
+    }
 
     private void QuestWriteUncertain(Stream relay)
     {
         // An engine call which already won the commit gate did not return within the pipe deadline.
         // End this exact session instead of admitting its next delta ahead of an uncertain mutation.
-        _questFailedRelay = relay;
+        _questFailedRelays.GetOrCreateValue(relay);
         Console.WriteLine("MP-W137 checkpoint native mutation did not retire in 5 s; its relay session is closed");
         try { relay.Dispose(); }
         catch (IOException ex) { Faults.ReportThrottled("quest-uncertain-relay-close", ex); }
@@ -176,7 +182,7 @@ public partial class GameBridge
     {
         lock (_questOrderGate)
         {
-            if (!current() || _questWrites.Count >= 16) return null;
+            if (!current() || _questWrites.Count >= 16 || QuestPathBusy(path)) return null;
             var proof = _questCurrent!;
             var ticket = new QuestWriteLease(proof.LoadStop, proof.PipeStop, _wo122Ct, () => QuestWriteUncertain(proof.Relay));
             _questWrites.Add(ticket, path);
@@ -184,13 +190,10 @@ public partial class GameBridge
         }
     }
 
-    private void EndQuestWrite(QuestWriteLease ticket)
+    private async Task EndQuestWriteAsync(QuestWriteLease ticket)
     {
-        lock (_questOrderGate)
-        {
-            _questWrites.Remove(ticket);
-            ticket.Dispose();
-        }
+        await ticket.DisposeAsync();
+        lock (_questOrderGate) _questWrites.Remove(ticket);
     }
 
     private void RetireQuestSnapshot()
@@ -213,7 +216,7 @@ public partial class GameBridge
     }
 }
 
-internal sealed class QuestWriteLease : IDisposable
+internal sealed class QuestWriteLease : IAsyncDisposable
 {
     internal readonly byte[] Id = Guid.NewGuid().ToByteArray();
     private readonly Mutex _gate;
@@ -241,6 +244,8 @@ internal sealed class QuestWriteLease : IDisposable
         lock (_lifetime) RevokeLocked();
     }
 
+    private Task _retired = Task.CompletedTask;
+
     private void RevokeLocked()
     {
         if (_permit is null) return;
@@ -248,19 +253,31 @@ internal sealed class QuestWriteLease : IDisposable
         // The main thread only tries the gate, it never waits for the reader.
         _permit.Dispose();
         _permit = null;
-        bool owned;
-        try { owned = _gate.WaitOne(CombatPipe.ReplyDeadline); }
-        catch (AbandonedMutexException) { owned = true; }
-        if (owned) _gate.ReleaseMutex();
-        else _uncertain();
+        if (TryRetire(TimeSpan.Zero)) return;
+        long deadline = Environment.TickCount64 + (long)CombatPipe.ReplyDeadline.TotalMilliseconds;
+        // At most one waiter per lease (16 leases total). Mutex ownership stays on this thread.
+        _retired = Task.Factory.StartNew(() =>
+        {
+            var remaining = TimeSpan.FromMilliseconds(Math.Max(0, deadline - Environment.TickCount64));
+            if (!TryRetire(remaining)) _uncertain();
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
-    public void Dispose()
+    private bool TryRetire(TimeSpan timeout)
     {
-        _load.Dispose();
-        _pipe.Dispose();
-        _relay.Dispose();
+        try { if (!_gate.WaitOne(timeout)) return false; }
+        catch (AbandonedMutexException) { }
+        _gate.ReleaseMutex();
+        return true;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
         Revoke();
+        await _retired.ConfigureAwait(false);
+        await _load.DisposeAsync();
+        await _pipe.DisposeAsync();
+        await _relay.DisposeAsync();
         _gate.Dispose();
     }
 }

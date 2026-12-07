@@ -353,7 +353,7 @@ public partial class GameBridge
         if (!LootMsg.TryDecode(body, out var m)) { Wo137Veto("malformed"); return; }
         if (type == Protocol.QuestHostDown)
         {
-            if (_questFailedRelay is { } failed && ReferenceEquals(failed, _wo122Stream)) return;
+            if (QuestRelayFailed(_wo122Stream)) return;
             if (!W137JoinerSession) { Wo137Veto("host-frame-not-joiner"); return; }
             bool ordered = Wo137Rules.TrySplitQuestOrder(m.Text, out uint world, out Guid series, out string bodyText);
             if (ordered && (world != _w206FrameStamp || world != _w206.World)) { Wo137Veto("quest-origin-world"); return; }
@@ -536,7 +536,7 @@ public partial class GameBridge
     private async Task<Wo208Rules.QuestStep> Wo137ApplyOneAsync(QuestChange c, bool aside = false)
     {
         const Wo208Rules.QuestStep Done = Wo208Rules.QuestStep.Done;
-        if (_questFailedRelay is { } failed && ReferenceEquals(failed, _wo122Stream)) return Done;
+        if (QuestRelayFailed(_wo122Stream)) return Done;
         if (!Wo206Admit(Wo206Cat.Quest, c.WorldEpoch, $"queued host change #{c.Seq} {c.Path}")) return Done;   // WO-206 E: the host loaded since
         if (Wo137Rules.PerMachine(c)) { Wo137Veto("apply-per-machine"); return Done; }
         if (_w154Contest.IsContested(c.Path)) { Wo137Veto("apply-contested"); return Done; }   // WO-154 1: each world's own
@@ -554,13 +554,17 @@ public partial class GameBridge
         if (c.Snapshot is not null && !Current()) { QuestCheckpointDrop("checkpoint-port-superseded"); return Done; }
         CombatPipe.QuestApplied? r;
         if (c.Snapshot is null)
+        {
+            if (QuestPathBusy(c.Path)) return Wo208Rules.QuestStep.NodeWaits;
+            if (QuestRelayFailed(_wo122Stream)) return Done;
             r = await _combat.Wo137ApplyAsync(c.Seq, c.Path, c.Port, mirrorTalker: c.InClosure && W200("s1_route"));
+        }
         else
         {
             var ticket = BeginQuestWrite(c.Path, Current);
             if (ticket is null) { QuestCheckpointDrop("checkpoint-port-expired"); return Done; }
             try { r = await _combat.Wo137CheckpointPortAsync(c, ticket.Id, Current, _wo122Ct); }
-            finally { EndQuestWrite(ticket); }
+            finally { _ = EndQuestWriteAsync(ticket); }
         }
         if (r is not { } a)
         {

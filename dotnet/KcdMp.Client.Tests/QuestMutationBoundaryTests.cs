@@ -139,8 +139,11 @@ public sealed class QuestMutationBoundaryTests
     [Fact]
     public async Task Ordered_checkpoint_timeout_closes_admission_to_an_uncertain_write()
     {
-        bool uncertain = false;
-        using var lease = new QuestWriteLease(default, default, default, () => uncertain = true);
+        var uncertain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var load = new CancellationTokenSource();
+        using var pipe = new CancellationTokenSource();
+        using var relay = new CancellationTokenSource();
+        await using var lease = new QuestWriteLease(load.Token, pipe.Token, relay.Token, () => uncertain.TrySetResult());
         string prefix = "KCT.Q1." + Convert.ToHexString(lease.Id);
         using var acquired = new ManualResetEventSlim();
         using var finish = new ManualResetEventSlim();
@@ -154,12 +157,23 @@ public sealed class QuestMutationBoundaryTests
         try
         {
             Assert.True(acquired.Wait(TimeSpan.FromSeconds(5)));
-            lease.Revoke();
-            Assert.True(uncertain);
+            await Task.WhenAll(Task.Run(load.Cancel), Task.Run(pipe.Cancel), Task.Run(relay.Cancel))
+                .WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.False(uncertain.Task.IsCompleted);
+            await uncertain.Task.WaitAsync(TimeSpan.FromSeconds(8));
             Assert.False(Mutex.TryOpenExisting(prefix + ".permit", out var permit));
             permit?.Dispose();
         }
         finally { finish.Set(); await engine; }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Ordered_checkpoint_reader_remains_live_during_native_commit(bool timeout)
+    {
+        await using var f = await Fixture.OpenAsync(joiner: true);
+        await f.CheckCommitFenceAsync(timeout);
     }
 
     private sealed class Fixture : IAsyncDisposable
@@ -332,6 +346,55 @@ public sealed class QuestMutationBoundaryTests
             await correction;
             Console.WriteLine($"{DateTime.UtcNow:O} in-flight read={duringRead} knownPort={knownPort} final={Vital} writes={Pulses}");
             Assert.Equal((2, 0), (Vital, Pulses));
+        }
+
+        private Action? _atCommit;
+
+        public async Task CheckCommitFenceAsync(bool timeout)
+        {
+            Compete = false;
+            Volatile.Write(ref _vital, 2);
+            Call("Wo147LearnPortValue", State, "SetPrevious", 1, "int");
+            using var release = new ManualResetEventSlim();
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _atCommit = () => { entered.TrySetResult(); release.Wait(_stop.Token); };
+            await SendHostAsync(Protocol.QuestHostCheckpoint, Wo137Rules.CheckpointTexts([new(State, 1, "")]).Single());
+            var queue = (QuestApplyQueue)Get("_w137Queue");
+            while (queue.Count == 0) await Task.Delay(1, _stop.Token);
+            Assert.True(queue.TryPeek(out var correction));
+            var old = Task.Run(() => (Task)Call("Wo137ApplyOneAsync", correction, false));
+            try
+            {
+                await entered.Task.WaitAsync(_stop.Token);
+                var step = new QuestChange(12, QuestChange.FNotify, 1, 2, "SetNext", "int", State, 26) { WorldEpoch = Epochs.World };
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                await SendHostAsync(Protocol.QuestHostChange, Wo137Rules.ChangeText(step));
+                await _host.SendAsync(PositionCodec.BuildPosition(8, 9, 10, 0, false, false, null, 101), _stop.Token);
+                var positions = (IDictionary)Get("_w147PeerPos");
+                while (!positions.Contains(_host.Id) && watch.ElapsedMilliseconds < 1000) await Task.Delay(1);
+                Assert.True(positions.Contains(_host.Id), "movement behind quest commit exceeded 1 s");
+                ((IDictionary)Get("_pingsSent"))[123L] = System.Diagnostics.Stopwatch.GetTimestamp();
+                await _guest.SendAsync(ReplayPeer.Frame(Protocol.Ping, BitConverter.GetBytes(123L)), _stop.Token);
+                while ((long)Get("_w202PingsAtRead") == 0 && watch.ElapsedMilliseconds < 1000) await Task.Delay(1);
+                Assert.True((long)Get("_w202PingsAtRead") > 0, "pong behind quest commit exceeded 1 s");
+                Console.WriteLine($"quest commit held: movement and pong read after {watch.ElapsedMilliseconds} ms");
+                var result = await (Task<Wo208Rules.QuestStep>)Call("Wo137ApplyOneAsync", step, false);
+                Assert.Equal(Wo208Rules.QuestStep.NodeWaits, result);
+                Assert.Equal(0, Pulses);
+                if (timeout)
+                {
+                    while (!(bool)Call("QuestRelayFailed", _guest.Wire)) await Task.Delay(5, _stop.Token);
+                    Assert.False((bool)Call("QuestRelayFailed", _host.Wire));
+                    await _host.BarrierAsync(_stop.Token);
+                    Assert.False(_guest.Wire.CanRead);
+                }
+                release.Set();
+                await old;
+                while ((bool)Call("QuestPathBusy", State)) await Task.Delay(1, _stop.Token);
+                await (Task)Call("Wo137ApplyOneAsync", step, false);
+                Assert.Equal(timeout ? (1, 1) : (2, 2), (Vital, Pulses));
+            }
+            finally { release.Set(); await old; }
         }
 
         public async Task CheckFreshCheckpointAsync(bool knownPort, bool decreasing)
@@ -571,6 +634,7 @@ public sealed class QuestMutationBoundaryTests
                 using var permit = acquired ? Open(".permit") : null;
                 if (checkpoint && permit is null) stale = true;
                 Mutex? Open(string suffix) => Mutex.TryOpenExisting("KCT.Q1." + Convert.ToHexString(body.AsSpan(end)) + suffix, out var mutex) ? mutex : null;
+                if (checkpoint && !stale) { permit!.Dispose(); _atCommit?.Invoke(); }
                 if (!stale)
                 {
                     Interlocked.Increment(ref _pulses);

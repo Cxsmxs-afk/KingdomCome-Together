@@ -272,7 +272,7 @@ public partial class GameBridge
             if (ticket is null) { QuestCheckpointDrop("checkpoint-direct-expired"); continue; }
             CombatPipe.QuestApplied? r;
             try { r = await _combat.Wo137SetValueAsync(Interlocked.Increment(ref _w137Tok), path, m.Host, _wo122Ct, Current, ticket.Id); }
-            finally { EndQuestWrite(ticket); }
+            finally { _ = EndQuestWriteAsync(ticket); }
             bool ok = r is { } rr && Wo137Rules.WriteTook(rr.Result);
             if (ok) Interlocked.Increment(ref _w164QFixOk); else Interlocked.Increment(ref _w164QFixRefused);
             Console.WriteLine(FormattableString.Invariant(
