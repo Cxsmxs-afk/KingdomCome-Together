@@ -23,6 +23,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../../tools/wo121/avatarpeer/VisibleAction.cs" Link="VisibleAction.cs" />
     <Using Include="Xunit" />
     <Using Include="KcdMp.Wire" />
   </ItemGroup>

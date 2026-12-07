@@ -1,0 +1,25 @@
+# T4 visible-action acceptance
+
+Use a disposable local test profile, a matching fork client and relay, a separate save copy, and level ground with three metres of clearance to either side and two metres ahead. The operator chooses a scene before starting the test session. Reserve one lane per actor. To test two actors, prearrange both lanes in that same session. Do not launch other jobs, rerun a bot, or reconnect during the session.
+
+The existing human host loads the test profile first. A second human can observe from another PC. Run the test tool from the host machine with Python 3 and a .NET 8-compatible SDK. The host native log must already exist and be readable. Substitute the actual local path and local relay port. PowerShell example:
+
+```powershell
+$env:KCDMP_TEST_BOT = '1'
+python tools/bothost/bot-joiner --test-bot --role joiner --scenario visible-action-left --bind-log "<host native log>" --port <local-relay-port> --duration 60
+```
+
+For the optional second actor use `visible-action-right` in its own prearranged console. The clock starts independently at each actor’s bind. Match UTC milliseconds and peer IDs across consoles. Synchronize the two PC clocks before recording both screens. Ctrl+C stops the foreground run. A run has a 90-second maximum and a 20-second bind timeout. After an abort, verify proxy removal on both screens before starting a fresh isolated session.
+
+| Scene time | Required event | Record on host and observer screens |
+|---|---|---|
+| Before 0 | Join, verified world, Ready/Resume, fresh native bind for the assigned peer and a nonzero entity ID | One identifiable proxy appears at the host-relative start. An event alone does not certify rendering. |
+| 0–2 s | Stand at host X ±3 metres | Compare the stationary proxy on both screens. |
+| 2–8 s | Walk 2 m along positive world Y, pause 1 s, walk back, pause 1 s | Check both endpoints, facing change, gait and stationary feet. |
+| 8–10 s | One regular T4 attack commit using the existing swing row | Record any swing independently on each screen. |
+| 10–13 s | Stationary crouch | Check held posture on both screens. |
+| 13–15 s and leave | Clear crouch, neutral pose, close peer connection | Both screens return to standing, then remove the proxy. Record leftover bodies or stuck poses. |
+
+**Combat acceptance.** The scene can emit an attack intent. Its T4 interface lacks an authoritative command to acquire a specific NPC target, execute a target-directed attack or reactive block, and return the engine result for that peer and target. For the separate engine test, capture the target identity, authoritative contact/block event, outcome, and matching guest presentation. Mark contact and final receipt unknown until those observations exist. Visible motion, relay delivery and an NPC animation alone do not establish contact. This scene emits no hit or HP commands.
+
+**Cloud check.** Run `dotnet test dotnet/KcdMp.Relay.Tests --filter FullyQualifiedName~T4Bot`. The fixture supplies a synthetic native bind line and observes the real relay. Rendering, collision, NPC AI, actual contact, and Windows packaging require separate acceptance. Keep logs, save files, configuration and captures outside the repository.

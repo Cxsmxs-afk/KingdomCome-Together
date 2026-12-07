@@ -20,14 +20,14 @@ static partial class P
         "stand", "move", "curve", "strafe", "state", "attack", "block_impulse", "hit", "hit_reaction",
         "vitals", "death", "respawned", "ranged", "appearance", "bow_equip", "activity", "ride", "draw", "sheathe"
     };
-    private static readonly string[] BotOptions = ["--test-bot", "--self-test", "--origin", "--bow-class", "--ranged-kind", "--tables-pak", "--duration", "--wire-version", BaselineFlag, DialogFlag];
+    private static readonly string[] BotOptions = ["--bind-log", "--test-bot", "--self-test", "--origin", "--bow-class", "--ranged-kind", "--tables-pak", "--duration", "--wire-version", BaselineFlag, DialogFlag];
     private static readonly string[] BotValueOptions =
-        ["--scenario", "--host", "--port", "--name", "--origin", "--bow-class", "--ranged-kind", "--tables-pak", "--duration", "--wire-version"];
+        ["--bind-log", "--scenario", "--host", "--port", "--name", "--origin", "--bow-class", "--ranged-kind", "--tables-pak", "--duration", "--wire-version"];
 
     private sealed record BotPlan(IReadOnlyList<Step> Steps, double End);
     private sealed record BotContext(byte Host, uint World, (float X, float Y, float Z)? Origin);
     private sealed record BotOptionsParsed(string? Scenario, IPAddress Address, int Port, string Name, TimeSpan Duration,
-        (float X, float Y, float Z)? Origin, string? Tables, Guid RangedClass, RangedWeaponKind RangedKind, string WireVersion, bool DialogVotes);
+        (float X, float Y, float Z)? Origin, string? Tables, Guid RangedClass, RangedWeaponKind RangedKind, string WireVersion, bool DialogVotes, string? BindLog);
     private sealed class BotRoleException() : IOException("Start the host before the T4 joiner.");
 
     private static uint PlannedHostMs(uint start, double seconds) => unchecked(start + (uint)(seconds * 1000));
@@ -76,10 +76,16 @@ static partial class P
         if (!int.TryParse(fields.GetValueOrDefault("--port", "7778"), NumberStyles.None, CultureInfo.InvariantCulture, out int port) ||
             port is < 1 or > 65535)
             throw new FormatException("Invalid relay port.");
-        string name = fields.GetValueOrDefault("--name", "t4-bot-joiner");
+        string? scene = fields.GetValueOrDefault("--scenario");
+        bool visible = VisibleAction.Lane(scene) != 0;
+        string? bindLog = fields.GetValueOrDefault("--bind-log");
+        if (visible != (bindLog != null) || visible && fields.Keys.Any(k => k is "--origin" or "--bow-class" or "--ranged-kind" or "--tables-pak"))
+            throw new FormatException("Visible action requires --bind-log and a fresh host origin.");
+        string name = fields.GetValueOrDefault("--name", visible ? scene! : "t4-bot-joiner");
         if (name.Length is < 1 or > 32 || !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
             throw new FormatException("Bot name requires 1–32 ASCII letters, digits, hyphens or underscores.");
-        double duration = Time(fields.GetValueOrDefault("--duration", "300"));
+        double duration = Time(fields.GetValueOrDefault("--duration", visible ? "60" : "300"));
+        if (visible && duration > 90) throw new FormatException("Visible action has a 90-second hard limit.");
         if (duration is < 1 or > 900) throw new FormatException("Duration must be 1–900 seconds.");
 
         (float X, float Y, float Z)? origin = null;
@@ -100,7 +106,7 @@ static partial class P
         };
         return new(fields.GetValueOrDefault("--scenario"), loopback, port, name, TimeSpan.FromSeconds(duration), origin,
             fields.GetValueOrDefault("--tables-pak"), rangedClass, rangedKind,
-            BotWireVersion(fields.GetValueOrDefault("--wire-version", ReleaseVersionInfo.Wire)), dialog);
+            BotWireVersion(fields.GetValueOrDefault("--wire-version", ReleaseVersionInfo.Wire)), dialog, bindLog);
     }
 
     private static Guid FindBotRangedClass(BotOptionsParsed options)
@@ -253,7 +259,7 @@ static partial class P
             .BuildUp(Protocol.W203Up, Protocol.JoinTargetHost);
 
     private static async Task<BotContext> PrepareBotAsync(NetworkStream stream, byte myId, bool needsOrigin, CancellationToken token,
-        bool dialogOnly = false)
+        bool dialogOnly = false, int offsetX = 3)
     {
         string staging = Directory.CreateTempSubdirectory("kcdmp-t4-").FullName;
         WorldReceiver? receiver = null;
@@ -295,7 +301,7 @@ static partial class P
                 }
                 else if (type == Protocol.Ghost && PositionCodec.TryDecodeGhost(payload, out var ghost) && ghost.GhostId != myId &&
                     !ghost.IsStale && float.IsFinite(ghost.X) && float.IsFinite(ghost.Y) && float.IsFinite(ghost.Z))
-                    positions[ghost.GhostId] = (ghost.X + 3, ghost.Y, ghost.Z);
+                    positions[ghost.GhostId] = (ghost.X + offsetX, ghost.Y, ghost.Z);
                 else if (Protocol.IsJoinDown(type, payload.Length) && payload[1] == myId &&
                     BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(2)) == joinId && payload[0] != myId)
                 {

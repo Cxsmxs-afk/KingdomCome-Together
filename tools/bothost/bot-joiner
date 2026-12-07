@@ -38,6 +38,9 @@ def local_relay(value):
 
 
 def command_line(args, forwarded, parser):
+    named = str(args.scenario) in ("visible-action-left", "visible-action-right")
+    if named != bool(args.bind_log) or named and (args.role != "joiner" or args.legacy):
+        parser.error("Visible action requires --role joiner and --bind-log.")
     if args.test_world_recovery and (args.legacy or args.role != 'host' or os.environ.get('KCDMP_TEST_WORLD_RECOVERY') != '1'):
         parser.error('Recovery mode requires --role host and KCDMP_TEST_WORLD_RECOVERY=1.')
     if args.test_baseline_events and (args.legacy or os.environ.get('KCDMP_TEST_BASELINE_EVENTS') != '1'):
@@ -104,8 +107,10 @@ def command_line(args, forwarded, parser):
         program_args = common
         if args.dialog_votes:
             program_args.append('--dialog-votes')
+        if named:
+            program_args += ['--bind-log', str(args.bind_log.resolve())]
         if args.scenario:
-            program_args += ['--scenario', str(args.scenario.resolve())]
+            program_args += ['--scenario', str(args.scenario if named else args.scenario.resolve())]
         if args.origin is not None:
             program_args += ['--origin', args.origin]
         if args.bow_class is not None:
@@ -137,6 +142,7 @@ def main(argv=None):
     parser.add_argument('--bow-class', help='Ranged item class for the joiner scenario.')
     parser.add_argument('--ranged-kind', choices=('bow', 'crossbow'), help='Typed P6 ranged station for the joiner (default bow).')
     parser.add_argument('--tables-pak', type=Path, help='Tables.pak from the local Modding Tools installation.')
+    parser.add_argument('--bind-log', type=Path, help='Local native host log for a visible-action scene.')
     parser.add_argument('--scenario', type=Path, help='Override the joiner scenario.')
     parser.add_argument('--save', type=Path, help='External test save for the host.')
     parser.add_argument('--world-time', type=float, help='Calendar.GetWorldTime() of the host test save, in world seconds.')

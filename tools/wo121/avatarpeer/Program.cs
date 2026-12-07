@@ -105,7 +105,7 @@ static partial class P
 
     static async Task<int> Main(string[] a)
     {
-        if (!a.Any(BotOptions.Contains)) return await RunAsync(a, null);
+        if (!a.Any(BotOptions.Contains) && VisibleAction.Lane(Arg(a, "--scenario", "")) == 0) return await RunAsync(a, null);
         if (!a.Contains("--test-bot") || Environment.GetEnvironmentVariable(BotEnv) != "1")
         {
             Console.Error.WriteLine("T4 requires --test-bot and KCDMP_TEST_BOT=1.");
@@ -141,7 +141,13 @@ static partial class P
         SkewMs = long.Parse(Arg(a, "--skew-ms", "0"), CultureInfo.InvariantCulture);
         string release = bot?.WireVersion ?? File.ReadAllText(FindUp("VERSION")).Trim();
         var steps = new List<Step>(); double endT = 60;
-        BotPlan? plan = bot is null || bot.DialogVotes ? null : bot.Scenario is string scenario
+        int lane = VisibleAction.Lane(bot?.Scenario);
+        var visible = lane == 0 ? null : new VisibleAction();
+        bool created = false;
+        using var lease = visible is null ? null : new Mutex(false, $"kcdmp-t4-visible-{port}-{lane}", out created);
+        if (lease != null && !created) throw new IOException("Scene lane already active.");
+        using var bindLog = bot?.BindLog is string path ? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete) : null;
+        BotPlan? plan = bot is null || bot.DialogVotes || visible != null ? null : bot.Scenario is string scenario
             ? ReadBotPlan(File.ReadLines(scenario)) : DefaultBotPlan(bot.Origin ?? (0, 0, 0));
         Guid rangedClass = bot is not null && plan?.Steps.Any(step => step.F[0] is "ranged" or "bow_equip") == true
             ? FindBotRangedClass(bot) : Guid.Empty;
@@ -172,6 +178,7 @@ static partial class P
         var (ty, pl) = await ReadPacket(st, hard);
         if (ty != Protocol.Ack || pl.Length == 0) { Console.WriteLine($"PEER refused: 0x{ty:X2} {Encoding.UTF8.GetString(pl)}"); return 1; }
         byte myId = pl[0];
+        bindLog?.Seek(0, SeekOrigin.End);
         BotContext? botContext = null;
         if (bot is not null)
         {
@@ -181,12 +188,15 @@ static partial class P
                 Console.WriteLine($"BOT-T4 role=joiner ready=1 world={context.World} mode=dialog-votes");
                 return await RunBotDialogueAsync(st, myId, context, hard);
             }
-            bool needsOrigin = bot.Scenario is null && !bot.Origin.HasValue;
-            botContext = await PrepareBotAsync(st, myId, needsOrigin, hard);
-            if (needsOrigin) plan = DefaultBotPlan(botContext.Origin!.Value);
-            steps = plan!.Steps.ToList();
-            endT = plan.End;
-            Console.WriteLine($"BOT-T4 role=joiner ready=1 world={botContext.World}");
+            bool needsOrigin = visible != null || bot.Scenario is null && !bot.Origin.HasValue;
+            botContext = await PrepareBotAsync(st, myId, needsOrigin, hard, offsetX: lane == 0 ? 3 : lane * 3);
+            if (visible != null) endT = VisibleAction.Duration;
+            else {
+                if (needsOrigin) plan = DefaultBotPlan(botContext.Origin!.Value);
+                steps = plan!.Steps.ToList();
+                endT = plan.End;
+            }
+            Console.WriteLine($"BOT-T4 role=joiner ready=1 world={botContext.World} peer={myId} utc_ms={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
         }
         int botPoses = 0, botActions = 0, botRanged = 0;
         ulong botRangedEpoch = 1;
@@ -374,7 +384,14 @@ static partial class P
         string? control = Arg(a, "--control", "") is { Length: > 0 } c ? c : null;
         long controlPos = 0; double lastPoll = 0;
         if (control is not null) File.WriteAllText(control, "");
-        while (sw.Elapsed.TotalSeconds < endT)
+        if (visible != null) {
+            var anchor = botContext!.Origin!.Value;
+            await VisibleAction.AwaitBind(bindLog!, myId, async () =>
+                await Emit(PositionCodec.BuildPosition(anchor.X, anchor.Y, anchor.Z, 0, false, false, s2, SenderMs())), reader, hard);
+            Console.WriteLine($"BOT-T4 peer={myId} spawned=native-bind-confirmed render=unverified utc_ms={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
+            sw.Restart();
+        }
+        while (sw.Elapsed.TotalSeconds < endT || visible is { Cleared: false })
         {
             hard.ThrowIfCancellationRequested();
             if (bot is not null && reader.IsCompleted) await reader;
@@ -798,8 +815,22 @@ static partial class P
                     Console.WriteLine(FormattableString.Invariant($"PEER t={t:F1} player_state down={((vitalsFlags & Protocol.PlayerStateFlagUnconscious) != 0 ? 1 : 0)} source_ms={sourceMs}"));
                 sentVitalsFlags = vitalsFlags;
             }
+            var sample = visible?.Advance(t);
+            if (sample is { } pose) {
+                var anchor = botContext!.Origin!.Value;
+                placed = true;
+                (x, y, zBase, z) = (anchor.X, anchor.Y + pose.Offset, anchor.Z, anchor.Z);
+                yaw = pose.Returning ? MathF.PI : 0;
+                speed = pose.Speed;
+                s2 = s2 with { Bits = pose.Phase == "crouch" ? BodyState2Bits.Crouched : BodyState2Bits.None };
+                if (pose.Edge && pose.Phase == "attack") {
+                    var swing = new AttackEvent(SenderMs(), 1, WireZone.UpperRight, 1, 0, BotSwingRow);
+                    await Emit(outbox.Build(ActionKind.Attack, ActionPhase.Commit, swing.ToBytes()));
+                    Console.WriteLine($"BOT-T4 peer={myId} intent=emitted engine-contact-confirmed=unknown npc-target=unknown utc_ms={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
+                }
+            }
             if (!placed || frozen) { await Task.Delay(5, hard); continue; }
-            bool moving = moveUntil > t && speed > 0;
+            bool moving = sample.HasValue ? speed > 0 : moveUntil > t && speed > 0;
             double active = bot is null ? (moving ? dt : 0) : Math.Max(0, Math.Min(moveUntil, t) - Math.Max(moveStart, t - dt));
             if (active > 0)
             {
@@ -826,14 +857,17 @@ static partial class P
             bool changed = lastSent is not BodyState2 l || l != s2;
             bool nonZero = s2.SpeedCm != 0 || s2.Bits != 0;
             bool hb = nonZero && t - lastSentT >= 1.0;
-            bool due = changed || hb;
+            bool due = changed || hb || sample?.Edge == true;
             double period = moving || jumpT0 >= 0 ? 0.030 : 2.0;
             if (t - lastPos >= period || due)
             {
                 lastPos = t;
                 BodyState2? block = due ? s2 : null;
                 if (due) { lastSent = s2; lastSentT = t; }
-                await Emit(PositionCodec.BuildPosition(x, y, z, yaw, riding, false, block, SenderMs()));
+                uint stamp = SenderMs();
+                await Emit(PositionCodec.BuildPosition(x, y, z, yaw, riding, false, block, stamp));
+                if (sample is { Edge: true } edge)
+                    Console.WriteLine($"BOT-T4 scene={bot!.Scenario} peer={myId} phase={edge.Phase} scene_ms={(long)(t*1000)} source_ms={stamp} utc_ms={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
             }
             if (t - lastPing > 2) { lastPing = t; var ping = new byte[11]; ping[0] = Protocol.Ping; BinaryPrimitives.WriteUInt16LittleEndian(ping.AsSpan(1), 8); await Emit(ping); }
             await Task.Delay(5, hard);
@@ -844,6 +878,7 @@ static partial class P
             await reader;
             hard.ThrowIfCancellationRequested();
             if (si != steps.Count || botPoses == 0) throw new IOException("T4 playback did not reach every station.");
+            if (visible != null) Console.WriteLine($"BOT-T4 peer={myId} leave=closing final-engine-receipt=unobserved utc_ms={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
             Console.WriteLine($"BOT-T4 role=joiner complete=1 poses={botPoses} actions={botActions} ranged={botRanged}");
         }
         else Console.WriteLine("PEER done");

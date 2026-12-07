@@ -104,6 +104,97 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
     }
 
     [Fact]
+    public void VisibleAction_samples_absolute_time_and_clears_once_when_late()
+    {
+        var scene = new VisibleAction();
+        Assert.Equal(("walk-out", 1f, 1, false, true), scene.Advance(3));
+        Assert.False(scene.Advance(3).Edge);
+        Assert.Equal(("walk-back", 1f, 1, true, true), scene.Advance(6));
+        Assert.Equal("attack", scene.Advance(8).Phase);
+        Assert.False(scene.Advance(8.5).Edge);
+        Assert.Equal("crouch", scene.Advance(10).Phase);
+        Assert.Equal(("clear", 0f, 0, false, true), scene.Advance(22));
+        Assert.Equal(("clear", 0f, 0, false, false), scene.Advance(8));
+    }
+
+    [Fact]
+    public async Task VisibleAction_requires_a_fresh_matching_complete_native_bind()
+    {
+        using var fixture = new BotFixture();
+        string path = fixture.Write("bind.log", "MP-NPCBIND npc=kcd2mp_2 result=ok eid=0x123\n");
+        using var log = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        log.Seek(0, SeekOrigin.End);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var reader = new TaskCompletionSource();
+        var gate = VisibleAction.AwaitBind(log, 2, () => Task.CompletedTask, reader.Task, limit.Token);
+        await File.AppendAllTextAsync(path, "MP-NPCBIND npc=kcd2mp_12 result=ok eid=0x123\n" +
+            "MP-NPCBIND npc=kcd2mp_2 result=refused eid=0x123\nMP-NPCBIND npc=kcd2mp_2 result=ok eid=0x0\n" +
+            "MP-NPCBIND npc=kcd2mp_2 result=ok eid=0xAB");
+        await Task.Delay(150);
+        Assert.False(gate.IsCompleted);
+        await File.AppendAllTextAsync(path, "\n");
+        await gate;
+    }
+
+    [Theory]
+    [InlineData("visible-action-left", 7f)]
+    [InlineData("visible-action-right", 13f)]
+    public async Task Visible_action_joins_walks_holds_clears_and_leaves(string scene, float laneX)
+    {
+        await WaitForAsync(() => Clients.ReadyClientCount == 0, "Prior test session did not close");
+        await using var host = await Peer.ConnectAsync(relay.TcpPort, "fixture-host");
+        Assert.Equal(new byte[] { 1 }, await host.ReadUntilAsync(Protocol.CombatRole, Wait));
+        using var fixture = new BotFixture();
+        string bindLog = fixture.Write("native.log", "");
+        await using var bot = T4BotTools.Start("AvatarPeer", true, "--test-bot", "--bind-log", bindLog, "--scenario", scene,
+            "--host", "127.0.0.1", "--port", Port, "--duration", "45");
+        byte id = await ResumeBotJoinerAsync(host, bot);
+        bool start = false, outbound = false, inbound = false, held = false, cleared = false;
+        int holds = 0, clears = 0, attacks = 0;
+        var inbox = new ActionInbox();
+        var deadline = Stopwatch.StartNew();
+        while (true)
+        {
+            var (type, payload) = await host.ReadPacketAsync(TimeSpan.FromSeconds(30) - deadline.Elapsed);
+            if (type == Protocol.Disconnect && payload[0] == id) break;
+            if (type == Protocol.ActionDown) {
+                var action = inbox.Accept(payload, out _);
+                Assert.True(inbound && !held);
+                Assert.Equal(ActionKind.Attack, action!.Value.Kind);
+                ++attacks;
+            }
+            if (type != Protocol.Ghost || !PositionCodec.TryDecodeGhost(payload, out var row) ||
+                row.GhostId != id || row.IsStale) continue;
+            Assert.InRange(row.X, laneX - 0.01f, laneX + 0.01f);
+            Assert.InRange(row.Y, 19.99f, 22.01f);
+            Assert.Equal(30f, row.Z);
+            if (!start && row.Y < 20.1f) {
+                await File.AppendAllTextAsync(bindLog, $"MP-NPCBIND npc=kcd2mp_{id} result=ok eid=0x123\n");
+                start = true;
+            }
+            if (start && row.Y > 21.95f) outbound = true;
+            if (outbound && row.Y < 20.05f) inbound = true;
+            if (row.State2 is not { } body) continue;
+            bool crouched = body.Bits.HasFlag(BodyState2Bits.Crouched);
+            if (crouched) {
+                Assert.True(inbound && !cleared);
+                Assert.Equal(0, body.SpeedCm);
+                if (!held) ++holds;
+                held = true;
+            } else if (held && !cleared) {
+                Assert.Equal(0, body.SpeedCm);
+                cleared = true;
+                ++clears;
+            }
+        }
+        var result = await bot.WaitAsync();
+        Assert.True(result.ExitCode == 0, result.Output);
+        Assert.True(start && outbound && inbound && held && cleared, result.Output);
+        Assert.Equal((1, 1, 1), (holds, clears, attacks));
+        Assert.Contains("phase=clear", result.Output);
+    }
+
+    [Fact]
     public async Task Joiner_keeps_its_fixed_route_when_the_host_sends_a_pull()
     {
         await WaitForAsync(() => Clients.ReadyClientCount == 0, "Previous relay peers did not disconnect");
