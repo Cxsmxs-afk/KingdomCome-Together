@@ -56,7 +56,12 @@ public partial class GameBridge
         HostAbsentRules.TryReadRunFromDown(payload, out Guid hostRun);
         if (!HostAbsentCanHearEpoch(world, hostRun)) return true;
         bool changed;
-        lock (_joinGate) changed = _w206.LearnWorld(world, join);
+        lock (_joinGate)
+        lock (_questOrderGate)
+        {
+            if (_w206.World != world) RevokeQuestWrites();
+            changed = _w206.LearnWorld(world, join);
+        }
         LoadSequenceObserveHostWorld(world);
         if (changed) { T3TpInvalidate(); _ = ResetHostCalendarAsync("host-world-epoch"); }
         Wo206SyncPublic();

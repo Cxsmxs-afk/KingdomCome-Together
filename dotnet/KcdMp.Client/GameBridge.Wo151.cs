@@ -241,7 +241,7 @@ public partial class GameBridge
     private readonly HashSet<int> _w151CpDone = new();
     private bool _w151CpComplete;
     private readonly object _w151CpLock = new();
-    private readonly ConcurrentDictionary<int, (int NParts, List<Wo137Rules.CheckpointEntry> Entries, uint WorldEpoch, long AtMs)> _w151CpStash = new();
+    private readonly ConcurrentDictionary<int, (int NParts, List<Wo137Rules.CheckpointEntry> Entries, QuestCheckpoint Proof, long AtMs)> _w151CpStash = new();
     private readonly ConcurrentQueue<QuestChange> _w151HeldAsks = new();
     private readonly ConcurrentDictionary<string, List<int>> _w151Passed = new(StringComparer.Ordinal);
     private long _w151CatchUps, _w151HeldAskSent, _w151HeldAskDropped, _w151PassedVerdicts, _w151StashedParts, _w151SceneDeferred;
@@ -267,7 +267,7 @@ public partial class GameBridge
         lock (_w151CpLock)
         {
             if (_w151CatchUpFirstPartMs == 0) _w151CatchUpFirstPartMs = Environment.TickCount64;
-            if (part == 1 || nparts != _w151CpNParts) { _w151CpDone.Clear(); _w151CpNParts = nparts; }
+            if (nparts != _w151CpNParts) return;
             _w151CpDone.Add(part);
             if (_w151CpDone.Count >= nparts) _w151CpComplete = true;
         }
@@ -314,7 +314,7 @@ public partial class GameBridge
         {
             if (!_w151CpStash.TryRemove(part, out var p)) continue;
             if (now - p.AtMs > 120_000) continue;   // a newer checkpoint has come since
-            await Wo137CompareCheckpointAsync(part, p.NParts, p.Entries, p.WorldEpoch);
+            await Wo137CompareCheckpointAsync(part, p.NParts, p.Entries, p.Proof);
             if (_w137Queue.Count > 0) break;        // its corrections first; the rest after them
         }
     }
@@ -338,16 +338,20 @@ public partial class GameBridge
     }
 
     /// <summary>Host: this world loaded -- each State's history starts again, the seen set takes the loaded values.</summary>
-    private async Task Wo151HostRebaseAsync()
+    private async Task Wo151HostRebaseAsync(Wo137ActionScope scope)
     {
+        if (!Wo137ActionCurrent(scope)) return;
         _w151Passed.Clear();
-        if (!W137Host || _w137HostSeen.IsEmpty) return;
+        if (_w137HostSeen.IsEmpty) return;
         var paths = _w137HostSeen.Keys.ToList();
         int changed = 0;
         for (int i = 0; i < paths.Count; i += 500)
         {
             var batch = paths.Skip(i).Take(500).ToList();
+            long observations = Interlocked.Read(ref _w137In);
             var reads = await _combat.Wo137ReadStatesAsync(batch);
+            if (!Wo137ActionCurrent(scope)) return;
+            if (observations != Interlocked.Read(ref _w137In)) continue;
             if (reads is null || reads.Count != batch.Count) continue;
             for (int j = 0; j < batch.Count; j++)
             {
@@ -669,7 +673,15 @@ public partial class GameBridge
         Wo203CamOnGameplayStarted(); // WO-203B: no listening state survives a load
         Wo192OnLoad();             // WO-192 4c: a load wipes every script save lock
         Wo167SceneReset();         // WO-167 T4: the conversation scenes' counts start again
-        if (_w151CatchUp && W137Host) _ = Task.Run(async () => { await Task.Delay(2000); await Wo151HostRebaseAsync(); });   // 3.1
+        if (_w151CatchUp && W137Host)
+        {
+            var scope = Wo137CaptureActionScope();
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(2000);
+                if (Wo137ActionCurrent(scope)) Wo137Post(() => Wo151HostRebaseAsync(scope));
+            });
+        }
         _lastAppliedWeatherProfile = null;
     }
 

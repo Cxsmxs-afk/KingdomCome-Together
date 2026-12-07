@@ -63,6 +63,8 @@ H14 prüft pro Frame höchstens zwei offene Controller-Freigaben. Je Controller-
 
 Live-Beispiel 18.11.2026, 22:10:29 Europe/Berlin (Freund-PC, native Log): `frame_ms_worst=1017.3 ours_us_max=981641 ours_us_p95=3950`. Im Fenster erreichte die DLL-Hook-Zeit knapp 982 ms, ihr p95 rund 4 ms. Das Maximum des gesamten Frames und das Hook-Maximum können aus unterschiedlichen Frames stammen. Das 2-ms-Pipe-Budget gilt für einen Teil der gemessenen Arbeit. Die Ursache ist **unbelegt**. Ein Kandidat ist der enginegebundene Vollscan vor dem Load (`docs/PAKET-D-FRAME-BUDGET.md`). Mit `mp_main_cost on` belegen, bevor gefixt wird.
 
+Quest-Checkpoints ergänzen Host-Deltas und Snapshot-Teile um je 45 Bytes pro Partner. Höchstens 16 ausstehende Korrekturen halten lokale Write-Tickets. Der native Mutexpfad läuft bei der Korrektur. Den Einfluss auf `FRAME`, `MAIN-COST`, `MP-W207-Q` und `MP-LINK` im [Zwei-PC-Vergleich](../../../docs/QUEST-CHECKPOINT-ORDER.md) messen.
+
 ## 5. Pflicht-Check für jeden Diff (Bericht-Feld „Performance“)
 - [ ] Läuft neuer Code im Spiel-Thread, pro Frame, pro Paket oder pro NPC? Wenn ja: Obergrenze, keine I/O, keine Allokation, kein langes Lock.
 - [ ] Neue oder geänderte Senderate? Bytes × Takt × (n−1) Peers angeben. Relay-Regel vorhanden?

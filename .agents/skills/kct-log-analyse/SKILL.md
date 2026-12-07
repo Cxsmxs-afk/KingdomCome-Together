@@ -9,6 +9,8 @@ Ziel: Jede Aussage über den Spieltest stützt sich auf **Logzeile + Datei:Zeile
 
 Bei einer Straftatauflösung zeigt `WO151-CRIME forget ... npcs=... examined=... batch=8` den Abschluss der verteilten Lua-Arbeit. `forget cancelled why=load|session-changed|new-crime|new-joint-crime` ist ein Schutzabbruch, keine vollständige Löschung. Hänger nur mit den zeitgleichen `FRAME`-Zeilen beurteilen.
 
+Bei verspäteten Quest-Checkpoints den neueren Host-Schritt, `MP-W137 checkpoint rejected reason=…` und den nativen Ausgang von `WO137-APPLY` bzw. `WO164-QSET` für denselben Pfad zusammen lesen. Der Sollwert ist null erfolgreiche Writes zum überholten Ziel. [Quest-Abnahme](../../../docs/QUEST-CHECKPOINT-ORDER.md)
+
 ## 1. Bundle öffnen
 - Ein Bundle ist `<name>.tzst` oder `<name>-partNofM.tzst` (tar + zstd, jede Datei ein eigener Frame, `dotnet/KcdMp.LogPack/Packer.cs`). Entpacken mit `tar --zstd -xf <part>` (so steht es in `MANIFEST.txt`). Vertrauenswürdige Teile aus demselben Bundle zusammen in einen Arbeitsordner entpacken. `MANIFEST.txt`, `BRIEFING.md` und `ERGEBNIS.txt` stehen in Teil 1.
 - Ein Ordner pro PC/Start. Oft bekommst du Ordner mit Hash-Namen, z. B. `837e8bcb157e/`. Warum: Ohne die Zuordnung PC → Rolle sind alle weiteren Schlüsse wertlos.

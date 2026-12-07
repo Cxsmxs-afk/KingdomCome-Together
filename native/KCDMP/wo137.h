@@ -79,6 +79,8 @@ constexpr uint8_t kOpSetValue = 9;
 // Host-side adjudication applies only against the observed predecessor.
 // Op 10 has op 2's tag/path/port, followed by [expected:4][target:4].
 constexpr uint8_t kOpApplyExpected = 10;
+// Checkpoint-only operations include the local 16-byte write ticket as the final field.
+constexpr uint8_t kOpCheckpointPort = 11, kOpCheckpointSet = 12;
 
 constexpr uint8_t kROk         = 0;
 constexpr uint8_t kRBadRequest = 1;
@@ -100,6 +102,7 @@ enum class Applied : uint8_t {
     TypeRefused = 10, // WO-164: op 9 writes an int, uint or bool State only (WO-166: uint)
     ChangedHibernated = 11, // WO-166 T2: op 9 wrote the value of a hibernated (loaded, dormant) State: the graph reads it when it wakes
     Stale = 12,       // op 10's predecessor changed or became unreadable before the pulse
+    CheckpointRevoked = 13, // the local write ticket no longer admits this physical effect
 };
 
 // Flags on 0x9E.

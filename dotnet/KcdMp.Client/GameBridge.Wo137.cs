@@ -78,14 +78,25 @@ public partial class GameBridge
         _w137HostModeOn = true;
         var ch = Channel.CreateUnbounded<Func<Task>>(new UnboundedChannelOptions { SingleReader = true });
         _w137Work = ch;
-        _combat.OnQuestChange = c => { Interlocked.Increment(ref _w137In); ch.Writer.TryWrite(() => Wo137OnLocalChangeAsync(c)); };
+        ObserveQuestChanges(ch);
         _ = Wo137WorkLoopAsync(ch.Reader, ct);
         _ = Wo137LoopAsync(ct);
         _ = Wo137DrainLoopAsync(ct);
     }
 
+    private void ObserveQuestChanges(Channel<Func<Task>> ch)
+    {
+        _combat.OnQuestChange = c =>
+        {
+            Interlocked.Increment(ref _w137In);
+            var scope = W137Host ? Wo137CaptureActionScope() : (Wo137ActionScope?)null;
+            ch.Writer.TryWrite(() => Wo137OnLocalChangeAsync(c, scope));
+        };
+    }
+
     private async Task Wo137OnDisconnectAsync()
     {
+        RevokeQuestWrites();
         _w137Connected = false;
         _combat.OnQuestChange = null;
         _w137Work?.Writer.TryComplete();
@@ -222,13 +233,15 @@ public partial class GameBridge
 
     // ---------------------------------------------------------------- this game's own changes (the DLL)
 
-    private async Task Wo137OnLocalChangeAsync(QuestChange c)
+    private async Task Wo137OnLocalChangeAsync(QuestChange c, Wo137ActionScope? origin)
     {
         // A record the DLL made before the config push reached it (the kill switch, a load, a
         // Godwin stretch, the host's mode going off) is dropped here: "at once" means at once.
         if (!Wo137Active(W151MirrorHolding)) { Wo137Veto("inactive"); return; }
+        if (origin is { } old && !Wo137ActionCurrent(old)) { Wo137Veto("host-change-world"); return; }
         if (W137Host)
         {
+            if (origin is not { } scope || !Wo137ActionCurrent(scope)) { Wo137Veto("host-change-origin"); return; }
             if (Wo137Rules.HostSendVeto(c) is { } veto) { Interlocked.Increment(ref _w137Vetoed); Wo137Veto("host-" + veto); return; }
             // WO-154 1: this world put back a value a joiner's request had put here -- the State is each world's own
             if (!c.Mirror && !c.Cascade && _w154Contest.NoteLocal(c.Path, c.Old, c.New, Environment.TickCount64, out string cwhy))
@@ -244,7 +257,9 @@ public partial class GameBridge
             _w137HostSeenDirty = true;
             string text = Wo137Rules.ChangeText(c);
             var peers = Wo134Peers();
-            foreach (byte g in peers) await Wo137SendAsync(Protocol.QuestHostUp, g, Protocol.QuestHostChange, 0, text);
+            var (serial, series) = NextQuestSerial(scope);
+            if (scope.World != 0) text = Wo137Rules.QuestOrderPrefix(scope.World, series) + text;
+            foreach (byte g in peers) await Wo137SendAsync(Protocol.QuestHostUp, g, Protocol.QuestHostChange, serial, text, scope);
             Wo148NoteQuestChange($"#{c.Seq} {c.Path} {c.Old}->{c.New}");   // WO-148 3.3: a quest reacting to a partner's carry is logged
             Console.WriteLine(FormattableString.Invariant(
                 $"MP-W137 host change #{c.Seq} {c.Path} {(c.Port.Length > 0 ? c.Port : "-")} {c.Old}->{c.New} ({c.Type}{(c.Cascade ? ", cascade" : ", root")}{(c.Worker ? ", worker" : "")}{(c.Mirror ? ", from a request" : "")}) -> {peers.Count} joiner(s)"));
@@ -338,13 +353,19 @@ public partial class GameBridge
         if (!LootMsg.TryDecode(body, out var m)) { Wo137Veto("malformed"); return; }
         if (type == Protocol.QuestHostDown)
         {
+            if (_questFailedRelay is { } failed && ReferenceEquals(failed, _wo122Stream)) return;
             if (!W137JoinerSession) { Wo137Veto("host-frame-not-joiner"); return; }
+            bool ordered = Wo137Rules.TrySplitQuestOrder(m.Text, out uint world, out Guid series, out string bodyText);
+            if (ordered && (world != _w206FrameStamp || world != _w206.World)) { Wo137Veto("quest-origin-world"); return; }
             switch (m.Kind)
             {
-                case Protocol.QuestHostChange when Wo137Rules.TryParseChangeText(m.Text, out var c):
+                case Protocol.QuestHostChange when Wo137Rules.TryParseChangeText(ordered ? bodyText : m.Text, out var c):
                     if (Wo137Rules.IsDlc(c.Path) || c.QuestLen <= 0) { Wo137Veto("host-change-refused"); return; }
                     if (!Wo137Rules.KeepHostChange(_joinedWorld, _jj?.Phase)) { Wo137Veto("host-change-not-in-host-world"); return; }
                     if (_w137HostModeKnown && !_w137HostModeOn) { Wo137Veto("host-change-while-host-off"); return; }
+                    if ((ordered && !_hostModeKnown) || (_hostModeKnown && src != _hostModeFrom)) { Wo137Veto("quest-unconfirmed-host"); return; }
+                    // Initial mode and this frame may already have been queued together.
+                    if (!NoteQuestDelta(src, c.Path, ordered ? m.Tok : 0, _w206FrameStamp, series)) return;
                     if (c.Port.Length > 0) _w137HostPort[c.Path] = c.Port;
                     if (c.Seq != 0 && _w137LastHostSeq != 0 && c.Seq <= _w137LastHostSeq)
                     {
@@ -370,18 +391,22 @@ public partial class GameBridge
                     Wo137Post(() => Wo137OnResultAsync(m.Tok, verdict, hv, hp, path, st));
                     return;
                 }
-                case Protocol.QuestHostCheckpoint when Wo137Rules.TryParseCheckpointText(m.Text, out int part, out int nparts, out var entries):
+                case Protocol.QuestHostCheckpoint when ordered && Wo137Rules.TryParseCheckpointText(bodyText, out int part, out int nparts, out var entries):
                 {
-                    uint st = _w206FrameStamp;
-                    Wo137Post(() => Wo137OnCheckpointAsync(part, nparts, entries, st));
+                    if (!_hostModeKnown || src != _hostModeFrom || StartQuestPart(src, world, series, m.Tok, part, nparts) is not { } proof)
+                    { QuestCheckpointDrop("checkpoint-origin"); return; }
+                    Wo137Post(() => Wo137OnCheckpointAsync(part, nparts, entries, proof));
                     return;
                 }
+                case Protocol.QuestHostCheckpoint:
+                    QuestCheckpointDrop("checkpoint-missing-or-invalid-q1");
+                    return;
                 case Protocol.QuestHostMode when Wo137Rules.TryParseModeText(m.Text, out bool on, out string why):
                     if (!_w137HostModeKnown || on != _w137HostModeOn)
                         Console.WriteLine($"MP-W137 joiner: the host's quest sync is {(on ? "ON" : "OFF")} ({why})");
                     _w137HostModeKnown = true;
                     _w137HostModeOn = on;
-                    if (!on) { int n = _w137Queue.Reset(); if (n > 0) Console.WriteLine($"MP-W137 joiner: {n} queued host change(s) dropped -- the host's quest sync is off"); }
+                    if (!on) { RetireQuestSnapshot(); int n = _w137Queue.Reset(); if (n > 0) Console.WriteLine($"MP-W137 joiner: {n} queued host change(s) dropped -- the host's quest sync is off"); }
                     return;
                 case Protocol.QuestHostHold when Wo137Rules.TryParseTalkText(m.Text, out bool hon, out string npc):
                     Console.WriteLine($"MP-W137 joiner: the host {(hon ? "holds" : "released")} {npc} {(hon ? "for this conversation (busy on the host)" : "")}");
@@ -460,6 +485,7 @@ public partial class GameBridge
     /// </summary>
     private void Wo137OnJoinLoading(uint joinId)
     {
+        RetireQuestSnapshot();
         int n = _w137Queue.Reset();
         _w137LastHostSeq = 0;
         _w137Retries.Clear();
@@ -510,6 +536,7 @@ public partial class GameBridge
     private async Task<Wo208Rules.QuestStep> Wo137ApplyOneAsync(QuestChange c, bool aside = false)
     {
         const Wo208Rules.QuestStep Done = Wo208Rules.QuestStep.Done;
+        if (_questFailedRelay is { } failed && ReferenceEquals(failed, _wo122Stream)) return Done;
         if (!Wo206Admit(Wo206Cat.Quest, c.WorldEpoch, $"queued host change #{c.Seq} {c.Path}")) return Done;   // WO-206 E: the host loaded since
         if (Wo137Rules.PerMachine(c)) { Wo137Veto("apply-per-machine"); return Done; }
         if (_w154Contest.IsContested(c.Path)) { Wo137Veto("apply-contested"); return Done; }   // WO-154 1: each world's own
@@ -523,7 +550,18 @@ public partial class GameBridge
             return Done;
         }
         // WO-200 I.3: a change the host's own conversation made reaches the host's Henry only (the talker-only rules hold while it applies)
-        var r = await _combat.Wo137ApplyAsync(c.Seq, c.Path, c.Port, mirrorTalker: c.InClosure && W200("s1_route"));
+        bool Current() => c.Snapshot is { } proof && QuestProofCurrent(c.Path, proof);
+        if (c.Snapshot is not null && !Current()) { QuestCheckpointDrop("checkpoint-port-superseded"); return Done; }
+        CombatPipe.QuestApplied? r;
+        if (c.Snapshot is null)
+            r = await _combat.Wo137ApplyAsync(c.Seq, c.Path, c.Port, mirrorTalker: c.InClosure && W200("s1_route"));
+        else
+        {
+            var ticket = BeginQuestWrite(c.Path, Current);
+            if (ticket is null) { QuestCheckpointDrop("checkpoint-port-expired"); return Done; }
+            try { r = await _combat.Wo137CheckpointPortAsync(c, ticket.Id, Current, _wo122Ct); }
+            finally { EndQuestWrite(ticket); }
+        }
         if (r is not { } a)
         {
             int n = _w137Retries.AddOrUpdate(c.Path, 1, (_, k) => k + 1);
@@ -597,21 +635,28 @@ public partial class GameBridge
         await Task.CompletedTask;
     }
 
-    private async Task Wo137OnCheckpointAsync(int part, int nparts, List<Wo137Rules.CheckpointEntry> entries, uint stamp)
+    private async Task Wo137OnCheckpointAsync(int part, int nparts, List<Wo137Rules.CheckpointEntry> entries, QuestCheckpoint proof)
     {
+        uint stamp = proof.World;
         if (!Wo206Admit(Wo206Cat.Quest, stamp, $"checkpoint part {part}/{nparts}")) return;   // WO-206 E: the host loaded since it was sent
         if (!W137Joiner || !Wo137Active(W151MirrorHolding)) return;
         if (_w137Queue.Count > 0 || !_w137Asked.IsEmpty)
         {
             // not caught up yet: WO-151 3.1 keeps the part for when the queue is empty (was: dropped)
-            if (_w151CatchUp) { _w151CpStash[part] = (nparts, entries, stamp, Environment.TickCount64); Interlocked.Increment(ref _w151StashedParts); }
+            lock (_questOrderGate)
+                if (_w151CatchUp && ReferenceEquals(_questCurrent, proof))
+                {
+                    _w151CpStash[part] = (nparts, entries, proof, Environment.TickCount64);
+                    Interlocked.Increment(ref _w151StashedParts);
+                }
             return;
         }
-        await Wo137CompareCheckpointAsync(part, nparts, entries, stamp);
+        await Wo137CompareCheckpointAsync(part, nparts, entries, proof);
     }
 
-    private async Task Wo137CompareCheckpointAsync(int part, int nparts, List<Wo137Rules.CheckpointEntry> entries, uint stamp)
+    private async Task Wo137CompareCheckpointAsync(int part, int nparts, List<Wo137Rules.CheckpointEntry> entries, QuestCheckpoint proof)
     {
+        uint stamp = proof.World;
         bool CurrentWorld() => Wo206Admit(Wo206Cat.Quest, stamp, $"checkpoint comparison {part}/{nparts}");
         if (!CurrentWorld()) return;
         var local = await _combat.Wo137ReadStatesAsync(entries.Select(e => e.Path).ToList());
@@ -621,7 +666,10 @@ public partial class GameBridge
         for (int i = 0; i < entries.Count; i++)
         {
             var e = entries[i]; var l = local[i];
-            if (l.Found && l.Ok && l.Val == e.Val) W164NoteMatch(e.Path);   // WO-164 T6: a mismatch that is over
+            if (!QuestProofCurrent(e.Path, proof)) { QuestCheckpointDrop("checkpoint-superseded"); continue; }
+            if (l.Found && l.Ok && l.Val == e.Val)
+                lock (_questOrderGate)
+                    if (QuestProofCurrent(e.Path, proof)) W164NoteMatch(e.Path);   // WO-164 T6: a mismatch that is over
             if (!l.Found || !l.Ok || l.Val == e.Val) continue;
             if (_w154Contest.IsContested(e.Path)) { Interlocked.Increment(ref _w154ContestSkippedCp); continue; }   // WO-154 1: each world's own
             mism++;
@@ -630,34 +678,43 @@ public partial class GameBridge
             // (the host had 3)" -- the host's last port, not the one for its value).
             string? port = await Wo147CorrectionPortAsync(e.Path, e.Val, null);
             if (!CurrentWorld()) return;
+            if (!QuestProofCurrent(e.Path, proof)) { QuestCheckpointDrop("checkpoint-superseded"); continue; }
             // WO-144 4.1: a port that did not land on the host's value last time is not fired again (the
             // field re-ran SetAroundBoulder's consequences every 30 s: 0 -> 3 while the host had 15)
             if (port is not null && Wo144CorrectionSkipped(e.Path, port, e.Val)) continue;
             Console.WriteLine(FormattableString.Invariant($"MP-W137 MISMATCH {e.Path}: this copy {l.Val}, the host {e.Val}{(port is null ? " -- no port to correct it (WO-164: written directly once it stands 10 s, an int or bool State only)" : $" -- corrected toward the host ({port})")}"));
-            if (port is null) { W164NoteMismatch(e.Path, e.Val, l.Val); continue; }
-            _w137Queue.EnqueueFront(new QuestChange(0, QuestChange.FNotify, l.Val, e.Val, port, "", e.Path, 0) { WorldEpoch = stamp });
+            if (port is null)
+            {
+                lock (_questOrderGate)
+                    if (QuestProofCurrent(e.Path, proof))
+                        W164NoteMismatch(e.Path, e.Val, l.Val, proof);
+                continue;
+            }
+            _w137Queue.EnqueueFront(new QuestChange(0, QuestChange.FNotify, l.Val, e.Val, port, "", e.Path, 0) { WorldEpoch = stamp, Snapshot = proof });
             fixedN++;
             Interlocked.Increment(ref _w137Corrected);
         }
         if (mism > 0 || part == nparts)
             Console.WriteLine($"MP-W137 joiner: checkpoint part {part}/{nparts}: {entries.Count} State(s) compared, {mism} mismatch(es), {fixedN} corrected");
-        Wo151CatchUpPartDone(part, nparts);   // WO-151 3.1
+        lock (_questOrderGate)
+            if (ReferenceEquals(_questCurrent, proof))
+                Wo151CatchUpPartDone(part, nparts);   // WO-151 3.1
     }
 
     // ---------------------------------------------------------------- host: requests, checkpoints, talk
 
     private readonly record struct Wo137ActionScope(Stream? Relay, uint World, ulong LoadGeneration,
-        CancellationToken LoadStop, CancellationToken RelayStop);
+        CancellationToken LoadStop, CancellationToken RelayStop, long PipeRevision);
 
     private Wo137ActionScope Wo137CaptureActionScope()
     {
         var load = LoadSequenceCapture();
-        return new(_wo122Stream, _w206.World, load.Generation, load.Token, _wo122Ct);
+        return new(_wo122Stream, _w206.World, load.Generation, load.Token, _wo122Ct, _combat.EdgeConnectionRevision);
     }
 
     private bool Wo137ActionCurrent(Wo137ActionScope scope) =>
         W137Host && scope.Relay is not null && ReferenceEquals(_wo122Stream, scope.Relay) &&
-        scope.World == _w206.World && !scope.RelayStop.IsCancellationRequested &&
+        scope.World == _w206.World && scope.PipeRevision == _combat.EdgeConnectionRevision && !scope.RelayStop.IsCancellationRequested &&
         (!LoadSequenceEnabled || (_worldLoad.Current.Generation == scope.LoadGeneration && !scope.LoadStop.IsCancellationRequested));
 
     private async Task Wo137HostRequestAsync(byte src, uint tok, QuestChange req, Wo137ActionScope scope)
@@ -790,6 +847,10 @@ public partial class GameBridge
     private async Task Wo137SendCheckpointAsync(byte? onlyPeer, string why)
     {
         if (!W137Host) return;
+        var scope = Wo137CaptureActionScope();
+        var (serial, series) = NextQuestSerial(scope);
+        if (serial == 0 || scope.World == 0 || !Wo137ActionCurrent(scope)) { QuestCheckpointDrop("checkpoint-scope"); return; }
+        long observations = Interlocked.Read(ref _w137In);
         var paths = _w137HostSeen.OrderByDescending(kv => kv.Value.AtMs).Take(600).Select(kv => kv.Key).ToList();
         var peers = onlyPeer is byte one ? new List<byte> { one } : Wo134Peers();
         if (paths.Count == 0)
@@ -799,6 +860,8 @@ public partial class GameBridge
         }
         var reads = await _combat.Wo137ReadStatesAsync(paths);
         if (reads is null || reads.Count != paths.Count) return;
+        if (!Wo137ActionCurrent(scope) || observations != Interlocked.Read(ref _w137In))
+        { QuestCheckpointDrop("checkpoint-changed-during-read"); return; }
         var entries = new List<Wo137Rules.CheckpointEntry>(paths.Count);
         int inFlight = 0;
         for (int i = 0; i < paths.Count; i++)
@@ -808,9 +871,9 @@ public partial class GameBridge
                 entries.Add(new Wo137Rules.CheckpointEntry(paths[i], s.Val, s.Port));
             else if (reads[i].Found && reads[i].Ok) inFlight++;   // a newer value than the last one sent: on its way, compared next time
         }
-        var texts = Wo137Rules.CheckpointTexts(entries);
+        var texts = Wo137Rules.OrderedCheckpointTexts(scope.World, series, entries);
         foreach (byte g in peers)
-            foreach (var t in texts) await Wo137SendAsync(Protocol.QuestHostUp, g, Protocol.QuestHostCheckpoint, 0, t);
+            foreach (var t in texts) await Wo137SendAsync(Protocol.QuestHostUp, g, Protocol.QuestHostCheckpoint, serial, t, scope);
         Interlocked.Increment(ref _w137Checkpoints);
         Console.WriteLine($"MP-W137 host: {why} checkpoint of {entries.Count} changed quest State(s) in {texts.Count} part(s) -> {peers.Count} joiner(s){(inFlight > 0 ? $" ({inFlight} still on their way left out)" : "")}");
     }
@@ -875,8 +938,9 @@ public partial class GameBridge
                     bool on = f[0] == "on";
                     bool was = _w137SyncOn;
                     _w137SyncOn = on;
+                    if (!on) RetireQuestSnapshot();
                     Console.WriteLine($"MP-W137 mp_quest_sync {(on ? "ON" : "OFF")}{(was == on ? " (unchanged)" : "")} -- {(on ? "quests are shared both ways" : "the mirror and the requests stop at once; a host reload or a rejoin still re-syncs exactly")}");
-                    if (!on) { int n = _w137Queue.Reset(); if (n > 0) Console.WriteLine($"MP-W137 {n} queued host change(s) dropped (sync off)"); }
+                    if (!on) { RetireQuestSnapshot(); int n = _w137Queue.Reset(); if (n > 0) Console.WriteLine($"MP-W137 {n} queued host change(s) dropped (sync off)"); }
                     _w137CfgKey = -1;
                     if (_combatRoleApplied && _isDamageAuthority) _ = Wo137SendModeAsync(on ? "mp_quest_sync-on" : "mp_quest_sync-off");
                 }

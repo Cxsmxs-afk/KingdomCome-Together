@@ -4838,6 +4838,7 @@ public partial class GameBridge(ClientConfig config)
                 {
                     GuidedRunObserveLoss(stream, payload[0]);
                     RetireJoinCalendarAtRead(payload[0], stream);
+                    if (_hostModeKnown && payload[0] == _hostModeFrom && ReferenceEquals(stream, _wo122Stream)) RetireQuestSnapshot();
                 }
                 if (type == Protocol.JoinAbortDown && payload.Length == 2 + Protocol.JoinHeaderLen &&
                     Protocol.TrySplitJoinDown(payload, out byte abortSource, out byte abortTarget,
@@ -4846,6 +4847,7 @@ public partial class GameBridge(ClientConfig config)
                 WorldReconnectObserveAtRead(presentationSession, type, payload);
                 if (Wo206TakeAtRead(type, payload)) continue;   // WO-206 E: an epoch is known from the frame it arrives in, never behind the queue
                 uint stamp = Wo206StampAtRead(payload);         // WO-206 E: the world epoch this frame was sent under
+                QuestOrderAtRead(type, payload, stream, stamp);
                 var inFrame = new InFrame(type, payload, arrival, stamp)
                 {
                     LoadScoped = LoadSequenceEnabled && LoadSequenceWorldFrame(type, payload),

@@ -228,14 +228,15 @@ public partial class GameBridge
 
     // ================================================================ T6: quest values without a port
 
-    private readonly ConcurrentDictionary<string, (int Host, int Local, double FirstAt, double SeenAt)> _w164Mism = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (int Host, int Local, double FirstAt, double SeenAt, QuestCheckpoint Proof)> _w164Mism = new(StringComparer.Ordinal);
     private long _w164QFixOk, _w164QFixRefused;
 
     /// <summary>Wo137CompareCheckpointAsync: a mismatch no port corrects (null port).</summary>
-    private void W164NoteMismatch(string path, int host, int local)
+    private void W164NoteMismatch(string path, int host, int local, QuestCheckpoint proof)
     {
         double now = W164Now();
-        _w164Mism.AddOrUpdate(path, _ => (host, local, now, now), (_, o) => o.Host == host ? (host, local, o.FirstAt, now) : (host, local, now, now));
+        if (_w164Mism.Count >= 4000 && !_w164Mism.ContainsKey(path)) { QuestCheckpointDrop("checkpoint-mismatch-cap"); return; }
+        _w164Mism.AddOrUpdate(path, _ => (host, local, now, now, proof), (_, o) => o.Host == host && o.Proof.Series == proof.Series && ReferenceEquals(o.Proof.Relay, proof.Relay) ? (host, local, o.FirstAt, now, proof) : (host, local, now, now, proof));
     }
 
     /// <summary>A checkpoint that compared <paramref name="path"/> equal: the mismatch is over.</summary>
@@ -249,7 +250,7 @@ public partial class GameBridge
         try { qidx = await Wo147QuestIndexAsync(); } catch (Exception caughtFailure) { Faults.ReportThrottled("quest-label-probe", caughtFailure); }
         foreach (var (path, m) in _w164Mism.ToArray())
         {
-            if (now - m.SeenAt > 90) { _w164Mism.TryRemove(path, out _); continue; }   // no checkpoint lists it any more
+            if (now - m.SeenAt > 90) { _w164Mism.TryRemove(new(path, m)); continue; }   // no checkpoint lists it any more
             double age = now - m.FirstAt;
             if (age < minAgeS) continue;
             // the type is the DLL's to judge (it writes an int or bool State only and says type-refused otherwise); before a talk
@@ -265,12 +266,18 @@ public partial class GameBridge
                 Console.WriteLine($"WO164-QFIX var={path} joiner={m.Local} host={m.Host} applied=no why={refusal} type_def={typeDef ?? "?"}");
                 continue;
             }
-            var r = await _combat.Wo137SetValueAsync(Interlocked.Increment(ref _w137Tok), path, m.Host);
+            bool Current() => QuestProofCurrent(path, m.Proof) && _w164Mism.TryGetValue(path, out var active) && active == m;
+            if (!Current()) { _w164Mism.TryRemove(new(path, m)); QuestCheckpointDrop("checkpoint-direct-superseded"); continue; }
+            var ticket = BeginQuestWrite(path, Current);
+            if (ticket is null) { QuestCheckpointDrop("checkpoint-direct-expired"); continue; }
+            CombatPipe.QuestApplied? r;
+            try { r = await _combat.Wo137SetValueAsync(Interlocked.Increment(ref _w137Tok), path, m.Host, _wo122Ct, Current, ticket.Id); }
+            finally { EndQuestWrite(ticket); }
             bool ok = r is { } rr && Wo137Rules.WriteTook(rr.Result);
             if (ok) Interlocked.Increment(ref _w164QFixOk); else Interlocked.Increment(ref _w164QFixRefused);
             Console.WriteLine(FormattableString.Invariant(
                 $"WO164-QFIX var={path} joiner={m.Local} host={m.Host} applied={(ok ? "yes" : "no")} why={(r is null ? "no-answer" : Wo137Rules.AppliedName(r.Value.Result))} type={(r?.Type ?? "?")} type_def={typeDef ?? "?"} age_s={age:F0} trigger={why}"));
-            if (ok) _w164Mism.TryRemove(path, out _);
+            if (ok) _w164Mism.TryRemove(new(path, m));
         }
     }
 

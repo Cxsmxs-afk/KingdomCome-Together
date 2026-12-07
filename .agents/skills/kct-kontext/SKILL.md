@@ -65,7 +65,7 @@ Ein Koop, der sich nativ anfühlt, auf dem Niveau von Elden Ring Seamless Co-op 
 
 **Clinch-Transport:** Der optionale Gegner-Hinweis in WO-197 nutzt die WO-224-Kodierung aus der öffentlichen Beta: Row plus Unterstrich und 8 Hexstellen. Empfänger binden nur einen eindeutigen bekannten Körper im bestehenden Fallback und lassen die native Paarprüfung unverändert. [Beta-Abgleich](../../../docs/BETA-0656-ABGLEICH.md)
 
-**Quest-Checkpoints:** WO-151 behält beim Zwischenlagern die Empfangsepoche. WO-137 prüft sie beim späteren Vergleich sowie nach den asynchronen Zustands- und Portabfragen. Die Reihenfolge innerhalb einer Welt bleibt offen. [Reader-Reproduktion und Schreibgrenze](../../../docs/QUEST-CHECKPOINT-ORDER.md)
+**Quest-Checkpoints:** WO-137 markiert Aufnahmen und Host-Deltas im selben Strom. Der Gast bindet jeden Teil an bestätigten Host, Welt und Relay. Der Stash, die Portkorrektur und WO-164 behalten dieselbe Herkunft bis zur DLL. [Reihenfolge und Zwei-PC-Abnahme](../../../docs/QUEST-CHECKPOINT-ORDER.md)
 
 **Dialog:** `ApplyConfirmedDialogVoteAsync` (`GameBridge.Wo204Conv.cs:197`). Mit `WorldSyncEffective` laufen bestätigte Stimmen über den WorldSync-Pfad. Ohne ihn nimmt `Wo204ConvOnVote` die Legacy-Stimme für die Anzeige an (`GameBridge.Wo204Conv.cs:365–367`).
 

@@ -8,6 +8,9 @@
 #include <cstdio>
 
 #include "wo137_rules.h"
+#ifdef _WIN32
+#include "quest_checkpoint_write.h"
+#endif
 
 using namespace kcdmp::wo137rules;
 
@@ -17,6 +20,32 @@ int g_fail = 0, g_pass = 0;
 } // namespace
 
 int wo137_rules_tests(int* passed) {
+#ifdef _WIN32
+    // Same names that Convert.ToHexString sends from the agent. A worker may have received
+    // the op before revocation and may reach acquire() on the main thread afterwards.
+    uint8_t nonce[16] = {0xAB, 0xCD, 0xEF, 0x01};
+    const uint32_t pid = GetCurrentProcessId();
+    std::memcpy(nonce + 12, &pid, sizeof(pid));
+    char prefix[40] = "KCT.Q1.";
+    for (size_t i = 0; i < sizeof(nonce); ++i)
+        std::snprintf(prefix + 7 + i * 2, 3, "%02X", static_cast<unsigned>(nonce[i]));
+    char gateName[48], permitName[48];
+    std::snprintf(gateName, sizeof(gateName), "%s.gate", prefix);
+    std::snprintf(permitName, sizeof(permitName), "%s.permit", prefix);
+    HANDLE gate = CreateMutexA(nullptr, FALSE, gateName);
+    HANDLE permit = CreateMutexA(nullptr, FALSE, permitName);
+    QCHECK(gate && permit, "a checkpoint write registration can be opened");
+    {
+        kcdmp::wo137::CheckpointWrite current;
+        QCHECK(current.acquire(nonce), "a current ticket reaches the native mutation");
+    }
+    if (permit) CloseHandle(permit);
+    {
+        kcdmp::wo137::CheckpointWrite stale;
+        QCHECK(!stale.acquire(nonce), "a revoked ticket refuses the native mutation");
+    }
+    if (gate) CloseHandle(gate);
+#endif
     // the joiner's time gate: exactly the two time-setting methods
     QCHECK(is_time_method("wh::rpgmodule::AdvanceWorldTime"), "AdvanceWorldTime is a quest time set");
     QCHECK(is_time_method("wh::conceptmodule::PassLongTime"), "PassLongTime is a quest time set");

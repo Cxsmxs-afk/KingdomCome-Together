@@ -31,6 +31,10 @@ namespace KcdMp.Wire;
 // or a Lua string without passing those checks.
 //
 // Host kinds (APPEND-ONLY):
+// Ordered writers prefix kinds 1 and 3 with "q1/<world:8 hex>/<stream:32 hex> ".
+// Their tok is the host worker's increasing serial for this broadcast or snapshot cut.
+// All parts of one capture share its token. Zero cannot authorize checkpoint writes.
+// The following text layouts describe the body after this prefix.
 //   1 Change     "<seq> <flags> <old> <new> <port|-> <questLen> <path>"
 //                one State change in the host's world, in the host's order (seq)
 //   2 Result     "<verdict> <hostVal> <hostPort|-> <path>"   tok = the request's

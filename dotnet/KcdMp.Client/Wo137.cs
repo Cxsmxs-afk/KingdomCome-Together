@@ -33,6 +33,7 @@ public readonly record struct QuestChange(uint Seq, byte Flags, int Old, int New
     public bool OldOk => (Flags & FOldOk) != 0;
     /// <summary>WO-206 E: the world epoch the frame that brought it was stamped with (0 = none): a queued change of an older one never lands.</summary>
     public uint WorldEpoch { get; init; }
+    internal QuestCheckpoint? Snapshot { get; init; }
     /// <summary>"Barbora.trosecko.hledaniPsa" for "Barbora.trosecko.hledaniPsa.h.findVorech".</summary>
     public string Quest => QuestLen > 0 && QuestLen <= Path.Length ? Path[..QuestLen] : Path;
 
@@ -196,7 +197,7 @@ public static class Wo137Rules
     {
         0 => "changed", 1 => "unchanged", 2 => "no-node", 3 => "not-a-state", 4 => "no-port", 5 => "port-refused",
         6 => "asleep", 7 => "fault", 8 => "unarmed", 9 => "not-a-quest", 10 => "type-refused", 11 => "changed-hibernated",
-        ApplyStale => "predecessor-changed", _ => $"code-{r}",
+        ApplyStale => "predecessor-changed", 13 => "checkpoint-revoked", _ => $"code-{r}",
     };
 
     /// <summary>WO-166 T2: the op 2 / op 9 write took (11 = written into a hibernated State: the graph reads it when it wakes).</summary>
@@ -288,6 +289,25 @@ public static class Wo137Rules
         var outp = new List<string>(bodies.Count);
         for (int i = 0; i < bodies.Count; i++) outp.Add($"{I(i + 1)} {I(bodies.Count)} {bodies[i]}");
         return outp;
+    }
+
+    internal static string QuestOrderPrefix(uint world, Guid stream) => $"q1/{world:X8}/{stream:N} ";
+
+    internal static bool TrySplitQuestOrder(string text, out uint world, out Guid stream, out string body)
+    {
+        world = 0; stream = default; body = "";
+        if (text.Length <= 45 || !text.StartsWith("q1/", StringComparison.Ordinal) ||
+            text[11] != '/' || text[44] != ' ' ||
+            !uint.TryParse(text.AsSpan(3, 8), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out world) ||
+            world == 0 || !Guid.TryParseExact(text.AsSpan(12, 32), "N", out stream) || stream == Guid.Empty) return false;
+        body = text[45..];
+        return true;
+    }
+
+    internal static List<string> OrderedCheckpointTexts(uint world, Guid stream, IReadOnlyList<CheckpointEntry> entries, int maxText = Protocol.QuestTextMax)
+    {
+        string prefix = QuestOrderPrefix(world, stream);
+        return CheckpointTexts(entries, maxText - prefix.Length).Select(text => prefix + text).ToList();
     }
 
     public static bool TryParseCheckpointText(string text, out int part, out int nparts, out List<CheckpointEntry> entries)

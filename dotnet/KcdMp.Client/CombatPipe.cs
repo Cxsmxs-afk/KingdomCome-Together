@@ -2158,6 +2158,23 @@ public sealed partial class CombatPipe : IAsyncDisposable
 
     // ---- WO-137 (native wo137.h) ---------------------------------------------
 
+    private CancellationTokenSource? _questPipeStop;
+
+    internal (long Revision, CancellationToken Stop) CaptureQuestPipe()
+    {
+        lock (_connectionState)
+            return (EdgeConnectionRevision, (_questPipeStop ??= new CancellationTokenSource()).Token);
+    }
+
+    private void RetireQuestPipe()
+    {
+        var old = _questPipeStop;
+        _questPipeStop = null;
+        if (old is null) return;
+        old.Cancel();
+        old.Dispose();
+    }
+
     internal Func<byte[], Task<byte[]>>? QuestTestTransport { get; init; }
 
     /// <summary>One WO-137 op: (ok, reason, payload after the 4-byte head), or null when the DLL did not answer.</summary>
@@ -2199,8 +2216,11 @@ public sealed partial class CombatPipe : IAsyncDisposable
         Func<bool> current, CancellationToken ct) =>
         Wo137ApplyCoreAsync(tag, path, port, ct, false, (expected, target), current);
 
+    internal Task<QuestApplied?> Wo137CheckpointPortAsync(QuestChange change, byte[] ticket, Func<bool> current, CancellationToken ct) =>
+        Wo137ApplyCoreAsync(0, change.Path, change.Port, ct, false, (change.Old, change.New), current, ticket);
+
     private async Task<QuestApplied?> Wo137ApplyCoreAsync(uint tag, string path, string port, CancellationToken ct, bool mirrorTalker,
-        (int Expected, int Target)? compare, Func<bool>? beforeWrite)
+        (int Expected, int Target)? compare, Func<bool>? beforeWrite, byte[]? ticket = null)
     {
         byte[] pb = Encoding.ASCII.GetBytes(path), qb = Encoding.ASCII.GetBytes(port);
         if (pb.Length == 0 || pb.Length > 400 || qb.Length == 0 || qb.Length > 100) return null;
@@ -2219,6 +2239,7 @@ public sealed partial class CombatPipe : IAsyncDisposable
             BinaryPrimitives.WriteInt32LittleEndian(a.AsSpan(tail + 4), values.Target);
         }
         byte op = compare.HasValue ? Wo137Rules.ApplyExpectedOp : (byte)2;
+        if (ticket is not null) { op = 11; a = [.. a, .. ticket]; }
         var r = await Wo137Async(op, a, ct, beforeWrite);
         if (r is not { Ok: true } v || v.Payload.Length < 12) return null;
         var b = v.Payload;
@@ -2231,7 +2252,7 @@ public sealed partial class CombatPipe : IAsyncDisposable
     /// WO-164 T6, op 9: the direct write of an int / bool quest State on this machine (a value no port is known to produce).
     /// The reply has op 2's shape; result 10 = the type is not one the write may set.
     /// </summary>
-    public async Task<QuestApplied?> Wo137SetValueAsync(uint tag, string path, int value, CancellationToken ct = default)
+    public async Task<QuestApplied?> Wo137SetValueAsync(uint tag, string path, int value, CancellationToken ct = default, Func<bool>? beforeWrite = null, byte[]? ticket = null)
     {
         byte[] pb = Encoding.ASCII.GetBytes(path);
         if (pb.Length == 0 || pb.Length > 400) return null;
@@ -2240,7 +2261,8 @@ public sealed partial class CombatPipe : IAsyncDisposable
         BinaryPrimitives.WriteUInt16LittleEndian(a.AsSpan(4), (ushort)pb.Length);
         pb.CopyTo(a, 6);
         BinaryPrimitives.WriteInt32LittleEndian(a.AsSpan(6 + pb.Length), value);
-        var r = await Wo137Async(9, a, ct);
+        if (ticket is not null) a = [.. a, .. ticket];
+        var r = await Wo137Async(ticket is null ? (byte)9 : (byte)12, a, ct, beforeWrite);
         if (r is not { Ok: true } v || v.Payload.Length < 12) return null;
         var b = v.Payload;
         string type = Wo137Rules.ReplyType(b);   // WO-166: the length is byte 11 (it was read at 10: every type printed empty)
@@ -2986,7 +3008,7 @@ public sealed partial class CombatPipe : IAsyncDisposable
         }
     }
 
-    private static readonly TimeSpan ReplyDeadline = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan ReplyDeadline = TimeSpan.FromSeconds(5);
 
     private async Task<byte> WriteFrameAsync(byte type, byte[] payload, CancellationToken ct, NamedPipeClientStream expectedPipe, Func<bool>? beforeWrite = null)
     {
@@ -3086,6 +3108,7 @@ public sealed partial class CombatPipe : IAsyncDisposable
             Volatile.Write(ref _pvpNativeLife, 0);
             dropped?.Dispose();
             // Complete old promises before a new connection can be published.
+            RetireQuestPipe();
             OnDropLifecycle(dropped);
             OnDropEdge(dropped);
             _replies.Writer.TryComplete();

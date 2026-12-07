@@ -72,6 +72,7 @@ public partial class GameBridge
         _joinedWorld = on;
         if (!on)
         {
+            RetireQuestSnapshot();
             Wo211StopHoldClock(Interlocked.Read(ref _w211HoldSerial));
             Volatile.Write(ref _joinedWorldRefresh, null);
             ReleaseJoinedCharacter();
@@ -1696,6 +1697,7 @@ public partial class GameBridge
         var last = Volatile.Read(ref _lastHostRun);
         var absent = last is not null && last.Epoch == world ? last : new HostRun(world, Guid.Empty);
         if (Interlocked.CompareExchange(ref _absentHostRun, absent, null) is not null) return;
+        RetireQuestSnapshot();
         Interlocked.Exchange(ref _hostAbsentRefusalLogged, 0);
         const string message = "Your host left. This world is paused until the same host returns, or you leave.";
         SetJoinUi("host-absent", message, "host-left");

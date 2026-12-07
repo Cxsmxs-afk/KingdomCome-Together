@@ -3,6 +3,7 @@
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
 // WO-137 -- see wo137.h.
 #include "wo137.h"
+#include "quest_checkpoint_write.h"
 #include "wo202.h"
 #include "fault_guard.h"
 #include "wo137_rules.h"
@@ -424,7 +425,7 @@ std::atomic<bool> g_send_on{false};    // frames to the agent
 std::atomic<bool> g_hold{false};       // records kept back (the agent's load hold)
 std::atomic<uint32_t> g_seq{0};
 std::atomic<uint32_t> c_recorded{0}, c_sent{0}, c_dropped{0}, c_foreign{0}, c_noPath{0};
-std::atomic<uint32_t> c_apply[13]{};
+std::atomic<uint32_t> c_apply[static_cast<size_t>(Applied::CheckpointRevoked) + 1]{};
 DWORD g_mainTid = 0;
 uint8_t g_role = 0;
 
@@ -616,7 +617,7 @@ bool check_expected(const ApplyExpectation& expected, const Val& value, Applied&
 }
 
 Applied apply(const char* path, const char* portNm, Val* before, Val* after,
-              const ApplyExpectation* expected = nullptr) {
+              const ApplyExpectation* expected = nullptr, const uint8_t* ticket = nullptr) {
     *before = Val{}; *after = Val{};
     if (!A.apply) return Applied::Unarmed;
     void* node = find_node(path);
@@ -631,7 +632,11 @@ Applied apply(const char* path, const char* portNm, Val* before, Val* after,
         }
         decode(static_cast<char*>(node) + kOffStateValue, before);
         if (expected && !check_expected(*expected, *before, res)) { *after = *before; break; }
-        if (node_runtime(node) == 1) wake_for_host(node, path);   // WO-209 D.4: the host has it awake (its change came)
+        if (node_runtime(node) == 1) {
+            CheckpointWrite wake;
+            if (!wake.acquire(ticket)) { res = Applied::CheckpointRevoked; *after = *before; break; }
+            wake_for_host(node, path);
+        }   // WO-209 D.4: the host has it awake (its change came)
         if (node_runtime(node) == 1) { res = Applied::Asleep; break; }   // 1 = Hibernating (C_Node::Execute's branch)
         port = find_port(node, portNm);
         if (!port) { res = Applied::NoPort; break; }
@@ -646,6 +651,8 @@ Applied apply(const char* path, const char* portNm, Val* before, Val* after,
             decode(static_cast<char*>(node) + kOffStateValue, before);
             if (!check_expected(*expected, *before, res)) { *after = *before; break; }
         }
+        CheckpointWrite write;
+        if (!write.acquire(ticket)) { res = Applied::CheckpointRevoked; *after = *before; break; }
         ++t_applyDepth;   // WO-154: per thread (a worker's own change during this pulse is no mirror)
         const bool ran = call_void(trig, port);
         --t_applyDepth;
@@ -684,7 +691,7 @@ bool undo_value(void* node, const uint8_t* oldCopy) {
     KCDMP_FAULT_READ(site, "wo137::set_value_undo");
     return fault::guarded(site, [&] { std::memcpy(static_cast<char*>(node) + kOffStateValue, oldCopy, 24); });
 }
-Applied set_value(const char* path, int v, Val* before, Val* after) {
+Applied set_value(const char* path, int v, Val* before, Val* after, const uint8_t* ticket = nullptr) {
     *before = Val{}; *after = Val{};
     if (!A.apply || !g_origChanged) return Applied::Unarmed;
     void* node = find_node(path);
@@ -703,6 +710,8 @@ Applied set_value(const char* path, int v, Val* before, Val* after) {
         if (before->i == v) { res = Applied::Unchanged; break; }
         alignas(8) uint8_t oldCopy[32]{};
         if (!copy_bytes(static_cast<char*>(node) + kOffStateValue, oldCopy, 24)) { res = Applied::Fault; break; }
+        CheckpointWrite write;
+        if (!write.acquire(ticket)) { res = Applied::CheckpointRevoked; *after = *before; break; }
         if (!set_value_call(node, oldCopy, v, isBool)) { res = Applied::Fault; break; }
         decode(static_cast<char*>(node) + kOffStateValue, after);
         if (!(after->ok && after->i == v && std::strcmp(after->type, before->type) == 0)) {
@@ -762,6 +771,7 @@ const char* applied_text(Applied a) {
         case Applied::TypeRefused: return "type refused (only int / uint / bool are written directly)";
         case Applied::ChangedHibernated: return "changed (the State's module is hibernated: read when it wakes)";
         case Applied::Stale: return "predecessor-changed";
+        case Applied::CheckpointRevoked: return "checkpoint-revoked";
     }
     return "?";
 }
@@ -1388,7 +1398,8 @@ uint8_t handle(const uint8_t* req, size_t n, uint8_t* out, size_t cap, size_t* o
         return kROk;
     }
     case kOpApply:
-    case kOpApplyExpected: {
+    case kOpApplyExpected:
+    case kOpCheckpointPort: {
         if (n < 1 + 4 + 2) return kRBadRequest;
         if (cap < 12 + 48) return kRFailed;
         uint32_t tag; std::memcpy(&tag, req + 1, 4);
@@ -1400,10 +1411,11 @@ uint8_t handle(const uint8_t* req, size_t n, uint8_t* out, size_t cap, size_t* o
         char port[128]{}; std::memcpy(port, req + 8 + pl, portLen);
         if (std::strncmp(path, "Barbora.", 8) != 0) return kRBadRequest;   // quests only
         const size_t tail = 8u + pl + portLen;
-        const bool compare = op == kOpApplyExpected;
+        const bool checkpoint = op == kOpCheckpointPort;
+        const bool compare = op == kOpApplyExpected || checkpoint;
         ApplyExpectation expected{};
         if (compare) {
-            if (n != tail + 8) return kRBadRequest;
+            if (n != tail + 8 + (checkpoint ? 16 : 0)) return kRBadRequest;
             std::memcpy(&expected.old, req + tail, 4);
             std::memcpy(&expected.target, req + tail + 4, 4);
         }
@@ -1411,10 +1423,10 @@ uint8_t handle(const uint8_t* req, size_t n, uint8_t* out, size_t cap, size_t* o
         const uint8_t aflags = !compare && n > tail ? req[tail] : 0;
         Val b{}, a{};
         if (aflags & kApplyMirrorTalker) wo200::set_mirror_talker(true);
-        const Applied r = apply(path, port, &b, &a, compare ? &expected : nullptr);
+        const Applied r = apply(path, port, &b, &a, compare ? &expected : nullptr, checkpoint ? req + tail + 8 : nullptr);
         if (aflags & kApplyMirrorTalker) wo200::set_mirror_talker(false);
         const uint32_t count = c_apply[static_cast<size_t>(r)].load(std::memory_order_relaxed);
-        if (r != Applied::Stale || count <= 10 || count % 100 == 0)
+        if ((r != Applied::Stale && r != Applied::CheckpointRevoked) || count <= 10 || count % 100 == 0)
             logf("WO137-APPLY tag=%u %s :: %s -> %s (from %d to %d, %s)", tag, path, port, applied_text(r), b.i, a.i, a.type);
         size_t o = 0;
         out[o++] = static_cast<uint8_t>(r);
@@ -1425,19 +1437,20 @@ uint8_t handle(const uint8_t* req, size_t n, uint8_t* out, size_t cap, size_t* o
         *outN = o;
         return kROk;
     }
+    case kOpCheckpointSet:
     case kOpSetValue: {   // WO-164 T6: [tag:4][pathLen:2][path][value:4] -> the op 2 reply shape
+        if (cap < 12 + 48) return kRFailed;
         if (n < 1 + 4 + 2) return kRBadRequest;
         uint32_t tag; std::memcpy(&tag, req + 1, 4);
         const uint16_t pl = get_u16(req + 5);
-        if (pl == 0 || pl > kMaxPath || n != 7u + pl + 4u) return kRBadRequest;
+        if (pl == 0 || pl > kMaxPath || n != 7u + pl + 4u + (op == kOpCheckpointSet ? 16u : 0u)) return kRBadRequest;
         char path[kMaxPath + 1]{}; std::memcpy(path, req + 7, pl);
         int32_t v; std::memcpy(&v, req + 7 + pl, 4);
         if (std::strncmp(path, "Barbora.", 8) != 0) return kRBadRequest;   // quests only
         Val b{}, a{};
-        const Applied r = set_value(path, v, &b, &a);
+        const Applied r = set_value(path, v, &b, &a, op == kOpCheckpointSet ? req + 11 + pl : nullptr);
         logf("WO164-QSET tag=%u %s = %d -> %s (from %d to %d, %s) thread=%lu", tag, path, v, applied_text(r), b.i, a.i,
              a.type[0] ? a.type : b.type, static_cast<unsigned long>(GetCurrentThreadId()));
-        if (cap < 12 + 48) return kRFailed;
         size_t o = 0;
         out[o++] = static_cast<uint8_t>(r);
         out[o++] = b.ok; std::memcpy(out + o, &b.i, 4); o += 4;

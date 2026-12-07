@@ -82,11 +82,15 @@ public sealed class QuestMutationBoundaryTests
         await f.CheckLateCheckpointAsync(stash: true, knownPort: false, reload: true);
     }
 
-    [Fact]
-    public async Task Fresh_multipart_checkpoint_corrects_guest_drift()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Fresh_multipart_checkpoint_corrects_guest_drift(bool knownPort, bool decreasing)
     {
         await using var f = await Fixture.OpenAsync(joiner: true);
-        await f.CheckFreshCheckpointAsync();
+        await f.CheckFreshCheckpointAsync(knownPort, decreasing);
     }
 
     [Theory]
@@ -98,6 +102,64 @@ public sealed class QuestMutationBoundaryTests
     {
         await using var f = await Fixture.OpenAsync(joiner: true);
         await f.CheckInflightAsync(duringRead, knownPort);
+    }
+
+    [Fact]
+    public async Task Ordered_checkpoint_sender_binds_capture_to_host_stream_and_reload()
+    {
+        await using var f = await Fixture.OpenAsync(hostMemory: true);
+        await f.CheckHostCaptureAsync();
+    }
+
+    [Fact]
+    public async Task Ordered_checkpoint_reader_refuses_mixed_parts_legacy_and_foreign_world()
+    {
+        await using var f = await Fixture.OpenAsync(joiner: true);
+        await f.CheckWireBoundariesAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Ordered_checkpoint_reload_revokes_a_dispatched_write(bool knownPort)
+    {
+        await using var f = await Fixture.OpenAsync(joiner: true);
+        await f.CheckInflightAsync(false, knownPort, reload: true);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Ordered_checkpoint_pipe_drop_revokes_a_dispatched_write(bool knownPort)
+    {
+        await using var f = await Fixture.OpenAsync(joiner: true);
+        await f.CheckInflightAsync(false, knownPort, dropPipe: true);
+    }
+
+    [Fact]
+    public async Task Ordered_checkpoint_timeout_closes_admission_to_an_uncertain_write()
+    {
+        bool uncertain = false;
+        using var lease = new QuestWriteLease(default, default, default, () => uncertain = true);
+        string prefix = "KCT.Q1." + Convert.ToHexString(lease.Id);
+        using var acquired = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        var engine = Task.Run(() =>
+        {
+            using var gate = Mutex.OpenExisting(prefix + ".gate");
+            gate.WaitOne();
+            try { acquired.Set(); finish.Wait(TimeSpan.FromSeconds(15)); }
+            finally { gate.ReleaseMutex(); }
+        });
+        try
+        {
+            Assert.True(acquired.Wait(TimeSpan.FromSeconds(5)));
+            lease.Revoke();
+            Assert.True(uncertain);
+            Assert.False(Mutex.TryOpenExisting(prefix + ".permit", out var permit));
+            permit?.Dispose();
+        }
+        finally { finish.Set(); await engine; }
     }
 
     private sealed class Fixture : IAsyncDisposable
@@ -115,14 +177,14 @@ public sealed class QuestMutationBoundaryTests
         private Func<byte, Task>? _beforeNative;
         private int _vital = 1, _pulses, _replays;
 
-        private Fixture(ReplayRelay relay, ReplayPeer host, ReplayPeer guest, bool joiner)
+        private Fixture(ReplayRelay relay, ReplayPeer host, ReplayPeer guest, bool joiner, bool hostMemory)
         {
             _relay = relay;
             _host = host;
             _guest = guest;
             string name = $"kct-quest-{Guid.NewGuid():N}";
-            _native = joiner ? null : new(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
-            _combat = joiner ? new(name) { QuestTestTransport = async body =>
+            _native = joiner || hostMemory ? null : new(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            _combat = _native is null ? new(name) { QuestTestTransport = async body =>
             {
                 if (_beforeNative is { } hook) await hook(body[0]);
                 return NativeReply(0x23, 1, body)[3..];
@@ -131,6 +193,7 @@ public sealed class QuestMutationBoundaryTests
             Set("_combatRoleApplied", true);
             Set("_isDamageAuthority", !joiner);
             Set("_joinedWorld", joiner);
+            if (joiner) { Set("_hostModeKnown", true); Set("_hostSharedWorld", true); Set("_hostModeFrom", host.Id); }
             Set("_hostAuthority", true);
             Set("_sharedWorld", true);
             Set("_myGhostId", joiner ? _guest.Id : _host.Id);
@@ -145,12 +208,12 @@ public sealed class QuestMutationBoundaryTests
             Set("_w147QuestSafety", false);
             Epochs.EnsureHost();
             Epochs.NoteAck(_guest.Id, Epochs.World);
-            _pipe = joiner ? Task.CompletedTask : ServeNativeAsync();
+            _pipe = _native is null ? Task.CompletedTask : ServeNativeAsync();
             _worker = (Task)Call("Wo137WorkLoopAsync", _work.Reader, _stop.Token);
             _receiver = (Task)Call("ReceiveLoopAsync", wire, _stop.Token);
         }
 
-        public static async Task<Fixture> OpenAsync(bool joiner = false)
+        public static async Task<Fixture> OpenAsync(bool joiner = false, bool hostMemory = false)
         {
             var relay = await ReplayRelay.StartAsync();
             ReplayPeer? host = null, guest = null;
@@ -160,8 +223,8 @@ public sealed class QuestMutationBoundaryTests
                 host = await ReplayPeer.ConnectAsync(relay.Port, "QuestHost");
                 guest = await ReplayPeer.ConnectAsync(relay.Port, "QuestGuest");
                 await host.DrainAsync();
-                fixture = new Fixture(relay, host, guest, joiner);
-                if (!joiner)
+                fixture = new Fixture(relay, host, guest, joiner, hostMemory);
+                if (fixture._native is not null)
                 {
                     Assert.True(await fixture._combat.EnsureConnectedAsync(fixture._stop.Token));
                     await fixture._nativeAccepted.Task.WaitAsync(fixture._stop.Token);
@@ -223,7 +286,7 @@ public sealed class QuestMutationBoundaryTests
             }
         }
 
-        public async Task CheckInflightAsync(bool duringRead, bool knownPort)
+        public async Task CheckInflightAsync(bool duringRead, bool knownPort, bool reload = false, bool dropPipe = false)
         {
             Compete = false;
             Call("Wo147LearnPortValue", State, knownPort ? "SetPrevious" : "", 1, "int");
@@ -232,7 +295,7 @@ public sealed class QuestMutationBoundaryTests
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _beforeNative = async op =>
             {
-                if (op != (duringRead ? 3 : knownPort ? 2 : 9)) return;
+                if (op != (duringRead ? 3 : knownPort ? 11 : 12)) return;
                 reached.TrySetResult();
                 await release.Task.WaitAsync(_stop.Token);
             };
@@ -252,28 +315,149 @@ public sealed class QuestMutationBoundaryTests
             var correction = FinishCorrectionAsync();
             await reached.Task.WaitAsync(_stop.Token);
             var step = new QuestChange(12, QuestChange.FNotify, 1, 2, "SetNext", "int", State, 26);
-            await SendHostAsync(Protocol.QuestHostChange, Wo137Rules.ChangeText(step));
-            while ((uint)Get("_w137LastHostSeq") != 12) await Task.Delay(1, _stop.Token);
+            if (dropPipe) await _combat.DisposeAsync();
+            else if (reload)
+            {
+                uint world = Epochs.World + 1;
+                var epoch = new LootMsg(Protocol.W203Epoch, 7, Wo206Rules.EpochText(world, Epochs.Join, "load"));
+                await _host.SendAsync(epoch.BuildUp(Protocol.W203Up, _guest.Id), _stop.Token);
+                while (Epochs.World != world) await Task.Delay(1, _stop.Token);
+            }
+            else
+            {
+                await SendHostAsync(Protocol.QuestHostChange, Wo137Rules.ChangeText(step));
+                while ((uint)Get("_w137LastHostSeq") != 12) await Task.Delay(1, _stop.Token);
+            }
             release.SetResult();
             await correction;
             Console.WriteLine($"{DateTime.UtcNow:O} in-flight read={duringRead} knownPort={knownPort} final={Vital} writes={Pulses}");
             Assert.Equal((2, 0), (Vital, Pulses));
         }
 
-        public async Task CheckFreshCheckpointAsync()
+        public async Task CheckFreshCheckpointAsync(bool knownPort, bool decreasing)
         {
             Compete = false;
-            Call("Wo147LearnPortValue", State, "", 2, "int");
-            var parts = Wo137Rules.CheckpointTexts([new(Dialogue, 1, ""), new(State, 2, "")], 64);
+            int target = decreasing ? 1 : 2;
+            Volatile.Write(ref _vital, decreasing ? 2 : 1);
+            string port = decreasing ? "SetPrevious" : "SetNext";
+            Call("Wo147LearnPortValue", State, knownPort ? port : "", target, "int");
+            var parts = Wo137Rules.CheckpointTexts([new(Dialogue, 1, ""), new(State, target, "")], 64);
             Assert.Equal(2, parts.Count);
-            foreach (var part in parts) await SendHostAsync(Protocol.QuestHostCheckpoint, part);
-            while (!(bool)Get("_w151CpComplete")) await Task.Delay(1, _stop.Token);
+            foreach (var part in parts.AsEnumerable().Reverse()) await SendHostAsync(Protocol.QuestHostCheckpoint, part);
+            if (knownPort)
+            {
+                var queue = (QuestApplyQueue)Get("_w137Queue");
+                while (queue.Count == 0) await Task.Delay(1, _stop.Token);
+                Assert.True(queue.TryPeek(out var correction));
+                await (Task)Call("Wo137ApplyOneAsync", correction, false);
+                Assert.True(queue.Remove(correction));
+            }
+            while (!(bool)Get("_w151CpComplete"))
+            {
+                await (Task)Call("Wo151ProcessStashedPartsAsync");
+                await Task.Delay(1, _stop.Token);
+            }
             await (Task)Call("W164QuestFixAllAsync", "before-talk", 0d);
-            Assert.Equal((2, 1), (Vital, Pulses));
+            Assert.Equal((target, 1), (Vital, Pulses));
         }
 
+        public async Task CheckHostCaptureAsync()
+        {
+            ((PeerSet)Get("_peers")).Connected(_guest.Id, "QuestGuest");
+            Call("ObserveQuestChanges", _work);
+            var change = new QuestChange(10, QuestChange.FNotify, 2, 1, "SetPrevious", "int", State, 26);
+            _combat.OnQuestChange!(change);
+            var first = await ReadQuestReplyAsync(Protocol.QuestHostChange);
+            Assert.True(Wo137Rules.TrySplitQuestOrder(first.Text, out uint world, out Guid series, out _));
+            Assert.Equal(Epochs.World, world);
+
+            var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _beforeNative = async op =>
+            {
+                if (op != 3) return;
+                reached.TrySetResult();
+                await release.Task.WaitAsync(_stop.Token);
+            };
+            await SendAsync(Protocol.QuestAskResync, 0, "joined");
+            await reached.Task.WaitAsync(_stop.Token);
+            // Equal value after another observation: the async read cannot certify this cut.
+            _combat.OnQuestChange(change with { Seq = 11 });
+            release.SetResult();
+            var second = await ReadQuestReplyAsync(Protocol.QuestHostChange);
+            Assert.True(second.Tok > first.Tok + 1);
+            await SendAsync(Protocol.QuestAskResync, 0, "joined");
+            var snapshot = await ReadQuestReplyAsync(Protocol.QuestHostCheckpoint);
+            Assert.True(Wo137Rules.TrySplitQuestOrder(snapshot.Text, out uint capturedWorld, out Guid snapshotSeries, out string body));
+            Assert.Equal((world, series), (capturedWorld, snapshotSeries));
+            Assert.True(snapshot.Tok > second.Tok);
+            Assert.True(Wo137Rules.TryParseCheckpointText(body, out _, out _, out var rows));
+            Assert.Equal(State, Assert.Single(rows).Path);
+
+            Set("_questSerial", uint.MaxValue - 1);
+            await SendAsync(Protocol.QuestAskResync, 0, "joined");
+            Assert.Equal(uint.MaxValue, (await ReadQuestReplyAsync(Protocol.QuestHostCheckpoint)).Tok);
+            await SendAsync(Protocol.QuestAskResync, 0, "joined");
+            // A subsequent delta fences the exhausted checkpoint worker on the same queue.
+            while (!((System.Collections.Concurrent.ConcurrentDictionary<string, long>)Get("_w137VetoCounts")).ContainsKey("checkpoint-scope"))
+                await Task.Delay(1, _stop.Token);
+            _combat.OnQuestChange(change with { Seq = 12 });
+            Assert.Equal(0u, (await ReadQuestReplyAsync(Protocol.QuestHostChange)).Tok);
+            Reload();
+            await SendAsync(Protocol.QuestAskResync, 0, "reloaded");
+            var fresh = await ReadQuestReplyAsync(Protocol.QuestHostCheckpoint);
+            Assert.Equal(1u, fresh.Tok);
+            Assert.True(Wo137Rules.TrySplitQuestOrder(fresh.Text, out capturedWorld, out snapshotSeries, out _));
+            Assert.NotEqual(world, capturedWorld);
+            Assert.NotEqual(series, snapshotSeries);
+        }
+
+        public async Task CheckWireBoundariesAsync()
+        {
+            const byte cp = Protocol.QuestHostCheckpoint;
+            string first = $"1 2 1:-:{State}", last = $"2 2 1:-:{Dialogue}";
+            string prefix = Wo137Rules.QuestOrderPrefix(Epochs.World, _series);
+            await Frame(0, prefix + first);
+            await Frame(41, first);
+            await Frame(41, Wo137Rules.QuestOrderPrefix(Epochs.World + 1, _series) + first);
+            await Fence(9);
+            Assert.Equal(0L, (long)Get("_w137Checkpoints"));
+            Assert.Equal(0u, (uint)Get("_questSnapshot"));
+            await Frame(40, prefix + first);
+            await Frame(41, prefix + last);
+            await Frame(40, prefix + last);
+            await Frame(41, prefix + last);
+            await Fence(10);
+            Assert.False((bool)Get("_w151CpComplete"));
+            Assert.Single((HashSet<int>)Get("_w151CpDone"));
+            await Frame(41, prefix + first);
+            await Fence(11);
+            Assert.True((bool)Get("_w151CpComplete"));
+            Assert.Equal(2, ((HashSet<int>)Get("_w151CpDone")).Count);
+            await Frame(42, Wo137Rules.QuestOrderPrefix(Epochs.World, Guid.NewGuid()) + first);
+            while ((uint)Get("_questFloor") != uint.MaxValue) await Task.Delay(1, _stop.Token);
+            Assert.Equal(uint.MaxValue, (uint)Get("_questFloor"));
+
+            ValueTask Frame(uint serial, string text) =>
+                _host.SendAsync(new LootMsg(cp, serial, text).BuildUp(Protocol.QuestHostUp, _guest.Id), _stop.Token);
+
+            async Task Fence(uint seq)
+            {
+                var delta = new QuestChange(seq, QuestChange.FNotify, 1, 1, "SetNext", "int", Dialogue, 26);
+                await SendHostAsync(Protocol.QuestHostChange, Wo137Rules.ChangeText(delta));
+                while ((uint)Get("_w137LastHostSeq") != seq) await Task.Delay(1, _stop.Token);
+                var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                await _work.Writer.WriteAsync(() => { done.SetResult(); return Task.CompletedTask; });
+                await done.Task.WaitAsync(_stop.Token);
+                ((QuestApplyQueue)Get("_w137Queue")).Reset();
+                await (Task)Call("Wo151ProcessStashedPartsAsync");
+            }
+        }
+
+        private readonly Guid _series = Guid.NewGuid();
+
         private ValueTask SendHostAsync(byte kind, string text) =>
-            _host.SendAsync(new LootMsg(kind, 0, text).BuildUp(Protocol.QuestHostUp, _guest.Id), _stop.Token);
+            _host.SendAsync(new LootMsg(kind, kind == Protocol.QuestHostChange ? 12u : 11u, Wo137Rules.QuestOrderPrefix(Epochs.World, _series) + text).BuildUp(Protocol.QuestHostUp, _guest.Id), _stop.Token);
 
         public int Vital => Volatile.Read(ref _vital);
         public int Pulses => Volatile.Read(ref _pulses);
@@ -365,25 +549,37 @@ public sealed class QuestMutationBoundaryTests
             if (type == 0x23 && op == 3)
             {
                 byte[] read = [1, 1, 0, 1, 0, 0, 0, 0];
-                BinaryPrimitives.WriteInt32LittleEndian(read.AsSpan(4), Vital);
+                Assert.Equal(1, body[1]);
+                int pathLength = BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(2));
+                string readPath = System.Text.Encoding.ASCII.GetString(body, 4, pathLength);
+                Assert.True(readPath is State or Dialogue);
+                BinaryPrimitives.WriteInt32LittleEndian(read.AsSpan(4), readPath == State ? Vital : 1);
                 return ReplayPeer.Frame(0x9D, [1, sequence, op, 0, .. read]);
             }
-            if (type == 0x23 && op is 2 or 9 or 10)
+            if (type == 0x23 && op is 2 or 9 or 10 or 11 or 12)
             {
                 if (Compete) Volatile.Write(ref _vital, 3);
                 int before = Vital;
                 // Model the old unconditional engine pulse and the new
                 // wire request's compare at dispatch. Native guard behavior
                 // is exercised separately through wo137.cpp.
-                bool stale = op == 10 && before != BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(body.Length - 8));
+                bool checkpoint = op is 11 or 12;
+                int end = body.Length - (checkpoint ? 16 : 0);
+                bool stale = op is 10 or 11 && before != BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(end - 8));
+                using var gate = checkpoint ? Open(".gate") : null;
+                bool acquired = gate?.WaitOne(0) ?? false;
+                using var permit = acquired ? Open(".permit") : null;
+                if (checkpoint && permit is null) stale = true;
+                Mutex? Open(string suffix) => Mutex.TryOpenExisting("KCT.Q1." + Convert.ToHexString(body.AsSpan(end)) + suffix, out var mutex) ? mutex : null;
                 if (!stale)
                 {
                     Interlocked.Increment(ref _pulses);
-                    int target = op == 9 ? BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(body.Length - 4))
+                    int target = op is 9 or 12 ? BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(end - 4))
                         : System.Text.Encoding.ASCII.GetString(body).Contains("SetPrevious") ? 1 : 2;
                     Volatile.Write(ref _vital, target);
                 }
-                byte[] applied = [(byte)(stale ? 12 : 0), 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 3, (byte)'i', (byte)'n', (byte)'t'];
+                if (acquired) gate!.ReleaseMutex();
+                byte[] applied = [(byte)(checkpoint && permit is null ? 13 : stale ? 12 : 0), 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 3, (byte)'i', (byte)'n', (byte)'t'];
                 BinaryPrimitives.WriteInt32LittleEndian(applied.AsSpan(2), before);
                 BinaryPrimitives.WriteInt32LittleEndian(applied.AsSpan(7), Vital);
                 return ReplayPeer.Frame(0x9D, [1, sequence, op, 0, .. applied]);
