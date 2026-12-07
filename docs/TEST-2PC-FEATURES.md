@@ -106,3 +106,7 @@ NightCoop trennt die Sitzung vom tatsächlichen Laden der Welt. Seamless Co-op b
 | `mp_talk_hold` | [KNOWN-ISSUES.md:116](KNOWN-ISSUES.md#L116) | [kdcmp.lua:37517](../kdcmp/Data/Scripts/Startup/kdcmp.lua#L37517) |
 | `mp_w201_status` | [TEST-2PC-FEATURES.md:32](TEST-2PC-FEATURES.md#L32) | [kdcmp.lua:34845](../kdcmp/Data/Scripts/Startup/kdcmp.lua#L34845) |
 | `mp_w221_status` | [TEST-2PC-FEATURES.md:22](TEST-2PC-FEATURES.md#L22) | [kdcmp.lua:38320](../kdcmp/Data/Scripts/Startup/kdcmp.lua#L38320) |
+
+## Solo-Auswertung: Host und Gast getrennt erfassen
+
+Für WO-220 pro Aufnahme einen neuen Collect-Tag verwenden. `scoreboard.py` wertet nur ein vollständiges Paar mit identischem Tag aus und nennt den gewählten Tag in `score.md` und `score.json`. Eine neuere Einzelaufnahme ersetzt keine Hälfte des Paars. Ohne vollständiges Paar beendet sich die Auswertung mit `no matching host/joiner bundles`. Prüft vor einem Vergleich, ob der ausgegebene Tag zur vorgesehenen Aufnahme gehört. Der Solo-Lauf ersetzt nicht die Zwei-PC-Abnahme.

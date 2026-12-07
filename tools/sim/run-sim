@@ -101,6 +101,7 @@ EOF
         diff -u --strip-trailing-cr "dotnet/KcdMp.Client.Tests/Fixtures/FriendlyFire/$capture.hex" "$native_tmp/$capture.hex"
     done
     printf 'FF native 0x97 capture replays: %d passed, 0 skipped\n' "${#ff_captures[@]}"
+    PYTHONDONTWRITEBYTECODE=1 python3 tools/sim/run-required-python.py discover -s tools/rig -p 'test_scoreboard.py'
     PYTHONDONTWRITEBYTECODE=1 python3 tools/sim/run-required-python.py discover -s tools/rig -p 'test_rpcombat.py'
     PYTHONDONTWRITEBYTECODE=1 python3 tools/sim/run-required-python.py discover -s tools/rig -p 'test_latency_gate.py'
     pwsh -NoLogo -NoProfile -NonInteractive -File tools/Test-DirectInstall.ps1

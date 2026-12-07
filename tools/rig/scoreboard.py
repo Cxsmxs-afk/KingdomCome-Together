@@ -56,15 +56,27 @@ SCENES = ('smithy', 'village', 'tavern', 'fight')
 
 def find_run(run, host='A'):
     b = os.path.join(run, 'bundles')
-    tags = sorted(d for d in os.listdir(b) if os.path.isdir(os.path.join(b, d)) and not d.endswith('.packed')) if os.path.isdir(b) else []
-    # the newest collect that is not a failure folder's
-    full = [d for d in tags if not d.startswith('fail-')] or tags
-    ha = [d for d in full if d.endswith('-' + host)]
-    jo = [d for d in full if d.endswith('-' + ('B' if host == 'A' else 'A'))]
-    if not ha or not jo: raise SystemExit('no bundles in %s (pair.py collect)' % run)
-    pick = lambda v: os.path.join(b, max(v, key=lambda d: os.path.getmtime(os.path.join(b, d))))
+    copies = ('A', 'B')
+    if host not in copies:
+        raise ValueError(f'unknown host copy: {host}')
+    joiner = 'B' if host == 'A' else 'A'
+    captures = collections.defaultdict(dict)
+    if os.path.isdir(b):
+        with os.scandir(b) as entries:
+            for entry in entries:
+                tag, sep, cid = entry.name.rpartition('-')
+                if tag and sep and cid in copies and entry.is_dir():
+                    captures[tag][cid] = (entry.path, entry.stat().st_mtime_ns)
+    complete = {tag: pair for tag, pair in captures.items() if all(cid in pair for cid in copies)}
+    if not complete:
+        raise SystemExit(f'no matching host/joiner bundles in {run} (pair.py collect)')
+    # Prefer normal captures, but not a partial one over a complete failure capture.
+    tag = max(complete, key=lambda t: (not t.startswith('fail-'),
+                                      max(mtime for _, mtime in complete[t].values()), t))
+    pair = complete[tag]
     scen = sorted(glob.glob(os.path.join(run, 'scenario-score-*')), key=os.path.getmtime)
-    return {'host': pick(ha), 'joiner': pick(jo), 'scen': scen[-1] if scen else None}
+    return {'host': pair[host][0], 'joiner': pair[joiner][0], 'capture_tag': tag,
+            'scen': scen[-1] if scen else None}
 
 
 def jload(p, default=None):
@@ -411,6 +423,7 @@ def score(run_dir, whole=False, host='A', works_dir=None):
     swins = [(lab, sod(t0), sod(t1)) for lab, t0, t1 in wins]
     res = {'run': os.path.basename(os.path.normpath(run_dir)), 'scenes': [{k: w.get(k) for k in ('label', 't0_ms', 't1_ms', 'danger', 'joiner_there')} for w in wj],
            'minutes': round(sum(t1 - t0 for _l, t0, t1 in wins) / 60000.0, 1)}
+    res['capture_tag'] = run['capture_tag']
     res['place_thing'] = place_thing(run, wins)
     res['step_slide'] = step_slide(run)
     res['pulls_flips'] = pulls_flips(run, swins)
@@ -455,6 +468,8 @@ def score_line(s):
 def table(res):
     o = []
     o.append('## Scoreboard: %s (%s minutes measured)' % (res['run'], res['minutes']))
+    o.append('')
+    o.append('Bundle tag: %s.' % res['capture_tag'])
     o.append('')
     o.append('`%s`' % score_line(res['score']))
     o.append('')
