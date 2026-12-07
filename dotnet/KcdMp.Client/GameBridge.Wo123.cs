@@ -768,7 +768,6 @@ public partial class GameBridge
         // (through the pipe -- while the engine holds the world the mod's timer chains do not run; console-called Lua
         // does, which is how WO-154's join panel updates during the hold).
         await Wo151JoinHoldAsync(j, false);
-        Wo154HostJoinPanelHide($"join {reason}");   // WO-154 4.1
         bool resumed = await ConfirmHostResumeAsync(j, reason);
         if (abortReason != 0 && reason != "joiner-gone" && reason != "relay-lost")
             await TryJoinControlAsync(() => WriteJoinAsync(WorldReceiver.BuildAbort(j.Joiner, j.JoinId, abortReason)), "host-join-abort");

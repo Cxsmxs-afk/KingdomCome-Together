@@ -175,6 +175,7 @@ public partial class GameBridge
     // (the dice board's lesson): each push flushes the queue first, and pushes stay rare. mp_join_panel on|off.
     private volatile bool _w154JoinPanel = true;
     private string _w154PanelPhase = "";
+    private uint? _w154PanelJoinId;
     private int _w154PanelBucket = -1;
     private long _w154PanelAt, _w154PanelPhaseSince, _w154PanelPushes;
     private readonly object _w154PanelGate = new();
@@ -188,26 +189,30 @@ public partial class GameBridge
         long now = Environment.TickCount64;
         int pct = phase == "sending" ? Math.Clamp(j.SentPct, 0, 100) : phase == "loading" ? 100 : 0;
         int bucket = phase == "sending" ? pct / 25 : -1;
+        long stageS;
         lock (_w154PanelGate)
         {
-            bool newPhase = phase != _w154PanelPhase;
+            if (!ReferenceEquals(_hostJoin, j)) return;
+            bool newPhase = _w154PanelJoinId != j.JoinId || phase != _w154PanelPhase;
+            _w154PanelJoinId = j.JoinId;
             if (newPhase) _w154PanelPhaseSince = now;
             bool due = newPhase || (bucket != _w154PanelBucket && now - _w154PanelAt >= 3000) || now - _w154PanelAt >= 15000;
             if (!due) return;
+            stageS = (now - _w154PanelPhaseSince) / 1000;
             _w154PanelPhase = phase; _w154PanelBucket = bucket; _w154PanelAt = now;
         }
         Interlocked.Increment(ref _w154PanelPushes);
-        long stageS = (now - _w154PanelPhaseSince) / 1000;
         _ = ExecLuaAsync(FormattableString.Invariant(
-            $"if KCD2MP_W154JoinPanel then KCD2MP_W154JoinPanel(\"{EscapeLua(j.Partner)}\", \"{phase}\", {pct}, {stageS}) end"));
+            $"if KCD2MP_W154JoinPanel then KCD2MP_W154JoinPanel(\"{EscapeLua(j.Partner)}\", \"{phase}\", {pct}, {stageS}, \"{j.JoinId:x8}\") end"));
     }
 
-    /// <summary>Host: the join ended (in, cancelled, failed): the panel goes.</summary>
+    /// <summary>Host: the player switched the panel off. Join completion hides it inside the matching Lua resume.</summary>
     private void Wo154HostJoinPanelHide(string why)
     {
         lock (_w154PanelGate)
         {
             if (_w154PanelPhase == "") return;
+            _w154PanelJoinId = null;
             _w154PanelPhase = ""; _w154PanelBucket = -1;
         }
         _ = ExecLuaAsync($"if KCD2MP_W154JoinPanelHide then KCD2MP_W154JoinPanelHide(\"{EscapeLua(why)}\") end");

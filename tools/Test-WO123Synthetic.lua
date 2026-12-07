@@ -381,6 +381,41 @@ do
     noErrs("l")
 end
 
+-- Hold a panel command across Ready/Leave as the independent console tasks can do.
+do
+    reset()
+    local hud, saved = nil, UIAction.CallFunction
+    UIAction.CallFunction = function(_, _, fn, id, html)
+        if fn == "ShowTutorial" then hud = html end
+        if fn == "HideTutorial" or fn == "HideAllTutorials" then hud = nil end
+    end
+    local function loading(id, who)
+        KCD2MP_W154JoinPanel(who, "loading", 100, 0, id)
+    end
+    local function finish(id, reason) KCD2MP_JoinResumeControl(id, reason, "feed", false) end
+    KCD2MP_JoinTry("000000a1", "A", 180)
+    loading("000000a1", "A")
+    finish("000000a1", "ready")
+    check("HUD: Ready removes A's panel with the confirmed resume", hud == nil and RATIO == 15)
+    KCD2MP_JoinTry("000000b1", "B", 180)
+    loading("000000b1", "B")
+    KCD2MP_W154JoinPanelHide("joiner-gone", "000000a1")
+    check("HUD: finished A leaving preserves loading B and its hold", hud and hud:find("B is loading", 1, true) and RATIO == 0)
+    finish("000000b1", "ready")
+    loading("000000b1", "B")
+    check("HUD: delayed loading after B Ready cannot reopen it", hud == nil and RATIO == 15)
+    finish("000000b1", "joiner-gone")
+    check("HUD: finished B leaving keeps the HUD clear", hud == nil)
+    KCD2MP_JoinTry("000000b2", "B", 180)
+    loading("000000b2", "B")
+    KCD2MP_W154JoinPanelHide("old leave", "000000b1")
+    check("HUD: same-name rejoin keeps its own loading panel", hud and hud:find("B is loading",1,true) and RATIO == 0)
+    finish("000000b2", "joiner-gone")
+    loading("000000b2", "B")
+    check("HUD: abort during load clears B and releases its hold", hud == nil and RATIO == 15)
+    UIAction.CallFunction = saved
+end
+
 -- (n) mp_join_hold: the method, and a release that undoes the method the hold used
 do
     reset()

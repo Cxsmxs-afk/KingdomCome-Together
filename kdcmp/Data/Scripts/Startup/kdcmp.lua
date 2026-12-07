@@ -5713,6 +5713,7 @@ function KCD2MP_JoinResume(joinId, reason)
         end
     end
     local holdOk, holdHow = KCD2MP_JoinHold(false)
+    if KCD2MP_W154JoinPanelHide then KCD2MP_W154JoinPanelHide(reason, joinId) end
     w.resumes = w.resumes + 1
     w.lastResume = reason
     local held = os.clock() - (w.pausedAt or os.clock())
@@ -28343,20 +28344,27 @@ do
     --   MP-SCREEN panel=join text="<title> | <ladder>"
     W.panelId = "kcd2mp_join"
     local function panelEsc(s) return (tostring(s or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")) end
-    function KCD2MP_W154JoinPanel(partner, phase, pct, stageS)
+    function KCD2MP_W154JoinPanel(partner, phase, pct, stageS, joinId)
+        local hold = KCD2MP.w123
+        if not W.joinPanel or not hold.paused or not joinId or hold.joinId ~= joinId then return false end
         local title, ladder = KCD2MP_JoinBarText(partner ~= "" and partner or nil, tostring(phase), tonumber(pct) or 0, tonumber(stageS) or 0)
         local html = string.format('<font size="24">%s</font><br/><font size="18">%s</font><br/><font size="15">The world is paused until your partner is in (mp_join_cancel to stop).</font>',
             panelEsc(title), panelEsc(ladder))
         pcall(function() UIAction.CallFunction("hud", -1, "HideAllTutorials") end)
         local ok = pcall(function() UIAction.CallFunction("hud", -1, "ShowTutorial", W.panelId, html, 600000, false, 9, 0, false, "") end)
+        W.joinPanelOwner = ok and joinId or nil
         W.joinPanelOn = ok
-        mp_log(string.format('MP-SCREEN panel=join text="%s | %s" ok=%s', title, ladder, tostring(ok)))
+        mp_log(string.format('MP-SCREEN panel=join text="%s | %s" ok=%s join=%s', title, ladder, tostring(ok), joinId))
         return ok
     end
-    function KCD2MP_W154JoinPanelHide(why)
+    function KCD2MP_W154JoinPanelHide(why, joinId)
+        if not W.joinPanelOn then return false end
+        if joinId and joinId ~= W.joinPanelOwner then return false end
+        if not joinId and W.joinPanel then return false end  -- only the explicit panel-off command is unscoped
         pcall(function() UIAction.CallFunction("hud", -1, "HideTutorial", W.panelId) end)
         pcall(function() UIAction.CallFunction("hud", -1, "HideAllTutorials") end)
-        if W.joinPanelOn then mp_log('MP-SCREEN panel=join text="" (' .. tostring(why) .. ')') end
+        mp_log('MP-SCREEN panel=join text="" (' .. tostring(why) .. ') join=' .. tostring(W.joinPanelOwner))
+        W.joinPanelOwner = nil
         W.joinPanelOn = false
         return true
     end

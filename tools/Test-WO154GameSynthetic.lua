@@ -389,7 +389,8 @@ do
     local saved = UIAction.CallFunction
     UIAction.CallFunction = function(panel, inst, fn, a1, a2, a3, ...) calls[#calls + 1] = { panel = panel, fn = fn, id = a1, html = a2, ms = a3 } end
     local mark = #LOG
-    check("C1: the panel is pushed", KCD2MP_W154JoinPanel("joiner-one", "sending", 50, 4) == true)
+    KCD2MP.w123.paused, KCD2MP.w123.joinId = true, "c1"
+    check("C1: the panel is pushed", KCD2MP_W154JoinPanel("joiner-one", "sending", 50, 4, "c1") == true)
     check("C1: the queue is flushed first (HideAllTutorials, then ShowTutorial)", #calls == 2 and calls[1].fn == "HideAllTutorials" and calls[2].fn == "ShowTutorial",
         tostring(#calls))
     local html = calls[2] and calls[2].html or ""
@@ -397,7 +398,7 @@ do
         and calls[2].ms == 600000, html)
     check("C1: logged as the join's screen row", lastLog('MP-SCREEN panel=join text="Sending the world to joiner-one... 50%', mark) ~= nil)
     calls = {}
-    KCD2MP_W154JoinPanel("<b>x</b>", "loading", 100, 30)
+    KCD2MP_W154JoinPanel("<b>x</b>", "loading", 100, 30, "c1")
     check("C1: markup in a name is escaped", (calls[2] and calls[2].html or ""):find("&lt;b&gt;x", 1, true) ~= nil)
     -- the drawn bar stands down while the panel shows (one bar, not two)
     KCD2MP.w123.paused = true; KCD2MP.w123.pausedAt = NOW; KCD2MP.w123.timeoutS = 600
@@ -407,7 +408,7 @@ do
     KCD2MP_JoinDrawUI()
     check("C1: while the panel shows, no drawn bar", draws == 0, tostring(draws))
     calls = {}
-    KCD2MP_W154JoinPanelHide("join in")
+    KCD2MP_W154JoinPanelHide("join in", "c1")
     check("C1: the join's end hides it", #calls >= 2 and calls[1].fn == "HideTutorial" and calls[1].id == "kcd2mp_join" and not KCD2MP.w154.joinPanelOn)
     KCD2MP_JoinDrawUI()
     check("C1: ...and without the panel the drawn bar is back", draws == 3, tostring(draws))
