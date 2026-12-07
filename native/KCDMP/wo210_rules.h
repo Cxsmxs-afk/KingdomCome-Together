@@ -139,6 +139,15 @@ inline Verdict check(PFam copy, PFam host, bool copyTransition, bool modAction, 
     if (posture(host) && !posture(copy)) return Verdict::MissingPosture;                               // the NPC lies / sits, the copy stands
     return Verdict::Ok;
 }
+inline Verdict work_variation_verdict(Verdict verdict, PFam host, uint8_t copyClass,
+                                      const char* copyName, const char* hostName) {
+    if (verdict != Verdict::MissingPosture || host != PFam::Working ||
+        copyClass != wo208rules::kClsVariation || !*hostName) return verdict;
+    const size_t base = std::strlen(hostName);
+    if (std::strncmp(copyName, hostName, base) != 0) return verdict;
+    const char* suffix = copyName + base;
+    return (!std::strcmp(suffix, "VAR") || !std::strcmp(suffix, "_VAR")) ? Verdict::Ok : verdict;
+}
 // How long a verdict may last before the copy is reseated (A.1: a stale posture at most 0.3 s; an empty FullBody 0.3 s -- the detector's
 // own threshold; a missing posture gives the owner's own delayed install its time first; a posture against an unnamed fragment of the
 // host's gives the owner's install of that fragment its time).

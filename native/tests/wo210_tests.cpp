@@ -19,6 +19,20 @@ int g_fail = 0, g_pass = 0;
 } // namespace
 
 int wo210_tests(int* passed) {
+    const auto watchdog = [](uint8_t cls, const char* copy, const char* host) {
+        const auto hostFamily = family(w8::kClsIdleState, host, 42);
+        return work_variation_verdict(check(family(cls, copy, 41), hostFamily, false, false),
+                                     hostFamily, cls, copy, host);
+    };
+    WCHECK(watchdog(w8::kClsVariation, "GuardVAR", "Guard") == Verdict::Ok, "host guard and its own work variation");
+    WCHECK(watchdog(w8::kClsVariation, "SellerLoop_VAR", "SellerLoop") == Verdict::Ok, "host seller and its own work variation");
+    WCHECK(watchdog(w8::kClsVariation, "GuardVAR", "SellerLoop") == Verdict::MissingPosture, "different occupation");
+    WCHECK(watchdog(w8::kClsVariation, "GuardVAR", "Sitting") == Verdict::MissingPosture, "standing copy of seated host");
+    WCHECK(watchdog(w8::kClsVariation, "MotionIdle", "Guard") == Verdict::MissingPosture, "ordinary idle");
+    WCHECK(work_variation_verdict(Verdict::MissingPosture, PFam::Working, w8::kClsAIMovement,
+                                 "GuardVAR", "Guard") == Verdict::MissingPosture, "unrelated action class");
+    WCHECK(work_variation_verdict(Verdict::Empty, PFam::Working, w8::kClsVariation,
+                                 "GuardVAR", "Guard") == Verdict::Empty, "empty copy");
     // ---- the switch word and the bench's twin names
     WCHECK((kBitsDefault & kBitStateAlways) && (kBitsDefault & kBitOneRequest) && !(kBitsDefault & kBitClinchV2), "every WO-210 switch ships on; clinch v2 (B.2/B.3) is reserved, not in this build");
     WCHECK(twin_off_bits("copy_state_always") == kBitStateAlways, "a twin name turns its bit off");

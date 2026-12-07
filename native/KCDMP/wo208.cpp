@@ -1109,15 +1109,19 @@ void own_apply(uint32_t eid, OwnCopy& oc, int cm, const HostScope hsc[2], const 
     if (wo210::on(wo210rules::kBitStateAlways) && now - oc.watchAt >= wo210rules::kWatchEveryS && cn > 0 && cs[0].ok) {
         oc.watchAt = now;
         using namespace wo210rules;
-        const PFam copyF = cs[0].empty ? PFam::Empty : pfam_of(eid, class_id(cs[0].action), cs[0].frag);
-        const PFam hostF = have[0] ? pfam_of(eid, hsc[0].cls, hsc[0].frag) : PFam::Empty;
+        const auto copyClass = cs[0].empty ? kClsNone : class_id(cs[0].action);
+        const auto copyName = cs[0].empty ? std::string{} : frag_name_of(eid, cs[0].frag);
+        const auto hostName = have[0] ? frag_name_of(eid, hsc[0].frag) : std::string{};
+        const PFam copyF = cs[0].empty ? PFam::Empty : wo210rules::family(copyClass, copyName.c_str(), cs[0].frag);
+        const PFam hostF = have[0] ? wo210rules::family(hsc[0].cls, hostName.c_str(), hsc[0].frag) : PFam::Empty;
         bool trans = false;
-        if (!cs[0].empty && transition_name(frag_name_of(eid, cs[0].frag).c_str())) {
+        if (!cs[0].empty && transition_name(copyName.c_str())) {
             if (oc.transFrag != cs[0].frag) { oc.transFrag = cs[0].frag; oc.transSince = now; }
             trans = now - oc.transSince <= kTransitionMaxS;
         } else oc.transFrag = 0xFFFFFFFFu;
         const bool mod = shot || aiRuns || row_holds(eid, now) || copyF == PFam::Combat || copyF == PFam::Paired;
         Verdict v = check(copyF, hostF, trans, mod, !wo210::fix_on(kFixPostureOtherGrace));
+        v = work_variation_verdict(v, hostF, copyClass, copyName.c_str(), hostName.c_str());
         if (have[0] && hsc[0].cls == kClsNone) { if (oc.hostEmptySince < 0) oc.hostEmptySince = now; } else oc.hostEmptySince = -1;   // WO-215 D.1
         if (!have[0] && v != Verdict::Empty) v = Verdict::Ok;   // no host state to judge a posture by: only an empty body counts
         // the same fragment is the same body, whatever class plays it (the owner installs the host's idle-state postures through a combat
