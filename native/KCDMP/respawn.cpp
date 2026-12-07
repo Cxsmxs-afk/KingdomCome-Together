@@ -724,24 +724,27 @@ void step_executor(DWORD now) {
 }
 
 // --- the Game Over policy (C2) -------------------------------------------------------------
-bool player_alive_now() {
-    void* soul = rttr::read_player_soul();
-    if (!soul) return false;
-    bool dead = true;
-    if (!rttr::soul_bool(soul, "IsDead", &dead)) return false;   // unreadable: treat as not alive -> pass through
-    return !dead;
-}
-
-bool policy(int id) {
+bool policy(int id, const char*& reason) {
+    const auto pass = [&](const char* gate) { reason = gate; return false; };
     const uint64_t gen = p4::generation(), epoch = g_cancelEpoch.load();
-    if (!(g_session.load() && g_enabled.load()) || !gen || !p4::gameplay()) return false;
+    if (!g_session.load()) return pass("session-off");
+    if (!g_enabled.load()) return pass("respawn-off");
+    if (!gen) return pass("no-generation");
+    if (!p4::gameplay()) return pass("gameplay-unconfirmed");
     const bool deathShaped = (id >= 0 && id <= 8) || id == 26;
     const bool execution = (id == 44);
-    if (!deathShaped && !execution) return false;
-    if (deathShaped && !player_alive_now()) return false;
+    if (!deathShaped && !execution) return pass("unhandled-id");
+    if (deathShaped) {
+        void* soul = rttr::read_player_soul();
+        if (!soul) return pass("soul-unavailable");
+        bool dead = true;
+        if (!rttr::soul_bool(soul, "IsDead", &dead)) return pass("isdead-unreadable");
+        if (dead) return pass("already-dead");
+    }
     // A control Load/off->on received during that engine read cannot relabel
     // an old GameOver with the new world's generation or session epoch.
-    if (gen != p4::generation() || epoch != g_cancelEpoch.load() || !g_session.load() || !g_enabled.load() || !p4::gameplay()) return false;
+    if (gen != p4::generation() || epoch != g_cancelEpoch.load() || !g_session.load() || !g_enabled.load() || !p4::gameplay())
+        return pass("context-changed");
     if (g_busy.load()) return true;
     if (p4::recovery_policy()) { g_recoveryTail.store(true); return true; }
     g_pendingEpoch.store(epoch); g_pendingGeneration.store(gen); g_pendingGameOver.store(id);

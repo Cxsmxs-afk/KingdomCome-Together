@@ -27,7 +27,8 @@ namespace kcdmp::gameover {
 // Decides one Game Over. Called on whatever thread called Start (the game's
 // main thread in every path observed); must be quick and must not block.
 // Return true to SWALLOW (Start is not called; the policy has taken over).
-using Policy = bool (*)(int id);
+// On pass, return the deciding gate as a static string via passReason.
+using Policy = bool (*)(int id, const char*& passReason);
 
 void set_policy(Policy p);
 

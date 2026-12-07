@@ -29,12 +29,14 @@ bool                 g_installed = false;
 void hooked_start(void* self, int id) {
     const Policy p = g_policy.load();
     bool swallow = false;
+    const char* reason = "no-policy";
     if (p) {
         // The policy runs game-thread reads; a fault there must not become a
         // Game Over that silently never happens -- pass through instead.
         KCDMP_FAULT_CALL(site, "gameover::hooked_start/policy");
-        if (!fault::guarded(site, [&] { swallow = p(id); })) {
+        if (!fault::guarded(site, [&] { swallow = p(id, reason); })) {
             logf("MP-GAMEOVER id=%d policy FAULTED (or switched off) -- passing through to the original", id);
+            reason = "policy-fault";
             swallow = false;
         }
     }
@@ -42,7 +44,7 @@ void hooked_start(void* self, int id) {
         logf("MP-GAMEOVER id=%d decision=swallow (handed to the respawn)", id);
         return;
     }
-    logf("MP-GAMEOVER id=%d decision=pass", id);
+    logf("MP-GAMEOVER id=%d decision=pass reason=%s", id, reason);
     if (StartFn o = g_original.load()) o(self, id);
 }
 
