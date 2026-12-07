@@ -814,6 +814,32 @@ public sealed class FriendlyFireReceiptIntegrationTests
         return frames;
     }
 
+    [Theory]
+    [InlineData("host-trace", 0, 73UL)]
+    [InlineData("host-trace-retired", 1, 74UL)]
+    public void Host_capture_wire_preserves_target_life_and_age(string scenario, int first, ulong life)
+    {
+        var frames = SeriesNotices(scenario);
+        (uint Eid, ulong Capture, ulong Measured)[] hits = [
+            (0x1C084D, 3129343, 3129953), (0x1C084D, 3142140, 3142750),
+            (0xBFF81, 3600500, 3601109), (0xBFF81, 3603765, 3604375), (0xBFF81, 3615656, 3616265)
+        ];
+        Assert.Equal(hits.Length - first, frames.Length);
+        using var origin = new NamedPipeClientStream(".", "ff-trace-decoder", PipeDirection.In);
+        for (int i = 0; i < frames.Length; i++)
+        {
+            var expected = hits[first + i];
+            var notice = PvpHitNotice.Read(frames[i].AsSpan(3), expected.Measured, origin);
+            Assert.Equal(expected, (notice.VictimEid, notice.CapturedTick, notice.MeasuredTick));
+            Assert.Equal(life, notice.SourceLifeProof);
+            Assert.Equal((ulong)i + 1, notice.MeasurementId);
+            Assert.Same(origin, notice.Origin);
+            Assert.True(notice.FreshAt(expected.Measured));
+            Assert.True(notice.FreshAt(expected.Capture + 2000));
+            Assert.False(notice.FreshAt(expected.Capture + 2001));
+        }
+    }
+
     [Fact]
     public void Native_contact_age_budget_is_inclusive_at_2000_ms()
     {

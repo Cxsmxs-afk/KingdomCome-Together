@@ -2,6 +2,7 @@
 // GPLv3 section 7 additional terms: NOTICE. This project's own code only.
 // Build against the selected checkout's actual melee/missile hooks and update.
 // Engine state, boot clock, native-pipe output and the damage invocation are doubles.
+#define KCDMP_FF_FIXTURE_QPC
 #include <hits.cpp>
 #include <string_view>
 #include <vector>
@@ -14,6 +15,10 @@ uint32_t targetEid = 0x2345;
 constexpr uint32_t localEid = 0x7777;
 constexpr uint64_t connection = 17;
 uint64_t tickMs = startTick - 10;
+int qpcOffsetMs = 0;
+uint64_t loadStamp = 19;
+bool traceReplay = false;
+std::vector<kcdmp::hits::PvpTrace> measurements;
 uint64_t lifeProof = initialLife;
 uint64_t lifeEdge = startTick - 100;
 
@@ -38,11 +43,11 @@ void set_field(uint8_t* data, size_t offset, T value) {
     std::memcpy(data + offset, &value, sizeof value);
 }
 
-bool contact(const Contact& hit) {
+bool contact(const Contact& hit, uint32_t victim = targetEid) {
     alignas(8) uint8_t data[0x90]{};
     set_field(data, 0, localWuid);
     set_field(data, 8, localEid);
-    set_field(data, 0x18, targetEid);
+    set_field(data, 0x18, victim);
     data[0x4C] = 3;
     auto hook = hit.missile ? kcdmp::hits::hk_missile : kcdmp::hits::hk_melee;
     return hook(nullptr, &target, data) == &target;
@@ -58,6 +63,7 @@ void emit_notice(uint32_t victim, float st, float hp, uint8_t flags, uint8_t mat
 }
 }
 
+long long fixture_qpc_ms() { return static_cast<long long>(tickMs) + qpcOffsetMs; }
 uint64_t GetTickCount64() { return tickMs; }
 
 namespace kcdmp {
@@ -115,7 +121,10 @@ namespace pipe {
 void publish_pvp_life() {}
 uint64_t observation_connection() { return connection; }
 #ifndef KCDMP_FF_LEGACY_SOURCE
-void queue_pvp_trace(const hits::PvpTrace& trace) { hits::log_pvp_trace(trace); }
+void queue_pvp_trace(const hits::PvpTrace& trace) {
+    if (traceReplay && trace.health > 0) measurements.push_back(trace);
+    hits::log_pvp_trace(trace);
+}
 #endif
 }
 namespace p4 {
@@ -127,7 +136,7 @@ void note_damage(void*, float, const char*, uint8_t) {}
 bool pvp_body_matches(void* soul, uint64_t wuid) { return soul == &local && wuid == localWuid; }
 bool gameplay() { return true; }
 }
-namespace loadsequence { uint64_t stamp() { return 19; } }
+namespace loadsequence { uint64_t stamp() { return loadStamp; } }
 namespace p6 {
 void tick() {}
 bool contact(bool, uint32_t, uint32_t, void*, bool) { return false; }
@@ -179,9 +188,87 @@ static bool verify_recipient_reaction(uint8_t attacker) {
     return true;
 }
 
+// GetTickCount64 supplies the three logged ticks. QPC, used for quiet-window expiry,
+// was not logged. Exercise both sides of that boundary while retaining the boot ticks.
+static bool replay_host_trace(std::string_view scenario) {
+    struct Sample { uint32_t eid; uint64_t capture, effect, measured; int frames; bool final; float hp, st; };
+    const Sample samples[] = {
+        {0x1C084D, 3129343, 3129359, 3129953, 38, false, 9.36f, 29.76f},
+        {0x1C084D, 3142140, 3142156, 3142750, 34, false, 6.56f, 29.76f},
+        {0xBFF81, 3600500, 3600515, 3601109, 32, true, 21.15f, 40.f},
+        {0xBFF81, 3603765, 3603781, 3604375, 29, false, 13.77f, 40.f},
+        {0xBFF81, 3615656, 3615671, 3616265, 32, false, 20.59f, 40.f}
+    };
+    constexpr uint32_t otherEid = 0xC002;
+    Vitals bystander, replacement;
+    const bool overlap = scenario == "host-trace-overlap";
+    const bool missingProof = scenario == "host-trace-unbound";
+    const bool replaceWrapper = scenario == "host-trace-wrapper";
+    if (missingProof) lifeProof = 0;
+    traceReplay = true;
+    kcdmp::hits::g_origMelee = &engine_cause;
+    kcdmp::hits::set_pvp_callback(&emit_notice);
+    kcdmp::hits::note_avatar(otherEid, &bystander, true);
+    for (const auto& row : samples) {
+        // Drain the preceding watch before moving the fixture's target registration.
+        tickMs = row.capture - 1;
+        kcdmp::hits::tick();
+        kcdmp::hits::note_avatar(targetEid, nullptr, false);
+        targetEid = row.eid;
+        kcdmp::hits::note_avatar(targetEid, &target, true);
+        // Cover both admissible load gates. The Windows extracts do not identify the active gate.
+        loadStamp = row.eid == samples[0].eid ? 0 : 19;
+        tickMs = row.capture;
+        if (!contact({0, row.hp, row.st})) return false;
+        if (overlap) {
+            if (!contact({0, 2, 3}, otherEid)) return false;
+            bystander.hp -= 2;
+            bystander.stamina -= 3;
+        }
+        target.hp -= row.hp;
+        target.stamina -= row.st;
+        const bool retire = scenario == "host-trace-retired" && row.capture == samples[0].capture;
+        for (int frame = 1; frame <= row.frames; ++frame) {
+            tickMs = row.effect + (row.measured - row.effect) * (frame - 1) / (row.frames - 1);
+            qpcOffsetMs = row.final ? 8 * (frame - 1) / (row.frames - 1) : 0;
+            if (replaceWrapper && frame == 2)
+                kcdmp::hits::note_avatar(targetEid, &replacement, true);
+            if (retire && frame == 2) { lifeEdge = tickMs; ++lifeProof; }
+            kcdmp::hits::tick();
+        }
+        if (measurements.size() != (overlap ? 2u : 1u)) return false;
+        if (overlap) {
+            const auto& other = measurements[1];
+            if (other.victim != otherEid || other.health != 2 || other.stamina != 3 ||
+                !other.observation.measurementId || other.observation.measurementId == measurements[0].observation.measurementId)
+                return false;
+        }
+        const auto& m = measurements.front();
+        const auto& o = m.observation;
+        if (replaceWrapper) {
+            return m.victim == row.eid && m.firstEffectTick == row.effect && m.frames == 2 &&
+                o.measurementId == 0 && std::string_view(m.result) == "avatar gone, dropped";
+        }
+        const bool dropped = retire || missingProof;
+        if (std::string_view(m.result) != (dropped ? "dropped (capture scope retired)" : "measured for forwarding")) return false;
+        if (m.victim != row.eid || m.firstEffectTick != row.effect || o.capturedTick != row.capture ||
+            o.measuredTick != row.measured || m.landedAt != 1 || m.frames != row.frames || m.final != row.final ||
+            m.restoreIncomplete || std::abs(m.health - row.hp) > 0.001f || std::abs(m.stamina - row.st) > 0.001f ||
+            (o.measurementId == 0) != dropped || target.hp != 200 || target.stamina != 200 ||
+            bystander.hp != 200 || bystander.stamina != 200) return false;
+        if (overlap) return causes == 2;
+        measurements.clear();
+        qpcOffsetMs = 0;
+    }
+    return causes == sizeof(samples) / sizeof(samples[0]);
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     const std::string_view scenario = argv[1];
+    if (scenario == "host-trace" || scenario == "host-trace-retired" ||
+        scenario == "host-trace-unbound" || scenario == "host-trace-wrapper" || scenario == "host-trace-overlap")
+        return replay_host_trace(scenario) ? 0 : 1;
     std::vector<Contact> contacts;
     if (scenario == "melee" || scenario == "missile") {
         contacts = {{0, 1, 2}, {500, 2, 3}, {1000, 3, 4}, {1500, 4, 2}, {2000, 5, 3}};

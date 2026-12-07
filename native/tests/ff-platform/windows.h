@@ -17,7 +17,12 @@ constexpr unsigned GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS = 4;
 constexpr unsigned GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT = 2;
 
 uint64_t GetTickCount64();
+#ifdef KCDMP_FF_FIXTURE_QPC
+long long fixture_qpc_ms();
+inline void QueryPerformanceCounter(LARGE_INTEGER* out) { out->QuadPart = fixture_qpc_ms(); }
+#else
 inline void QueryPerformanceCounter(LARGE_INTEGER* out) { out->QuadPart = GetTickCount64(); }
+#endif
 inline void QueryPerformanceFrequency(LARGE_INTEGER* out) { out->QuadPart = 1000; }
 inline void GetLocalTime(SYSTEMTIME* out) {
     const auto now = std::time(nullptr);

@@ -96,11 +96,15 @@ EOF
     "${CXX:-c++}" -std=c++17 -O2 -ffunction-sections -fdata-sections \
         -I native/tests/ff-platform -I native/KCDMP native/tests/ff_capture_fixture.cpp \
         -Wl,--gc-sections -o "$native_tmp/ff-capture"
-    ff_captures=(melee missile single boundary continuous recovery native-life host-proxy host-proxy-retired
+    ff_captures=(melee missile single boundary continuous recovery native-life host-proxy host-proxy-retired host-trace host-trace-retired host-trace-overlap
         restore-refused restore-no-effect restore-partial restore-receipt-lost restore-boundary)
     for capture in "${ff_captures[@]}"; do
         (cd "$native_tmp" && ./ff-capture "$capture") > "$native_tmp/$capture.hex"
         diff -u --strip-trailing-cr "dotnet/KcdMp.Client.Tests/Fixtures/FriendlyFire/$capture.hex" "$native_tmp/$capture.hex"
+    done
+    for capture in host-trace-unbound host-trace-wrapper; do
+        (cd "$native_tmp" && ./ff-capture "$capture") > "$native_tmp/$capture.hex"
+        test ! -s "$native_tmp/$capture.hex"
     done
     printf 'FF native 0x97 capture replays: %d passed, 0 skipped\n' "${#ff_captures[@]}"
     PYTHONDONTWRITEBYTECODE=1 python3 tools/sim/run-required-python.py discover -s tools/rig -p 'test_scoreboard.py'
