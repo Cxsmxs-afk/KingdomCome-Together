@@ -7,6 +7,10 @@
 #include "log.h"
 
 #include <windows.h>
+#include <algorithm>
+#include <array>
+#include <limits>
+#include <tuple>
 #include <cmath>
 #include <cstring>
 #include <cctype>
@@ -218,9 +222,27 @@ bool scan(const Anchor* anchors, int anchorCount, float radius, ScanResult* out)
     { void* dummy = nullptr;
       if (!call_vtbl(kVtblIterMoveFirst, iter, &dummy)) { release_iter(); return fail(kReadFaulted); } }
 
-    uint32_t total = 0, vptrOk = 0, vptrBad = 0, nameRejects = 0, droppedCount = 0;
-    size_t budget = kMaxReplyBytes;
-    bool truncated = false;
+    // Every valid name has at least one byte. Even the cheapest reply
+    // cannot contain more than this many rows from the ranked prefix.
+    constexpr size_t rowOverhead = 18;
+    constexpr size_t capacity = kMaxReplyBytes / (rowOverhead + 1);
+    struct Candidate {
+        NpcEntry entry;
+        float distance;
+        size_t bytes;
+    };
+    const auto nearer = [](const Candidate& a, const Candidate& b) {
+        if (a.distance != b.distance) return a.distance < b.distance;
+        const auto& x = a.entry;
+        const auto& y = b.entry;
+        const int byName = std::strcmp(x.name, y.name);
+        if (byName != 0) return byName < 0;
+        return std::tie(x.x, x.y, x.z, x.yaw, x.isHorse) <
+               std::tie(y.x, y.y, y.z, y.yaw, y.isHorse);
+    };
+    std::array<Candidate, capacity> candidates;
+    size_t kept = 0, retainedBytes = 0;
+    uint32_t total = 0, vptrOk = 0, vptrBad = 0, nameRejects = 0, matches = 0;
     bool trustDecided = false;
 
     for (;;) {
@@ -247,36 +269,49 @@ bool scan(const Anchor* anchors, int anchorCount, float radius, ScanResult* out)
         float x, y, z, yaw;
         if (!read_pos_yaw(entity, &x, &y, &z, &yaw)) continue;
 
-        bool inRange = false;
+        float distance = std::numeric_limits<float>::infinity();
         for (int i = 0; i < anchorCount; ++i) {
             const float dx = x - anchors[i].x, dy = y - anchors[i].y;
-            if (dx * dx + dy * dy <= radius * radius) { inRange = true; break; }
+            distance = (std::min)(distance, dx * dx + dy * dy);
         }
-        if (!inRange) continue;
+        if (!(distance <= radius * radius)) continue;
 
-        char name[60]{};
-        if (!read_name_safe(entity, name, sizeof(name))) { ++nameRejects; continue; }
-
-        // WO-103 Phase 1: once the byte budget is spent, keep walking (the
-        // iterator is already walking every entity regardless -- an early
-        // `break` here used to also cut totalWalked/vptrOk/nameRejects short
-        // for a truncated scan, silently under-reporting them) and count
-        // every further match instead of dropping it silently.
-        const size_t entryBytes = 1 /*nameLen*/ + std::strlen(name) + 16 /*x,y,z,yaw*/ + 1 /*isHorse*/;
-        if (truncated || entryBytes > budget) { truncated = true; ++droppedCount; continue; }
-        budget -= entryBytes;
-
-        NpcEntry e{};
-        std::strncpy(e.name, name, sizeof(e.name) - 1);
-        e.x = x; e.y = y; e.z = z; e.yaw = yaw;
-        e.isHorse = isHorse ? 1 : 0;
-        out->entries.push_back(e);
+        Candidate row{};
+        if (!read_name_safe(entity, row.entry.name, sizeof(row.entry.name))) { ++nameRejects; continue; }
+        ++matches;
+        row.distance = distance;
+        row.entry.x = x; row.entry.y = y; row.entry.z = z; row.entry.yaw = yaw;
+        row.entry.isHorse = isHorse ? 1 : 0;
+        row.bytes = rowOverhead + std::strlen(row.entry.name);
+        if (kept < capacity) {
+            candidates[kept++] = row;
+            retainedBytes += row.bytes;
+        } else {
+            if (matches == capacity + 1) std::make_heap(candidates.begin(), candidates.end(), nearer);
+            if (!nearer(row, candidates.front())) continue;
+            std::pop_heap(candidates.begin(), candidates.end(), nearer);
+            candidates.back() = row;
+            std::push_heap(candidates.begin(), candidates.end(), nearer);
+        }
     }
 
     release_iter();
 
     if (!trustDecided) return fail(kGEnvUnmapped);   // iterator produced nothing at all -- cannot validate, refuse rather than report an empty world as truth
 
+    // Preserve walk order when the reply fits; rank only under pressure.
+    if (matches > capacity || retainedBytes > kMaxReplyBytes)
+        std::sort(candidates.begin(), candidates.begin() + kept, nearer);
+    size_t remaining = kMaxReplyBytes;
+    out->entries.reserve(kept);
+    for (size_t i = 0; i < kept; ++i) {
+        const auto& row = candidates[i];
+        if (row.bytes > remaining) break;
+        remaining -= row.bytes;
+        out->entries.push_back(row.entry);
+    }
+    const uint32_t droppedCount = matches - static_cast<uint32_t>(out->entries.size());
+    const bool truncated = droppedCount != 0;
     out->refuse = kOk;
     out->truncated = truncated;
     out->totalWalked = total;

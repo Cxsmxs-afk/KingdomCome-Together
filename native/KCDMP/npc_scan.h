@@ -6,11 +6,9 @@
 //
 // Replaces the enumerate+read half of Lua's mp_npc_rescan (kdcmp.lua): given
 // the same anchor list and radius the Lua scan already computes, walk the
-// entity system once and return every NPC/NPC_Female/Horse within radius of
-// ANY anchor, with its authored name, position and yaw. Policy -- ranking,
-// the per-anchor cap, KCD2MP.npcTracked bookkeeping, acquire/release
-// logging -- stays in Lua (docs/WO-102.5-findings.md Phase 2). This function
-// only replaces the walk.
+// entity system once. If in-radius matches exceed the reply budget, keep
+// the nearest prefix across all anchors. The agent and Lua apply their
+// tracking limits downstream (docs/WO-102.5-findings.md Phase 2).
 //
 // What is read, and how it was established this session (docs/WO-102.5-findings.md S2):
 //
@@ -86,12 +84,7 @@ struct ScanResult {
     bool     truncated  = false;   // byte budget hit; some in-radius NPCs were not returned
     uint32_t totalWalked = 0;      // entities the iterator produced, for MP-NPCSCAN telemetry
     uint32_t nameRejects = 0;      // entities matched class+radius but failed the name-read gate
-    // WO-103 Phase 1: entities that matched class+radius+name AFTER the byte
-    // budget was already hit -- the count truncation silently dropped before
-    // this WO. The walk keeps going past truncation to count these (it was
-    // already walking every entity regardless; truncation only used to stop
-    // early via `break`, which also cut totalWalked/nameRejects short for a
-    // truncated scan -- fixed alongside this).
+    // Valid class/radius/name matches omitted from the bounded reply.
     uint32_t droppedCount = 0;
     std::vector<NpcEntry> entries;
 };
