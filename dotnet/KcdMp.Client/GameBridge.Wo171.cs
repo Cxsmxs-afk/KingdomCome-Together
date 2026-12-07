@@ -28,6 +28,7 @@ public partial class GameBridge
     private sealed class W171Pin
     {
         public readonly Wo171Rules.MoveGate Gate = new();
+        public int? LastAssignment;
         public int Slot, RawOctant = -1, SentCode = -1, Octant;
         public long LastTurnMs = long.MinValue / 2, LastSendMs = long.MinValue / 2, Moves;
         public float X, Y, Z;
@@ -224,6 +225,12 @@ public partial class GameBridge
         Interlocked.Increment(ref _w164PinSets);
         _w164PinAt[g] = (sx, sy);
         st.LastSendMs = nowMs;
+        if (first || hostSlot != st.LastAssignment)
+        {
+            string assignment = hostSlot switch { null => "unresolved", 0 => "palette-full", _ => "assigned" };
+            Console.WriteLine($"WO171-PIN owner={g} assignment={assignment} slot={slot} roster_member={(_peers.RosterMemberOf(g) != Guid.Empty ? 1 : 0)} requested_picture={sendCode}");
+            st.LastAssignment = hostSlot;
+        }
         st.Slot = slot;
         string colour = slot is >= 1 and <= Wo171Rules.Colours ? Wo171Rules.ColourNames[slot - 1] : "none";
         string dir = Wo171Rules.Compass[oct];

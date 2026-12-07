@@ -83,6 +83,35 @@ public class Wo171SlotIntegrationTests
         Assert.Equal(wire.Length, wire.Position);
     }
 
+    [Fact]
+    public async Task Host_distinguishes_two_unresolved_pins_from_a_full_palette()
+    {
+        using var wire = new MemoryStream();
+        var host = Bridge(Host, wire, hosting: true);
+        var roster = Peers(host);
+        roster.Connected(Ann, "A");
+        roster.Connected(Bob, "B");
+        await (Task)Call(host, "Wo171SyncSlotsAsync")!;
+        Assert.Null(Slot(host, Ann));
+        Assert.Null(Slot(host, Bob));
+
+        Connect(roster, Ann, "A");
+        Connect(roster, Bob, "B");
+        await (Task)Call(host, "Wo171SyncSlotsAsync")!;
+        Assert.Equal(2, Slot(host, Ann));
+        Assert.Equal(3, Slot(host, Bob));
+
+        Connect(roster, 10, "C");
+        await (Task)Call(host, "Wo171SyncSlotsAsync")!;
+        roster.Disconnected(Ann, out _);
+        roster.Disconnected(Bob, out _);
+        Connect(roster, 11, "D");
+        Connect(roster, 12, "E");
+        await (Task)Call(host, "Wo171SyncSlotsAsync")!;
+        Assert.Equal(0, Slot(host, 11));
+        Assert.Equal(0, Slot(host, 12));
+    }
+
     private static void ConfirmHost(GameBridge bridge, byte host = Host)
     {
         Set(bridge, "_hostModeKnown", true);

@@ -188,3 +188,11 @@ Pocketed, not built: a direct upload from the launcher to storage the maintainer
   were removed.
 - The game window was in front for the part the maintainer watched (they asked for it); no key, mouse or game input was sent by the harness.
 - Harness: `tools/wo118/run171.py` (`spin`, `circle`, `load`, `rejoin`), the synthetic peer's new `gcircle` / `gspin` verbs, `PEER_NAME` in `run165.py`.
+
+### Two ready guests without visible map symbols (Draft #79)
+
+The reported 22:19:34 Europe/Berlin map view on `7dc53dd` showed no distinct guest symbols at 40.3 m separation. The 22:21:07 view after both guests left retained the village shield. Both agents' host-side pin records reported slot 0 and picture "-". Two native marker entities were created and removed. The slot resolver and native marker selection are identical in `430afb8`.
+
+A three-player relay test covers two assigned guest colours. A separate host test reproduces two ways to request the stock icon for both guests: unresolved roster memberships and a table whose three guest colours belong to earlier members. Ready alone does not distinguish them. The native add goes to C_UIMap; for picture zero it selects an enabled stock category. A successful add cannot confirm a Flash group, loaded texture or visible symbol in an open map view.
+
+For a repeat on a test installation, keep zoom and filters fixed. Record each ghost's `WO171-PIN` assignment and requested picture, the effective type/picture and coordinates in `WO164-MAPMARK`, and `WO166-MAPMARK` categories. Open the map after both adds, hover each expected point and capture the tooltip key; move one guest to a distinct landmark, reopen, then repeat after each leave. If a custom picture was actually selected, verify its large M texture in the mounted marker pack. This audit did not run the Windows renderer.

@@ -113,3 +113,5 @@ Warum CI das nicht fing (welcher Test fehlt)
 Nächster Schritt: Paket/Fix + Logzeile, die den Erfolg im nächsten Test beweist
 ```
 Keine Secrets, Tokens oder rohen Steam-IDs aus den Logs zitieren. Warum: Die Logs gehen in Chats und Prompts.
+
+Bei fehlendem Gast auf der geöffneten Weltkarte die Zeile `WO171-PIN owner=… assignment=… slot=… roster_member=… requested_picture=…` mit `WO164-MAPMARK pin owner=… added (type …, picture …)` und dem Zeitpunkt der Kartenöffnung verknüpfen. `palette-full` bezeichnet drei bereits reservierte Gastfarben, `unresolved` eine fehlende bestätigte Zuordnung. Ein nativer Add bestätigt die Registrierung. Für die Darstellung den Hover-Key und einen Bildvergleich bei gleicher Kartenposition, Filterung und Zoomstufe erfassen.
