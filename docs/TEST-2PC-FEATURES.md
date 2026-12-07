@@ -110,3 +110,14 @@ NightCoop trennt die Sitzung vom tatsächlichen Laden der Welt. Seamless Co-op b
 ## Solo-Auswertung: Host und Gast getrennt erfassen
 
 Für WO-220 pro Aufnahme einen neuen Collect-Tag verwenden. `scoreboard.py` wertet nur ein vollständiges Paar mit identischem Tag aus und nennt den gewählten Tag in `score.md` und `score.json`. Eine neuere Einzelaufnahme ersetzt keine Hälfte des Paars. Ohne vollständiges Paar beendet sich die Auswertung mit `no matching host/joiner bundles`. Prüft vor einem Vergleich, ob der ausgegebene Tag zur vorgesehenen Aufnahme gehört. Der Solo-Lauf ersetzt nicht die Zwei-PC-Abnahme.
+
+## Community-Regression: Unsichtbare Gegner nach Host-Tod
+
+[Nexus, 28. November 2026](https://www.nexusmods.com/kingdomcomedeliverance2/mods/3757?tab=posts#comment-180709947): Nur der Host beginnt einen Banditenkampf. Nach seinem Tod sind die Banditen für andere Teilnehmer unsichtbar, verursachen aber weiter Schaden. Der Maintainer erwartet seit dem 4. Dezember einen Fix im öffentlichen Release. Das ist kein Nachweis für Draft #79: Der öffentliche Build ist 0.65.6-beta; #79 basiert auf dem 0.65.2-Fork. Die Meldung enthält keinen Build und keine Rohlogs.
+
+1. Nutzt je Build auf beiden PCs dieselben Dateien, einen separaten Testspielstand und keine anderen Mods. Behaltet genau einen Banditen auf dem Bild des Gasts. Dieser greift nicht ein, bis der Host im Kampf fällt.
+2. Markiert Host-Tod, erste Schadensanzeige beim Gast und Rückkehr in die Welt separat. Behaltet den Banditen bis zum Reload bzw. Ende des Kampfes auf Gastseite im Bild. Ein Treffer durch einen unsichtbaren Gegner ist **FAIL**. Eine lediglich fehlende Animation oder ein fehlender Treffer ist ein separates Ergebnis, kein PASS.
+3. Wiederholt mit vertauschten PCs und danach mit zwei Gästen. Vergleicht Host-Tod, Reload und Sichtbarkeit anhand von Video und privaten LogPacks aus demselben Lauf. Erfasst Build-ID, Join-ID und die vorhandenen `MP-FIX TGT`-Zeilen für den markierten Gegner. Diese Zeilen belegen Zielwahl, nicht Sichtbarkeit; das Spielbild entscheidet.
+4. Nicht mit dem separaten, weiterhin offenen Joiner-Absturz nach vielen NPC-Toden vermischen. Dafür gilt der bestehende [Kampf-Dauerlauf](TEST-2PC-BUGFIX.md).
+
+Historische [WO-88-Logauswertung](https://github.com/DeepFriedDepp/KingdomCome-Together/blob/v0.65.6-beta/docs/WO-88-findings.md) ist Beleg für alte Reload- und Uhrprobleme, nicht für den Nexus-Fehler. Die [Release-Notizen zu 0.65.6-beta](https://github.com/DeepFriedDepp/KingdomCome-Together/releases/tag/v0.65.6-beta) nennen den seltenen Joiner-Absturz nach vielen Toden weiterhin als offen und sind kein Ersatz für die Abnahme des Forks.
