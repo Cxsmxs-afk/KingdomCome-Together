@@ -870,7 +870,8 @@ wo155rules::HitResult apply_pvp_hit(const uint8_t* body, size_t len, wo155rules:
     };
     const bool beforeKnown = wuid && readVitals(hpBefore, stBefore);
     // A stale recipient cannot consume protection or reach either of the damage overloads.
-    if (!recipientCurrent() || (recipient.proof && !bodyCurrent())) return HitResult::RecipientRetired;
+    const auto liveRecipient = pvp_scope();
+    if (!recipient.matches(liveRecipient, ingressTick) || (recipient.proof && !bodyCurrent())) return HitResult::RecipientRetired;
     const bool protectedPlayer = p4::protected_player(player);
     if (protectedPlayer) {
         logf("T3-RECOVERY hit=Pvp decision=protected_consumed applied_hp=0 applied_st=0 peer=%u", attacker);
@@ -880,11 +881,14 @@ wo155rules::HitResult apply_pvp_hit(const uint8_t* body, size_t len, wo155rules:
     // four-argument call with SuppressHitReaction (health and stamina exact, no second fall). The agent's
     // kPvpNoKnockdown (mp_ff_knockdown off) suppresses every one.
     static kcdmp::wo155rules::FfWindow s_ffWin;
-    static uint64_t s_ffWorld = 0, s_ffVictim = 0;
-    if (s_ffWorld != recipient.generation || s_ffVictim != wuid) {
+    static uint64_t s_ffWorld = 0, s_ffVictim = 0, s_ffLife = 0, s_ffProof = 0;
+    if (s_ffWorld != recipient.generation || s_ffVictim != wuid ||
+        s_ffLife != liveRecipient.life || s_ffProof != liveRecipient.proof) {
         s_ffWin = {};
         s_ffWorld = recipient.generation;
         s_ffVictim = wuid;
+        s_ffLife = liveRecipient.life;
+        s_ffProof = liveRecipient.proof;
     }
     const bool noKnock = (flags & kPvpNoKnockdown) != 0;
     const bool downNow = kcdmp::motion::local_down_now();

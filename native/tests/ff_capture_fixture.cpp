@@ -1,9 +1,10 @@
 // Copyright (C) 2026 the Kingdom Come: Together contributors (AUTHORS). SPDX-License-Identifier: GPL-3.0-only
 // GPLv3 section 7 additional terms: NOTICE. This project's own code only.
 // Build against the selected checkout's actual melee/missile hooks and update.
-// Only engine state, boot clock and the final native-pipe writer are doubles.
+// Engine state, boot clock, native-pipe output and the damage invocation are doubles.
 #include <hits.cpp>
 #include <string_view>
+#include <vector>
 
 namespace {
 constexpr uint64_t startTick = 10000;
@@ -18,6 +19,8 @@ uint64_t lifeEdge = startTick - 100;
 
 struct Vitals { float hp = 200, stamina = 200; };
 Vitals target, local;
+double downEdge = -1e9;
+std::vector<int> damageModes;
 struct Contact { uint64_t at; float hp, stamina; bool missile = false; };
 constexpr uint64_t effectDelayMs = 20;
 size_t causes = 0;
@@ -88,13 +91,24 @@ bool soul_set_state(void* soul, const char* state, float value) {
     if (fault == RestoreFault::AppliedWithoutReceipt) return false;
     return true;
 }
+DamageInvocation invoke_damage_soul(void* soul, float stamina, float health, void*, int suppress) {
+    if (soul != &local) std::abort();
+    damageModes.push_back(suppress);
+    local.hp -= health;
+    local.stamina -= stamina;
+    return DamageInvocation::Acknowledged;
+}
 bool combat_bool(void*, const char*, bool* out) { *out = true; return true; }
 }
 namespace fault { void on_fault(Site&) noexcept { std::abort(); } }
 namespace motion {
+bool local_down_now() { return false; }
+double local_last_down_edge_s() { return downEdge; }
 void* actor_of(uint32_t) { return nullptr; }
 void* player_combat_actor() { return nullptr; }
 }
+namespace npcdrive { double now_s() { return tickMs / 1000.0; } }
+namespace respawn { void note_pvp_hit(bool, uint8_t) {} }
 namespace actions { uint64_t entity_wuid(void*) { return localWuid; } }
 namespace buffs { void* as_c_soul(void*) { return nullptr; } }
 namespace pipe {
@@ -108,6 +122,9 @@ namespace p4 {
 uint64_t generation() { return 1; }
 uint64_t life_edge_tick() { return lifeEdge; }
 uint64_t pvp_life_proof() { return lifeProof; }
+bool protected_player(void*) { return false; }
+void note_damage(void*, float, const char*, uint8_t) {}
+bool pvp_body_matches(void* soul, uint64_t wuid) { return soul == &local && wuid == localWuid; }
 bool gameplay() { return true; }
 }
 namespace loadsequence { uint64_t stamp() { return 19; } }
@@ -123,6 +140,43 @@ bool host_target() { return false; }
 void note_threat(uint32_t, uint32_t, int, const char*, float) { std::abort(); }
 }
 namespace wo139 { void host_struck(uint32_t) { std::abort(); } }
+}
+
+// The figure ID and soul address survive this transition. Only the native life changes.
+static bool verify_recipient_reaction(uint8_t attacker) {
+    using namespace kcdmp;
+    using wo155rules::HitResult;
+    damageModes.clear();
+    local = {};
+    downEdge = -1e9;
+    ++lifeProof;
+    lifeEdge = tickMs++;
+    uint64_t sequence = 0;
+    const auto apply = [&](uint64_t proof) {
+        uint8_t body[42]{};
+        set_field(body, 0, 2.0f);
+        set_field(body, 4, 1.0f);
+        body[9] = attacker;
+        set_field(body, 10, ++sequence);
+        set_field(body, 18, uint64_t{79});
+        set_field(body, 26, tickMs);
+        set_field(body, 34, proof);
+        return hits::apply_pvp_hit(body, sizeof(body), hits::pvp_scope(), tickMs, static_cast<uint8_t>(sequence));
+    };
+    if (apply(lifeProof) != HitResult::EffectObserved) return false;
+    downEdge = (tickMs + 20) / 1000.0;
+    tickMs += 300;
+    if (apply(lifeProof) != HitResult::EffectObserved) return false;
+    const auto formerLife = lifeProof++;
+    lifeEdge = tickMs++;
+    if (apply(formerLife) != HitResult::RecipientRetired || apply(lifeProof) != HitResult::EffectObserved) return false;
+    if (damageModes != std::vector<int>{-1, 1, -1} || local.hp != 197 || local.stamina != 194) {
+        std::fprintf(stderr, "FF-REACTION new-life mode=%d calls=%zu hp=%.0f stamina=%.0f (expected -1, 3, 197, 194)\n",
+                     damageModes.empty() ? 0 : damageModes.back(), damageModes.size(), local.hp, local.stamina);
+        return false;
+    }
+    std::fprintf(stderr, "FF-REACTION attacker=%u normal=2 suppressed=1 retired=1 calls=3 hp=197 stamina=194\n", attacker);
+    return true;
 }
 
 int main(int argc, char** argv) {
@@ -186,5 +240,6 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    if (scenario == "melee" && (!verify_recipient_reaction(1) || !verify_recipient_reaction(2))) return 1;
     return causes == contacts.size() && nextEffect == contacts.size() ? 0 : 1;
 }

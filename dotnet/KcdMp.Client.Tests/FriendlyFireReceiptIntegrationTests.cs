@@ -218,6 +218,47 @@ public sealed class FriendlyFireReceiptIntegrationTests
         }
     }
 
+    [Theory]
+    [InlineData((byte)1, (byte)2)]
+    [InlineData((byte)2, (byte)1)]
+    public async Task Reader_retires_an_old_life_contact_then_recognizes_its_replay(byte victim, byte attacker)
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var wire = new HeldPeerStream();
+        await using var pipe = new CombatPipe();
+        var bridge = BridgeOn(pipe, wire, victim);
+        typeof(GameBridge).GetField("_isDamageAuthority", Instance)!.SetValue(bridge, victim == 1);
+        typeof(GameBridge).GetField("_t3StatsNextMs", Instance)!.SetValue(bridge, long.MaxValue);
+        var versions = (ConcurrentDictionary<byte, string>)typeof(GameBridge).GetField("_ghostReleaseVersions", Instance)!.GetValue(bridge)!;
+        var down = Contact(17, 43, FixtureLife - 1);
+        down[0] = attacker;
+        down[1] = victim;
+        using var output = new StringWriter();
+        var original = Console.Out;
+        Console.SetOut(output);
+        try
+        {
+            var receive = (Task)typeof(GameBridge).GetMethod("ReceiveLoopAsync", Instance)!.Invoke(bridge, [wire, stop.Token])!;
+            try
+            {
+                wire.Feed(Protocol.PlayerHitV8Down, down);
+                wire.Feed(Protocol.PlayerHitV8Down, down);
+                wire.Feed(Protocol.ReleaseVersion, [attacker, (byte)'v']);
+                while (versions.GetValueOrDefault(attacker) != "v") await Task.Delay(2, stop.Token);
+            }
+            finally
+            {
+                stop.Cancel();
+                await receive;
+            }
+        }
+        finally { Console.SetOut(original); }
+        string[] hits = output.ToString().Split('\n').Where(line => line.StartsWith("MP-FF dir=in ")).ToArray();
+        Assert.Collection(hits,
+            first => Assert.Contains("result=recipient_retired reason=recipient-life contact=43/17", first),
+            replay => Assert.Contains("reason=contact-stale-or-duplicate contact=43/17", replay));
+    }
+
     [Fact]
     public async Task Contact_held_outside_reader_before_respawn_never_reaches_native_after_respawn_on_same_stream()
     {
@@ -449,6 +490,8 @@ public sealed class FriendlyFireReceiptIntegrationTests
     [InlineData("boundary", 2, 3, 5, 2)]
     [InlineData("continuous", 9, 151, 152, 2)]
     [InlineData("life", 1, 1, 2, 2)]
+    [InlineData("life-delayed", 1, 1, 2, 2)]
+    [InlineData("life-delayed", 1, 1, 2, 4)]
     [InlineData("late", 1, 1, 2, 2)]
     [InlineData("native-life", 1, 1, 2, 2)]
     [InlineData("restore-refused", 1, 1, 2, 2)]
@@ -466,7 +509,7 @@ public sealed class FriendlyFireReceiptIntegrationTests
         const uint eid = 0x2345;
         const ulong oldTargetLife = 9101, newTargetLife = 9102, fixtureClockStart = 10_000;
         ulong sourceLife = scenario == "native-life" ? 74UL : 73UL;
-        ulong targetLife = scenario == "life" ? oldTargetLife : newTargetLife;
+        ulong targetLife = scenario is "life" or "life-delayed" ? oldTargetLife : newTargetLife;
         string name = "ff-series-" + Guid.NewGuid().ToString("N");
         using var sourceServer = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
         using var targetServer = new NamedPipeServerStream(name + "-target", PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
@@ -485,7 +528,7 @@ public sealed class FriendlyFireReceiptIntegrationTests
         await using var third = players >= 3 ? await ReplayPeer.ConnectAsync(relay.Port, "SeriesPeer3", ct) : null;
         await using var fourth = players == 4 ? await ReplayPeer.ConnectAsync(relay.Port, "SeriesPeer4", ct) : null;
         var spectators = new[] { third, fourth }.OfType<ReplayPeer>().ToArray();
-        var (source, target) = scenario is "missile" or "restore-partial" or "restore-receipt-lost"
+        var (source, target) = scenario is "missile" or "restore-partial" or "restore-receipt-lost" || (scenario == "life-delayed" && players == 2)
             ? (guest, host) : (host, guest);
         const ushort caps = Protocol.LinkCapPvpContact | Protocol.LinkCapPvpLife | Protocol.LinkCapPresentationTime;
         foreach (var peer in new[] { host, guest }.Concat(spectators))
@@ -537,6 +580,7 @@ public sealed class FriendlyFireReceiptIntegrationTests
             await AnnounceTargetLifeAsync(1, targetLife);
             ulong anchor = (ulong)Environment.TickCount64 + 5;
             byte[]? lastDown = null;
+            byte[]? heldAcrossLife = null;
             var notices = SeriesNotices(scenario);
             foreach (var frame in notices)
             {
@@ -569,7 +613,10 @@ public sealed class FriendlyFireReceiptIntegrationTests
                     targetLife = newTargetLife;
                     await NativeLifeAsync(targetPipe, targetServer, targetLife, ct);
                     await AnnounceTargetLifeAsync(2, targetLife);
-                    await AssertNoTargetApplyAsync(held, 'r');
+                    if (scenario == "life-delayed")
+                        heldAcrossLife = held;
+                    else
+                        await AssertNoTargetApplyAsync(held, 'r');
                     ++retired;
                     continue;
                 }
@@ -585,6 +632,12 @@ public sealed class FriendlyFireReceiptIntegrationTests
 
             // Replay an accepted downstream packet across the Agent's own reader fence.
             Assert.NotNull(lastDown);
+            if (scenario == "life-delayed")
+            {
+                // First delivery of the old-life packet comes after a successful new-life hit.
+                Assert.NotNull(heldAcrossLife);
+                await AssertNoTargetApplyAsync(heldAcrossLife, 'y');
+            }
             await AssertNoTargetApplyAsync(lastDown, 'z');
             Assert.True(await sourcePipe.PingAsync(ct));
             Assert.Equal(0, sourcePipe.TimedOut);
@@ -748,7 +801,7 @@ public sealed class FriendlyFireReceiptIntegrationTests
 
     private static byte[][] SeriesNotices(string scenario)
     {
-        string capture = scenario is "life" or "late" ? "recovery" : scenario;
+        string capture = scenario is "life" or "life-delayed" or "late" ? "recovery" : scenario;
         string path = Environment.GetEnvironmentVariable("KCT_TEST_FF_SERIES")
             ?? Path.Combine(AppContext.BaseDirectory, "Fixtures", "FriendlyFire");
         var frames = File.ReadLines(Path.Combine(path, capture + ".hex")).Select(Convert.FromHexString).ToArray();
