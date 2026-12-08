@@ -1,6 +1,9 @@
 // Copyright (C) 2026 the Kingdom Come: Together contributors (AUTHORS). SPDX-License-Identifier: GPL-3.0-only
 // GPLv3 section 7 additional terms: NOTICE. This project's own code only; Kingdom Come: Deliverance II and its
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
+using System.Buffers.Binary;
+using System.IO.Pipes;
+using System.Reflection;
 using KcdMp.Wire;
 using Xunit;
 
@@ -79,6 +82,54 @@ public class Wo197Tests
         (H4, new ActionRowCatalog.Row("combat_action_sync_hit", "CombatHitComboGen",
             "c07+ol_halberd+or_halberd+oppSZ1+rightGuard+eZ2+oppSlash+r_shortSwords+oppRightGuard+l_noShield+oppMale", -1, -1, -1, ActorClass: Wo197Rules.ManClass, ComboId: "c07", ComboStep: -1)),
     });
+
+    [Theory]
+    [InlineData(0, 0, false)]
+    [InlineData(4, 0, false)]
+    [InlineData(5, 0, false)]
+    [InlineData(6, 0, false)]
+    [InlineData(7, 0, true)]
+    [InlineData(7, 1, false)]
+    public async Task Victim_half_requires_a_complete_play_receipt(int size, byte swingResult, bool played)
+    {
+        string name = "wo197-" + Guid.NewGuid().ToString("N");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var ct = timeout.Token;
+        await using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        await using var pipe = new CombatPipe(name);
+        var accept = server.WaitForConnectionAsync(ct);
+        Assert.True(await pipe.EnsureConnectedAsync(ct));
+        await accept;
+
+        var bridge = new GameBridge(new ClientConfig());
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(GameBridge).GetField("_combat", instance)!.SetValue(bridge, pipe);
+        var catalog = Cat();
+        Assert.True(catalog.TryGet(A1, out var attack));
+        var method = typeof(GameBridge).GetMethod("Wo197VictimHalfAsync", instance)!;
+        var outcome = (Task<bool>)method.Invoke(bridge, ["pair-fixture", 1u, attack, catalog, ct])!;
+
+        byte sequence = 0;
+        async Task Reply(byte op, byte[] payload)
+        {
+            byte[] header = new byte[3];
+            await server.ReadExactlyAsync(header, ct);
+            Assert.Equal(0x2B, header[0]);
+            var request = new byte[BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(1))];
+            await server.ReadExactlyAsync(request, ct);
+            Assert.Equal(op, request[0]);
+            byte[] frame = [0xAC, (byte)(4 + payload.Length), 0, 1, sequence++, op, 0, .. payload];
+            await server.WriteAsync(frame, ct);
+        }
+
+        await Reply(Protocol.Wo197OpPair, [2, 0, 0, 0, 255, 255, 0]);
+        await Reply(Protocol.Wo190OpWeapon, [0, 0, 0, 0]);
+        var receipt = new byte[size];
+        if (size > 4) receipt[4] = swingResult;
+        await Reply(Protocol.Wo197OpPair, receipt);
+        Assert.Equal(played, await outcome.WaitAsync(ct));
+        Assert.Equal(played ? 1L : 0L, (long)typeof(GameBridge).GetField("_w197PairPlayed", instance)!.GetValue(bridge)!);
+    }
 
     [Fact]
     public void VictimRow_ThePairingKeyAndTheMirroredTags()

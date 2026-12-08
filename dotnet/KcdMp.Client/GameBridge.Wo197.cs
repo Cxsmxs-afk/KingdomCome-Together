@@ -218,6 +218,11 @@ public partial class GameBridge
         if (vr is null) { Interlocked.Increment(ref _w197PairNoVictimRow); Console.WriteLine($"MP-W197 pair attacker={who} row=\"{attack.Spec}\" -> no victim row in the game's tables (the plain fallback stays)"); return false; }
         // 3. the victim's row now (the attacker's follows at once through the caller's own path)
         var r = await Wo197PairOpAsync(attackerEid, victim, Wo197PairVictimFirst, "", vr.Value.Row.Spec, ct);
+        if (r is { Ok: true, Payload.Length: < 7 } shortReply)
+        {
+            Console.WriteLine($"MP-W197 pair attacker={who} victim=0x{victim:X} -> refused (short pair reply: {shortReply.Payload.Length} bytes)");
+            return false;
+        }
         bool ok = r is { Ok: true, Payload.Length: >= 7 } p && p.Payload[4] == 0;
         if (ok) Interlocked.Increment(ref _w197PairPlayed);
         Console.WriteLine($"MP-W197 pair attacker={who} row=\"{attack.Spec}\" victim=0x{victim:X} victim_row=\"{vr.Value.Row.Spec}\" -> {(r is null ? "no answer" : r.Value.Ok ? (ok ? "played" : $"refused (swing result {r.Value.Payload[4]})") : $"refused (reason {r.Value.Reason})")} targets={(r is { Ok: true, Payload.Length: >= 7 } t ? t.Payload[6] : 0)}");
@@ -325,6 +330,11 @@ public partial class GameBridge
         if ((re.Flags & Wo197Rules.ClinchRows) == 0 || !catalog.TryGet(re.Row, out var mrow) || !catalog.TryGet(Wo197Rules.ClinchSlaveRow(re), out var srow))
         { Console.WriteLine($"{head} dispatch=skipped (the move came without both rows)"); return; }
         var pr = await Wo197PairOpAsync(mEid, sEid, Wo197PairVictimFirst, mrow.Spec, srow.Spec, ct);
+        if (pr is { Ok: true, Payload.Length: < 7 } shortReply)
+        {
+            Console.WriteLine($"{head} dispatch=pair result=refused (short pair reply: {shortReply.Payload.Length} bytes)");
+            return;
+        }
         bool both = pr is { Ok: true, Payload.Length: >= 7 } pp && pp.Payload[4] == 0 && pp.Payload[5] == 0;
         if (both) Interlocked.Increment(ref _w197ClinchPlayed);
         Console.WriteLine($"{head} master_row=\"{mrow.Spec}\" slave_row=\"{srow.Spec}\" dispatch=pair result={(pr is null ? "no answer" : pr.Value.Ok ? $"slave={pr.Value.Payload[4]} master={pr.Value.Payload[5]} targets={pr.Value.Payload[6]}" : $"refused ({pr.Value.Reason})")}");
