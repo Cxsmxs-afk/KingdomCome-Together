@@ -40051,6 +40051,11 @@ do
         return nil
     end
     function KCD2MP_T3InputReset(reason)
+        -- A delayed join-input release may still arrive after an engine load or
+        -- player/life edge. Retire its provisional body before dropping the lease.
+        local q, f = I.questJoin, KCD2MP.joinFigure
+        I.questJoin = nil
+        if q and f and f.lease == q.lease and not f.accepted then KCD2MP_RetireJoinFigure() end
         I.generation, I.serial = I.generation + 1, I.serial + 1
         I.rows, I.link, I.use = {}, nil, nil
         I.playerRef, I.loading = player, loading()
@@ -40231,6 +40236,9 @@ do
                 pcall(KCD2MP_ShowInteractionMsg, "Synchronizing the host world and quests...")
             end
         elseif not acquire and I.questJoin and I.questJoin.lease == lease then
+            local row = I.rows.no_input
+            accepted = accepted == true and I.questJoin.gen == I.generation and os.clock() < I.questJoin.untilAt
+                and row and row.generation == I.generation and row.owner == "quest-join" and row.lease == lease
             local f = KCD2MP.joinFigure
             if f and f.lease == lease then
                 if accepted and KCD2MP_JoinFigureCurrent(f) then f.accepted = true
