@@ -5,6 +5,63 @@ namespace KcdMp.Client.Tests;
 
 public sealed class Wo123ResumeLuaTests
 {
+    [Theory]
+    [InlineData("true", "mounted")]
+    [InlineData("nil", "mount-unreadable")]
+    [InlineData("false", "requested")]
+    public void Join_save_rechecks_seat_after_the_host_was_paused(string readback, string expected)
+    {
+        string source = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Lua", "kdcmp.lua"));
+        int start = source.IndexOf("function KCD2MP_HostWorldSave(", StringComparison.Ordinal);
+        int end = source.IndexOf("-- The hitch:", start, StringComparison.Ordinal);
+        var script = new Script();
+        script.DoString("""
+            KCD2MP = { w122 = { saveReqN = 0 }, w123 = { paused = true, joinId = "abc", phase = "saving" },
+                       w136 = { loadSequence = { generation = "7" } } }
+            function mp_log() end
+            function KCD2MP_W178RequestSave(ticket) assert(ticket == "fixture"); return true end
+            """);
+        script.DoString($"player = {{ human = {{ IsMounted = function() return {readback} end }} }}");
+        script.DoString(source[start..end]);
+        var result = script.DoString("""
+            local sent = KCD2MP_JoinWorldSaveV1("join", 2, "abc", "fixture", "7")
+            assert(KCD2MP.w122.saveReqN == (sent and 1 or 0))
+            return sent and "requested" or KCD2MP.w123.saveWaitReason
+            """);
+        Assert.Equal(expected, result.String);
+    }
+
+    [Theory]
+    [InlineData("horse", "bound")]
+    [InlineData("other", "other-horse")]
+    [InlineData("nil", "unreadable")]
+    public void Join_observes_the_bound_horse_through_the_riders_engine_wuid(string resolved, string expected)
+    {
+        string source = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Lua", "kdcmp.lua"));
+        int start = source.IndexOf("function KCD2MP_RideBinding(", StringComparison.Ordinal);
+        int end = source.IndexOf("function KCD2MP_ScheduleRideMount(", start, StringComparison.Ordinal);
+        var script = new Script();
+        script.DoString("""
+            horse, other = { id = 8, class = "Horse" }, { id = 9, class = "Horse" }
+            rider = { id = 7, human = { IsMounted = function() return true end, GetHorse = function() return 42 end } }
+            local g = { entity = rider, istate = {}, outfitBirth = 1 }
+            g.joinBirth = { registration = g, entity = rider, identity = "peer", birth = 1, origin = "o", lease = "l" }
+            KCD2MP = { ghosts = { h = g }, horseGhosts = { h = { entity = horse } }, ghostNames = { h = "peer" },
+                t3Input = { questJoin = { host = "h", world = "w", origin = "o" } },
+                w136 = { loadSequence = { generation = "7", session = "s" } },
+                s3ReadableWorld = function(gen, lease) return gen == "7" and lease == "l" end }
+            System = { GetEntity = function(id) return ({[7]=rider,[8]=horse})[id] end }
+            function KCD2MP_JoinFigureCurrent(f) return f == g.joinBirth end
+            function KCD2MP_EmitEvent(_, value) reply = value end
+            """);
+        script.DoString($"XGenAIModule = {{ GetEntityByWUID = function(w) assert(w == 42); return {resolved} end }}");
+        script.DoString(source[start..end]);
+        script.DoString("""KCD2MP_ReadJoinHostRide("tok", "7", "l", "h", "w")""");
+        Assert.Equal("tok " + expected, script.Globals.Get("reply").String);
+        script.DoString("""KCD2MP_ReadJoinHostRide("tok", "8", "l", "h", "w")""");
+        Assert.Equal("tok unbound", script.Globals.Get("reply").String);
+    }
+
     [Fact]
     public void The_lua_receipt_requires_clock_readback_and_a_retired_try_cannot_pause_again()
     {

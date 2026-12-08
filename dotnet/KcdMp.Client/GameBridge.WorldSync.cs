@@ -320,8 +320,17 @@ public partial class GameBridge
             if (section == WorldBaselineSection.Body && type == Protocol.Ghost &&
                 PositionCodec.TryDecodeGhost(data, out var ghost) && !ghost.IsStale)
             {
-                if (ghost.GhostId != permit.Request.Host || ghost.GhostId == _myGhostId || ghost.IsRiding ||
+                if (ghost.GhostId != permit.Request.Host || ghost.GhostId == _myGhostId ||
                     !WorldBaselinePose.Finite(ghost.X, ghost.Y, ghost.Z, ghost.RotZ)) return Refuse("unsupported-host-figure");
+                if (ghost.IsRiding)
+                {
+                    // The V2 ghost row has a riding flag but no authoritative horse identity.
+                    // Inspect an existing pair without claiming, creating or moving either actor.
+                    string seat = await AskModAsync("KCD2MP_ReadJoinHostRide", 800,
+                        $"{generationArg},\"{lease}\",\"{ghost.GhostId}\",\"{receiver.Scope.HostWorld:X8}\"", ct, requireActiveLog: true);
+                    if (!JoinImageCurrent(receiver, permit)) return false;
+                    return Refuse(seat == "bound" ? "mounted-host-snapshot-lacks-horse-identity" : "mounted-host-pair-unconfirmed");
+                }
                 string scope = FormattableString.Invariant(
                     $"{receiver.Scope.HostWorld:X8}-{permit.Snapshot:X8}-{Convert.ToHexString(permit.Digest)}");
                 string args = FormattableString.Invariant(

@@ -4234,8 +4234,13 @@ function KCD2MP_HostWorldSave(why, attempt, joinId, ticket, generation)
         if not hold or not load or load.generation ~= generation or (hold.closedJoins and hold.closedJoins[joinId]) then return false end
         if why == "identify" then
             if hold.paused or hold.identifyJoin ~= joinId then return false end
+        end
+        if why == "identify" or joinSave then
             local ok, riding = pcall(function() return player.human:IsMounted() end)
-            if not ok or riding ~= false then return false end
+            if not ok or riding ~= false then
+                if joinSave then hold.saveWaitReason = ok and riding == true and "mounted" or "mount-unreadable" end
+                return false
+            end
         end
     end
     if joinSave then hold.saveWaitReason = nil end
@@ -12457,6 +12462,39 @@ function KCD2MP_RideBindingCurrent(id, binding)
         and (load and load.session) == binding.session and (load and load.generation) == binding.generation
 end
 
+-- Read the actual seat on this machine. GetHorse returns a WUID, never an entity id.
+-- A missing answer is distinct from a rider known to be on a different horse.
+function KCD2MP_ReadBoundRide(id, binding)
+    if not KCD2MP_RideBindingCurrent(id, binding) or not binding.mount then return "unbound" end
+    local ok, result = pcall(function()
+        local rider, horse = binding.rider, binding.mount
+        if rider == player or horse.class ~= "Horse" or not rawequal(System.GetEntity(rider.id), rider)
+            or not rawequal(System.GetEntity(horse.id), horse) then return "unbound" end
+        local mounted = rider.human:IsMounted()
+        if mounted == false then return "on-foot" end
+        if mounted ~= true then return "unreadable" end
+        local wuid = rider.human:GetHorse()
+        local actual = wuid and XGenAIModule.GetEntityByWUID(wuid)
+        if not actual then return "unreadable" end
+        return rawequal(actual, horse) and "bound" or "other-horse"
+    end)
+    return ok and result or "unreadable"
+end
+
+function KCD2MP_ReadJoinHostRide(tok, generation, lease, id, world)
+    local result = "unbound"
+    if KCD2MP.s3ReadableWorld(generation, lease) then
+        local q, b = KCD2MP.t3Input.questJoin, KCD2MP_RideBinding(id)
+        local f = b and b.ghost.joinBirth
+        if q and q.host == id and q.world == world and f and not f.retired and f.origin == q.origin
+            and f.lease == lease and f.identity == KCD2MP.ghostNames[id] and f.registration == b.ghost
+            and f.birth == b.ghost.outfitBirth and f.entity == b.rider and KCD2MP_JoinFigureCurrent(f) then
+            result = KCD2MP_ReadBoundRide(id, b)
+        end
+    end
+    KCD2MP_EmitEvent("wo124_reply", tok .. " " .. result)
+end
+
 function KCD2MP_ScheduleRideMount(id)
     local binding = KCD2MP_RideBinding(id)
     if not binding then return end
@@ -12672,7 +12710,11 @@ function KCD2MP_MountNPCOnHorse(id, binding)
             mp_log("WO160-MOUNT refused id=" .. tostring(id) .. " reason=stale-readback")
             return
         end
-        local mounted = KCD2MP_GhostIsMounted(ghost)
+        local seat = KCD2MP_ReadBoundRide(id, binding)
+        if seat ~= "bound" and seat ~= "on-foot" then
+            return
+        end
+        local mounted = seat == "bound"
         mp_log("IsMounted=" .. tostring(mounted) .. " id=" .. id)
         -- 0.28.3 peer test: the peer can dismount inside this 300 ms window.
         -- Riding STOP has already run (and found nothing to dismount): take
