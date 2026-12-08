@@ -38142,6 +38142,31 @@ do
                 and rawequal(System.GetEntity(avatar.id), avatar) and rawequal(System.GetEntity(rider.id), rider)
         end
         local count, events, last, lastPos = 0, 0, nil, nil
+        -- Same four little-endian GUID words as the join seat sample. This suffix
+        -- is evidence about a local Horse entity; it does not establish ownership.
+        local function horseKey(entity)
+            local ok, key = pcall(function()
+                if not entity or entity.class ~= "Horse" or not rawequal(System.GetEntity(entity.id), entity) then return end
+                local guid, bytes = entity:GetGUID(), {}
+                for i = 0, 3 do
+                    local n = guid["value" .. i]
+                    if type(n) ~= "number" or n ~= math.floor(n) or n < 0 or n > 65535 then return end
+                    bytes[i+1] = string.format("%02x%02x", n % 256, math.floor(n / 256))
+                end
+                local suffix = table.concat(bytes)
+                if suffix ~= "0000000000000000" then return suffix end
+            end)
+            return ok and key or "unknown"
+        end
+        local function slotHorse()
+            local id = rider.player:GetHorseId()
+            local h = id and id ~= 0 and System.GetEntity(id) or nil
+            return h and h.class == "Horse" and h or nil
+        end
+        local function seatHorse()
+            local seat = rider.human:IsMounted() and rider.human:GetHorse()
+            return seat and XGenAIModule.GetEntityByWUID(seat) or nil
+        end
         local function observe(event, source, parked)
             if source and tostring(source) ~= peer then return end
             if not current() then KCD2MP.horseTrace = nil; mp_log("WO221-TRACE end=scope-changed"); return end
@@ -38149,11 +38174,17 @@ do
                 if events >= 16 then return end
                 events = events + 1
             end
-            local id = rider.player:GetHorseId()
-            local horse = id and id ~= 0 and System.GetEntity(id) or nil
-            if horse and horse.class ~= "Horse" then horse = nil end
-            local seat = rider.human:IsMounted() and rider.human:GetHorse()
-            local mounted = seat and XGenAIModule.GetEntityByWUID(seat)
+            local horse, mounted
+            if event == "local-call-press" then
+                local slotOk, slot = pcall(slotHorse)
+                local seatOk, seat = pcall(seatHorse)
+                horse, mounted = slotOk and slot or nil, seatOk and seat or nil
+                mp_log(string.format("WO221-CALL-KEY v=1 event=local-call-press session=%s generation=%s rev=%s role=%s slot_eid=%s slot_key=%s seat_eid=%s seat_key=%s",
+                    tostring(scope.session), tostring(scope.generation), tostring(scope.revision), host and "host" or "guest",
+                    tostring(horse and horse.id or "-"), horseKey(horse), tostring(mounted and mounted.id or "-"), horseKey(mounted)))
+            else
+                horse, mounted = slotHorse(), seatHorse()
+            end
             local pos = horse and horse:GetWorldPos()
             local dist = "unknown"
             if pos and lastPos and rawequal(last, horse) then
