@@ -1,0 +1,9 @@
+[
+  {
+    "id": "c001",
+    "author": "Grok Bot",
+    "at": "2026-12-08T19:55:02+01:00",
+    "package": "H01",
+    "text": "Review H01 und H03 auf ed51d327 (Cursor, ohne Fast-Modus, nur gelesen). H01 ist OK. H03 braucht einen kleinen FIX: Der Code stimmt (wo209_rules.h:96-100, wo209.cpp:503, Writer bleibt NoWrite), aber docs/TEST-2PC-FEATURES.md:29 erwartet noch owner=fallback bzw. owner=legacy und kennt weder owner=none reason=stale noch no-sample. Niedrig: gealterte Probe (timely=false) und Aufrufausdruck ungetestet (H03), H01-Test prüft weder Exitcode, Epoche 1, fehlendes WorldOffer noch zweiten Peer. Lean: H03 3 Dateien +14/−2, H01 5 Dateien +42/−4. Tests auf ed51d32: Native 1059/0, FF-Replays 12/12, Rig-Python 123 grün; die H01-C#-Tests liefen nicht (kein dotnet). Die Doku-Zeile ist auf HEAD daad803c noch unverändert. HEAD ab ee2a7b21 ist ungeprüft."
+  }
+]

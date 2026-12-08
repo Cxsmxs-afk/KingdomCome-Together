@@ -1,0 +1,556 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "updated_at": "2026-12-08T19:55:02+01:00",
+    "updated_by": "Grok Bot",
+    "timezone": "Europe/Berlin",
+    "repo": "Cxsmxs-afk/KingdomCome-Together",
+    "status_branch": "status",
+    "tracked_branch": "private/world-join",
+    "head": {
+      "sha": "daad803ce8a2998fbc2e63c60c7b7cfc6a8c4589",
+      "short": "daad803c",
+      "subject": "M02: exercise paired action routing and refusals offline",
+      "committed_at": "2026-12-08T19:48:30+01:00",
+      "reviewed": false,
+      "note": "Letzter von Cursor geprüfter Stand ist ed51d327 (H01 und H03). Alles danach ist ungeprüft."
+    },
+    "last_reviewed_commit": "ed51d327fae1dee3a1ad3cfd237cd1ee5d67708b",
+    "base_review": {
+      "commit": "9398001f82c61d2ec916147a1274ad9b7a173fcc",
+      "verdict": "OK auf 3 Prüfpunkten",
+      "native_tests": "1055 bestanden, 0 fehlgeschlagen",
+      "two_pc_test": false,
+      "note": "Der Basis-Commit 9398001 liegt nicht mehr als solcher auf der Branch. Seine fünf Commits wurden mit gleichem Inhalt neu geschrieben (8d1699ce, 5a4f7642, c82c65f4, 9c0c9abe, d1dd3bcd)."
+    },
+    "lost_commits": [
+      {
+        "sha": "0e4045c",
+        "text": "Codex-M1-Bericht (12 Commits, +821/−79) ging bei einem Cloud-Rollback verloren und ist nicht wiederherstellbar."
+      }
+    ],
+    "unknown": [
+      "Ob ee2a7b21 und 0ff21595 zu H04 bzw. H02 gehören (Commit-Nachrichten nennen kein Paket).",
+      "Teststände auf HEAD daad803c: nur Codex-Angabe „locally tested“, keine Zahlen.",
+      "Ob Lane 1 (Bogen B01a/B01b) schon läuft: kein Commit im Verlauf.",
+      "Jeglicher Spieltest und Zwei-PC-Lauf: nicht durchgeführt, Spielpause gilt."
+    ]
+  },
+  "phases": [
+    {
+      "id": "M1",
+      "title": "Meilenstein 1 · Interne Zweier-Version",
+      "summary": "Join, Besitz, Kampf und Messwerkzeug abgesichert, bevor wieder gespielt wird. Spieltests bleiben pausiert.",
+      "package_ids": [
+        "H01",
+        "H02",
+        "H03",
+        "H04",
+        "H05",
+        "H06",
+        "B01a",
+        "B01b",
+        "M01",
+        "M02",
+        "M03"
+      ]
+    },
+    {
+      "id": "M1b",
+      "title": "NPC-Besitz und Übergabe (Vorbild NightCoop)",
+      "summary": "Host besitzt NPCs mit Tagesablauf, ein Kämpfer übernimmt nur im Kampf und nach bestätigter Übergabe.",
+      "package_ids": [
+        "H07"
+      ]
+    },
+    {
+      "id": "M2",
+      "title": "Pferde",
+      "summary": "Berittener Join und persönlicher Ruf. Noch keine Pakete definiert.",
+      "package_ids": []
+    },
+    {
+      "id": "M3",
+      "title": "Spielbare Beta",
+      "summary": "Karte, 3 bis 4 Spieler, Steam-Integration, genau eine Drop-in-ZIP. Noch keine Pakete definiert.",
+      "package_ids": []
+    }
+  ],
+  "packages": [
+    {
+      "id": "H01",
+      "title": "Synth-Host und Trainingsgast kompatibel machen",
+      "lane": "Long Task",
+      "status": "ok",
+      "commit": "ed51d327fae1dee3a1ad3cfd237cd1ee5d67708b",
+      "commit_subject": "Announce separate worlds for explicit SynthPeer training",
+      "verdict": "OK",
+      "summary": "Startoption --test-separate-training, nur zusammen mit --test-bot und KCDMP_TEST_BOT=1. shared=false wird einmal vor dem ersten Announce gesetzt (Host125.cs:252/383). Kein neues Verb, keine neue Netz-Nachricht, Join wird vor dem WorldOffer abgelehnt.",
+      "findings": [
+        {
+          "id": "H01-1",
+          "severity": "Niedrig",
+          "file_line": "dotnet/KcdMp.Relay.Tests/T4BotRelayTests.cs:41",
+          "text": "Der neue Test prüft weder Exitcode, Epoche 1, fehlendes WorldOffer noch einen zweiten Peer.",
+          "state": "open",
+          "source": "Cursor-Review ed51d32"
+        }
+      ],
+      "tests": {
+        "summary": "C#-Tests nicht gelaufen (dotnet fehlt in Cursors Umgebung). Native-Suite auf ed51d32: 1059/0.",
+        "reviewed_by": "Cursor",
+        "commit_tested": "ed51d327"
+      },
+      "lean": {
+        "files": 5,
+        "added": 42,
+        "deleted": 4,
+        "net": 38,
+        "note": "Kein gelöschter Pfad. Ein Flag, eine Zuweisung."
+      },
+      "notes": "Entscheidung Lasse: Bot-Training läuft gegen den Synth-Host."
+    },
+    {
+      "id": "H02",
+      "title": "NoWrite darf einem aktiven NPC keinen neuen lokalen Gegner erlauben",
+      "lane": "Long Task",
+      "status": "review",
+      "commit": "14a551472fd5c6fc1f09fd3fd5d9de992fc651c5",
+      "commit_subject": "Preserve pending NPC release and confirm owned target pin removal",
+      "verdict": "",
+      "summary": "Von Codex committet, nicht geprüft. Die Zuordnung zu H02 ist aus dem Dateinamen native/tests/h02_release.py abgeleitet, die Commit-Nachricht nennt kein Paket.",
+      "findings": [],
+      "tests": {
+        "summary": "Codex-Commitnachricht nennt „Rebuilt and locally tested source checkpoint“, ohne Zahlen. Von uns nicht nachgeprüft.",
+        "reviewed_by": "",
+        "commit_tested": ""
+      },
+      "lean": {
+        "files": 5,
+        "added": 132,
+        "deleted": 21,
+        "net": 111,
+        "note": "Diffstat laut git, nicht von Cursor bewertet"
+      },
+      "notes": "Möglicherweise gehört auch 0ff21595 (Retire NPC target permits across relay and pipe replacement) dazu. Nicht bestätigt."
+    },
+    {
+      "id": "H03",
+      "title": "!live im Zieltrace als stale ausweisen",
+      "lane": "Long Task",
+      "status": "fix",
+      "commit": "e648a061049c4808cfe08e6deb28a7ea31842451",
+      "commit_subject": "Report a closed live gate as stale in NPC target diagnostics",
+      "verdict": "FIX",
+      "summary": "Logik stimmt: wo209_rules.h:96-100 und Aufruf wo209.cpp:503. Der Writer bleibt bei geschlossenem Gate NoWrite, es gibt keine zweite Log-Kadenz. Offen ist nur die Nachführung der Doku und zwei Testlücken.",
+      "findings": [
+        {
+          "id": "H03-1",
+          "severity": "Mittel",
+          "file_line": "docs/TEST-2PC-FEATURES.md:29",
+          "text": "Die Zeile erwartet noch owner=fallback bzw. owner=legacy. Sie nennt weder owner=none reason=stale noch no-sample. Muss nachgezogen werden, bevor ein Zwei-PC-Lauf sie als Soll liest. Auf HEAD daad803c erneut geprüft: unverändert.",
+          "state": "open",
+          "source": "Cursor-Review ed51d32, auf daad803c bestätigt"
+        },
+        {
+          "id": "H03-2",
+          "severity": "Niedrig",
+          "file_line": "native/tests/wo209_tests.cpp:19, native/KCDMP/wo209.cpp:503",
+          "text": "Die gealterte Probe (timely=false) und der echte Aufrufausdruck (sameScope) sind nicht getestet.",
+          "state": "open",
+          "source": "Cursor-Review ed51d32"
+        }
+      ],
+      "tests": {
+        "summary": "Native auf ed51d32: 1059/0, wo209 163 auf 167 Fälle. Getestet wird der Klassifizierer direkt, nicht wo209.cpp.",
+        "reviewed_by": "Cursor",
+        "commit_tested": "ed51d327"
+      },
+      "lean": {
+        "files": 3,
+        "added": 14,
+        "deleted": 2,
+        "net": 12,
+        "note": "Kein gelöschter Pfad. Die alte Dreierabfrage ist ersetzt, nicht verdoppelt."
+      },
+      "notes": ""
+    },
+    {
+      "id": "H04",
+      "title": "JoinStateRefused nach ersetzter Verbindung",
+      "lane": "Long Task",
+      "status": "in-progress",
+      "commit": "",
+      "commit_subject": "",
+      "verdict": "",
+      "summary": "In Arbeit bei Codex. Ausgangspunkt ist der Medium-Fund aus dem Review von 9398001. Ob ee2a7b21 zu H04 gehört, ist nicht bestätigt (gleiche Datei GameBridge.Wo123.cs, Thema Join und Relay-Bindung).",
+      "findings": [
+        {
+          "id": "H04-1",
+          "severity": "Mittel",
+          "file_line": "dotnet/KcdMp.Client/GameBridge.Wo123.cs:803-808",
+          "text": "JoinStateRefused nach einer ersetzten Pipe (Medium-Fund aus dem Review von 9398001). Details und Ursache stehen im Prüfbericht, hier nicht übernommen.",
+          "state": "open",
+          "source": "Cursor-Review 9398001"
+        }
+      ],
+      "tests": {
+        "summary": "",
+        "reviewed_by": "",
+        "commit_tested": ""
+      },
+      "lean": null,
+      "notes": "Kandidat, ungeprüft: ee2a7b21aebe9dc443a4635319f479af7843a6a3 „Bind pre-offer save failure and resume to the requesting relay and join“ (3 Dateien, +123/−18)."
+    },
+    {
+      "id": "H05",
+      "title": "actor_reused und tatsächliche Frame-Kosten",
+      "lane": "Long Task",
+      "status": "review",
+      "commit": "6afab476a7ad444b722cc75d012bff7cf577f188",
+      "commit_subject": "Report window p95 coverage and remove duplicate reuse counter",
+      "verdict": "",
+      "summary": "Von Codex committet, nicht geprüft. Zuordnung zu H05 aus dem Inhalt abgeleitet (p95-Abdeckung, doppelter Reuse-Zähler in motion.cpp), die Commit-Nachricht nennt kein Paket.",
+      "findings": [],
+      "tests": {
+        "summary": "Codex-Commitnachricht nennt „Rebuilt and locally tested source checkpoint“, ohne Zahlen. Von uns nicht nachgeprüft.",
+        "reviewed_by": "",
+        "commit_tested": ""
+      },
+      "lean": {
+        "files": 4,
+        "added": 31,
+        "deleted": 13,
+        "net": 18,
+        "note": "Diffstat laut git, nicht von Cursor bewertet"
+      },
+      "notes": "p95 im Zwei-PC-Lauf nicht gemessen."
+    },
+    {
+      "id": "H06",
+      "title": "Publisher-Quittung",
+      "lane": "Long Task",
+      "status": "deferred",
+      "commit": "",
+      "commit_subject": "",
+      "verdict": "",
+      "summary": "Zurückgestellt. Low-Fund: Die Quittung bleibt absichtlich nur geloggt (tools/rig/pair.py:675-677). Wird zusammen mit dem Testbot-Menü gebaut, in diesem Paketset kein Patch.",
+      "findings": [],
+      "tests": {
+        "summary": "",
+        "reviewed_by": "",
+        "commit_tested": ""
+      },
+      "lean": null,
+      "notes": "Entscheidung Lasse, 2026-12-08."
+    },
+    {
+      "id": "H07",
+      "title": "NPC-Handoff nach messbarem Interest",
+      "lane": "Long Task",
+      "status": "planned",
+      "commit": "",
+      "commit_subject": "",
+      "verdict": "",
+      "summary": "Kampf-Owner-Übergabe hinter einem Schalter, der bis zur Messung aus bleibt. Host-Autorität bleibt (kdcmp.lua:4631), der Gast claimt nie (:9809). Etappen: (a) Identität und Spec, (b) bestätigte Übergabe, (c) Freigabe erst nach Messung.",
+      "findings": [],
+      "tests": {
+        "summary": "",
+        "reviewed_by": "",
+        "commit_tested": ""
+      },
+      "lean": null,
+      "notes": "Noch kein Commit gefunden."
+    },
+    {
+      "id": "B01a",
+      "title": "Fire-Duplikate richtig erkennen, echte Folgeschüsse nicht verlieren",
+      "lane": "Bogen",
+      "status": "planned",
+      "commit": "",
+      "commit_subject": "",
+      "verdict": "",
+      "summary": "Lane 1 (Bogen und Armbrust). Im Git-Verlauf bis HEAD kein Commit dazu gefunden. Ob die Lane schon läuft, ist unbekannt.",
+      "findings": [],
+      "tests": {
+        "summary": "",
+        "reviewed_by": "",
+        "commit_tested": ""
+      },
+      "lean": null,
+      "notes": ""
+    },
+    {
+      "id": "B01b",
+      "title": "Aim/Hold/Cancel und Spuren nur dort absichern, wo der Pfad offen ist",
+      "lane": "Bogen",
+      "status": "planned",
+      "commit": "",
+      "commit_subject": "",
+      "verdict": "",
+      "summary": "Lane 1 (Bogen und Armbrust). Im Git-Verlauf bis HEAD kein Commit dazu gefunden.",
+      "findings": [],
+      "tests": {
+        "summary": "",
+        "reviewed_by": "",
+        "commit_tested": ""
+      },
+      "lean": null,
+      "notes": ""
+    },
+    {
+      "id": "M01",
+      "title": "Besitzprüfung über submit_combat_action, nicht nur über ein Prädikat",
+      "lane": "Nahkampf",
+      "status": "review",
+      "commit": "81ed5f10d3ed8a9411f8f3b812f9bfed3e0d102b",
+      "commit_subject": "M01: exercise native submit and reference ledger offline",
+      "verdict": "",
+      "summary": "Von Codex committet, nicht geprüft (Offline-Test native/tests/m01/submit.cpp).",
+      "findings": [],
+      "tests": {
+        "summary": "Codex-Commitnachricht nennt „Rebuilt and locally tested source checkpoint“, ohne Zahlen. Von uns nicht nachgeprüft.",
+        "reviewed_by": "",
+        "commit_tested": ""
+      },
+      "lean": {
+        "files": 5,
+        "added": 114,
+        "deleted": 1,
+        "net": 113,
+        "note": "Diffstat laut git, nicht von Cursor bewertet"
+      },
+      "notes": ""
+    },
+    {
+      "id": "M02",
+      "title": "Paar-/Clinch-Regression durch den realen Start und observe_pair",
+      "lane": "Nahkampf",
+      "status": "review",
+      "commit": "daad803ce8a2998fbc2e63c60c7b7cfc6a8c4589",
+      "commit_subject": "M02: exercise paired action routing and refusals offline",
+      "verdict": "",
+      "summary": "Von Codex committet, nicht geprüft (Offline-Test native/tests/m02/pair.cpp).",
+      "findings": [],
+      "tests": {
+        "summary": "Codex-Commitnachricht nennt „Rebuilt and locally tested source checkpoint“, ohne Zahlen. Von uns nicht nachgeprüft.",
+        "reviewed_by": "",
+        "commit_tested": ""
+      },
+      "lean": {
+        "files": 2,
+        "added": 138,
+        "deleted": 0,
+        "net": 138,
+        "note": "Diffstat laut git, nicht von Cursor bewertet"
+      },
+      "notes": ""
+    },
+    {
+      "id": "M03",
+      "title": "Folgethemen abgrenzen, nicht still einschalten",
+      "lane": "Nahkampf",
+      "status": "planned",
+      "commit": "",
+      "commit_subject": "",
+      "verdict": "",
+      "summary": "Paaraktion, Eskorte oder neue Reaktionen erst anfassen, wenn M01 und M02 belegt sind und der Hauptchat den Scope zuteilt. Bestehende Defaults bleiben.",
+      "findings": [],
+      "tests": {
+        "summary": "",
+        "reviewed_by": "",
+        "commit_tested": ""
+      },
+      "lean": null,
+      "notes": ""
+    }
+  ],
+  "tests": {
+    "totals": [
+      {
+        "commit": "9398001f82c61d2ec916147a1274ad9b7a173fcc",
+        "label": "Basis 9398001",
+        "native_pass": 1055,
+        "native_fail": 0,
+        "ff_replays": null,
+        "rig_python": null,
+        "dotnet": "nicht gelaufen",
+        "measured_by": "Cursor",
+        "note": "Kein Zwei-PC-Test."
+      },
+      {
+        "commit": "ed51d327fae1dee3a1ad3cfd237cd1ee5d67708b",
+        "label": "ed51d32 (H01 + H03)",
+        "native_pass": 1059,
+        "native_fail": 0,
+        "ff_replays": "12/12",
+        "rig_python": "123 grün",
+        "dotnet": "nicht gelaufen (dotnet fehlt in Cursors Umgebung)",
+        "measured_by": "Cursor",
+        "note": "Native mit g++ plus wo197. test_rig braucht Windows (ctypes.windll) und lief nicht."
+      },
+      {
+        "commit": "daad803ce8a2998fbc2e63c60c7b7cfc6a8c4589",
+        "label": "HEAD daad803c",
+        "native_pass": null,
+        "native_fail": null,
+        "ff_replays": null,
+        "rig_python": null,
+        "dotnet": null,
+        "measured_by": "",
+        "note": "Unbekannt. Codex meldet pro Commit „locally tested“ ohne Zahlen."
+      }
+    ],
+    "game_tests": "Keine. Spielpause, Windows-Gameplay und Zwei-PC-Lauf sind nicht abgenommen."
+  },
+  "decisions": [
+    {
+      "date": "2026-12-08",
+      "text": "Codex ist die Haupt-Build-Linie und pusht jedes geprüfte Paket direkt auf private/world-join.",
+      "by": "Lasse"
+    },
+    {
+      "date": "2026-12-08",
+      "text": "Cursor prüft nur und liefert Funde als Codex-Prompts, keinen eigenen Code. Cursor läuft ohne Fast-Modus und nur für Aufgaben, die Lasse freigibt.",
+      "by": "Lasse"
+    },
+    {
+      "date": "2026-12-08",
+      "text": "Codex darf lokal ohne Spiel testen.",
+      "by": "Lasse"
+    },
+    {
+      "date": "2026-12-08",
+      "text": "H01 wird gegen den Synth-Host gefixt (Bot-Training läuft gegen den Synth-Host).",
+      "by": "Lasse"
+    },
+    {
+      "date": "2026-12-08",
+      "text": "H06 wird zurückgestellt und zusammen mit dem Testbot-Menü gebaut.",
+      "by": "Lasse"
+    },
+    {
+      "date": "2026-12-08",
+      "text": "H07: Kämpfer-Owner hinter einem Schalter, der aus bleibt, bis gemessen wurde.",
+      "by": "Lasse"
+    }
+  ],
+  "open_questions": [
+    "Soll die Doku-Zeile (H03-1) und die zwei Testlücken (H03-2, H01-1) in den nächsten Codex-Prompt? Antwort von Lasse steht aus.",
+    "Zweitmeinung des Cursor-Projects zu den Codex-Prompts läuft als einmalige Ausnahme, Ergebnis steht aus."
+  ],
+  "commits": [
+    {
+      "sha": "daad803ce8a2998fbc2e63c60c7b7cfc6a8c4589",
+      "short": "daad803c",
+      "at": "2026-12-08T19:48:30+01:00",
+      "subject": "M02: exercise paired action routing and refusals offline",
+      "package": "M02",
+      "review": "ungeprüft"
+    },
+    {
+      "sha": "81ed5f10d3ed8a9411f8f3b812f9bfed3e0d102b",
+      "short": "81ed5f10",
+      "at": "2026-12-08T19:48:11+01:00",
+      "subject": "M01: exercise native submit and reference ledger offline",
+      "package": "M01",
+      "review": "ungeprüft"
+    },
+    {
+      "sha": "14a551472fd5c6fc1f09fd3fd5d9de992fc651c5",
+      "short": "14a55147",
+      "at": "2026-12-08T19:47:37+01:00",
+      "subject": "Preserve pending NPC release and confirm owned target pin removal",
+      "package": "H02 (abgeleitet)",
+      "review": "ungeprüft"
+    },
+    {
+      "sha": "0ff21595f4b2e4f23365de617e8470e1e74b53f3",
+      "short": "0ff21595",
+      "at": "2026-12-08T19:46:43+01:00",
+      "subject": "Retire NPC target permits across relay and pipe replacement",
+      "package": "unbekannt",
+      "review": "ungeprüft"
+    },
+    {
+      "sha": "6afab476a7ad444b722cc75d012bff7cf577f188",
+      "short": "6afab476",
+      "at": "2026-12-08T19:38:39+01:00",
+      "subject": "Report window p95 coverage and remove duplicate reuse counter",
+      "package": "H05 (abgeleitet)",
+      "review": "ungeprüft"
+    },
+    {
+      "sha": "ee2a7b21aebe9dc443a4635319f479af7843a6a3",
+      "short": "ee2a7b21",
+      "at": "2026-12-08T19:36:44+01:00",
+      "subject": "Bind pre-offer save failure and resume to the requesting relay and join",
+      "package": "unbekannt (H04?)",
+      "review": "ungeprüft"
+    },
+    {
+      "sha": "ed51d327fae1dee3a1ad3cfd237cd1ee5d67708b",
+      "short": "ed51d327",
+      "at": "2026-12-08T19:29:35+01:00",
+      "subject": "Announce separate worlds for explicit SynthPeer training",
+      "package": "H01",
+      "review": "OK"
+    },
+    {
+      "sha": "e648a061049c4808cfe08e6deb28a7ea31842451",
+      "short": "e648a061",
+      "at": "2026-12-08T19:25:03+01:00",
+      "subject": "Report a closed live gate as stale in NPC target diagnostics",
+      "package": "H03",
+      "review": "FIX"
+    },
+    {
+      "sha": "d1dd3bcd0d63141dc2af651ec0dbcb0def577ca6",
+      "short": "d1dd3bcd",
+      "at": "2026-12-08T19:23:44+01:00",
+      "subject": "Gate developer staging on the live owned solo host run",
+      "package": "Basis 9398001 (neu geschrieben)",
+      "review": "Basis-Review 9398001 (gleicher Inhalt)"
+    },
+    {
+      "sha": "9c0c9abe21b6176fd88eb5dd840c7c5ad8b35617",
+      "short": "9c0c9abe",
+      "at": "2026-12-08T19:23:37+01:00",
+      "subject": "Bound WO121 capture rejection traces across reconnects",
+      "package": "Basis 9398001 (neu geschrieben)",
+      "review": "Basis-Review 9398001 (gleicher Inhalt)"
+    },
+    {
+      "sha": "c82c65f4ddf1d38cd0955ead6bcc00696ada95ac",
+      "short": "c82c65f4",
+      "at": "2026-12-08T19:23:31+01:00",
+      "subject": "Stage a build-stamped AvatarPeer for explicit local developer use",
+      "package": "Basis 9398001 (neu geschrieben)",
+      "review": "Basis-Review 9398001 (gleicher Inhalt)"
+    },
+    {
+      "sha": "5a4f764220c1bc95454e1a2954d3f791d54bf597",
+      "short": "5a4f7642",
+      "at": "2026-12-08T19:23:26+01:00",
+      "subject": "Report native frame windows after the scene separately and fence ambiguous dates",
+      "package": "Basis 9398001 (neu geschrieben)",
+      "review": "Basis-Review 9398001 (gleicher Inhalt)"
+    },
+    {
+      "sha": "8d1699ce8588cd2b890f5bbfb4338b92f9c9fb93",
+      "short": "8d1699ce",
+      "at": "2026-12-08T19:23:19+01:00",
+      "subject": "Prepare isolated MSVC compile-only evidence with a verified toolchain",
+      "package": "Basis 9398001 (neu geschrieben)",
+      "review": "Basis-Review 9398001 (gleicher Inhalt)"
+    },
+    {
+      "sha": "fe987ac958c0ff5c97c3abf854087ddc6133e9ad",
+      "short": "fe987ac9",
+      "at": "2026-12-08T17:34:10+01:00",
+      "subject": "Bind join manual save admission to the owning agent instance",
+      "package": "Vorgänger der Kette",
+      "review": "—"
+    }
+  ]
+}
