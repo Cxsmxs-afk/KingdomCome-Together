@@ -3599,6 +3599,55 @@ end
 KCD2MP._npcTraceLast = nil
 function KCD2MP_NpcTrace(arg)
     local s = tostring(arg or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    -- Manual, one-actor snapshots. Never arms the native frame recorder.
+    if s == "identity-off" then KCD2MP._npcIdentityTrace = nil; return true end
+    if s == "identity" or s:match("^identity%s") then
+        local name, initialEid = s:match("^identity%s+([%w_]+)%s+(%x+)$")
+        name = name or s:match("^identity%s+([%w_]+)$")
+        local trace = KCD2MP._npcIdentityTrace
+        local scope = KCD2MP.w136 and KCD2MP.w136.loadSequence
+        local role = KCD2MP.w137
+        if not scope or not scope.enabled or scope.phase ~= 5 or scope.flags ~= 0 or not role or not role.active
+            or (role.host == role.joiner) or (trace and (trace.session ~= scope.session or trace.generation ~= scope.generation or trace.host ~= role.host)) then
+            KCD2MP._npcIdentityTrace = nil
+            mp_log("MP-NPC-DIST refused=scope"); return false
+        end
+        if not name or (trace and (trace.name ~= name or initialEid)) or (not trace and not initialEid) then
+            mp_log("MP-NPC-DIST usage=identity_name_hexEid_to_arm_then_identity_name_or_identity-off"); return false
+        end
+        local ok, entity = pcall(System.GetEntityByName, name)
+        local function readIdentity()
+            if not entity or not rawequal(entity, System.GetEntity(entity.id)) then return end
+            local g, words = entity:GetGUID(), {}
+            for i = 0, 3 do
+                local v = g["value" .. i]
+                if type(v) ~= "number" or v ~= math.floor(v) or v < 0 or v > 65535 then return end
+                words[i+1] = string.format("%02x%02x", v % 256, math.floor(v / 256))
+            end
+            local key = table.concat(words)
+            local soul = tostring(entity.soul:GetSharedSoulGuid()):lower()
+            if not soul:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$")
+                or not soul:find("[1-9a-f]") or key == "0000000000000000" then return end
+            return soul .. "/" .. key, tostring(entity.id):match("(%x+)%s*$")
+        end
+        local read, key, eid = pcall(readIdentity)
+        local puppet = KCD2MP.npcPuppets[name]
+        local bound = eid and (role.host and KCD2MP.hitSensorOn and KCD2MP.npcTracked[name]
+            or role.joiner and puppet and puppet.idHex == eid)
+        if not trace then
+            if not ok or not read or not key or not bound or eid:lower():gsub("^0+", "") ~= initialEid:lower():gsub("^0+", "") then mp_log("MP-NPC-DIST refused=unbound-or-unknown"); return false end
+            trace = {name=name, key=key, session=scope.session, generation=scope.generation, host=role.host}
+            KCD2MP._npcIdentityTrace = trace
+        end
+        local state = not ok and "lookup-error" or not entity and "missing-by-name" or (not read or not key or not eid) and "unknown"
+            or key ~= trace.key and "different-identity" or "readable"
+        mp_log(string.format("MP-NPC-DIST role=%s session=%s gen=%s rev=%s npc=%s expected=%s state=%s sample_eid=%s tracked_name=%d puppet_eid_match=%d parked_name_record=%d",
+            role.host and "host" or "guest", tostring(scope.session), tostring(scope.generation), tostring(scope.revision),
+            name, trace.key, state, tostring(eid or "-"), role.host and KCD2MP.npcTracked[name] and 1 or 0,
+            state == "readable" and role.joiner and puppet and puppet.idHex == eid and 1 or 0,
+            KCD2MP.w131 and KCD2MP.w131.parked[name] and 1 or 0))
+        return true
+    end
     if s == "" or s == "%line" or s == "nil" then
         mp_log("MP-NPCTRACE usage: mp_npc_trace <entityName> [seconds, default 10, max 120] | mp_npc_trace stop"
             .. " -- position every frame at the DLL's frame hook and at render, CSV in the game folder")
@@ -7896,6 +7945,7 @@ function KCD2MP_LoadSequence(session, revision, generation, phase, flags)
         w.loadSequenceRetired = retired
     end
     local fresh = not prior or prior.session ~= session or prior.generation ~= generation
+    if fresh or phase ~= 5 or flags ~= 0 then KCD2MP._npcIdentityTrace = nil end
     if fresh or phase == 0 or phase == 6 or phase == 7 or flags ~= 0 then KCD2MP.joinWeather = nil end
     if KCD2MP.joinFigure and (fresh or phase == 0 or phase == 6 or phase == 7) then KCD2MP_RetireJoinFigure() end
     w.loadSequence = { enabled = phase ~= 7, session = session, revision = revision, generation = generation, phase = phase, flags = flags }
@@ -8393,6 +8443,7 @@ function KCD2MP_W137Session(host, joiner, active)
         mp_log(string.format("WO137-SESSION host=%s joiner=%s active=%s sync=%s talk=%s",
             tostring(host), tostring(joiner), tostring(active), w.sync and "on" or "off", w.talkOn and "on" or "off"))
     end
+    if not active or w.host ~= host or w.joiner ~= joiner then KCD2MP._npcIdentityTrace = nil end
     w.host, w.joiner, w.active = host, joiner, active
     pcall(KCD2MP_W137InstallTalk)
     if KCD2MP_W151DoorInstall then pcall(KCD2MP_W151DoorInstall) end   -- WO-151 3.9: the door wraps
