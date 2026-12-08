@@ -175,7 +175,7 @@ public partial class GameBridge
                         if (receiver.Failed || bound != null && !ReferenceEquals(bound, receiver)) return false;
                         if (bound == null && receiver.Snapshot != 0)
                         {
-                            var permit = new JoinImagePermit(join, request, receiver.Snapshot, digest);
+                            var permit = new JoinImagePermit(join, request, receiver.Snapshot, digest, stop.Token);
                             if (receiver.Installed || Interlocked.CompareExchange(ref receiver.Permit, permit, null) != null) return false;
                             bound = receiver;
                         }

@@ -10,7 +10,7 @@ namespace KcdMp.Client;
 public partial class GameBridge
 {
     private const int WorldSyncRows = 4096, WorldSyncBytes = 4 * 1024 * 1024;
-    private sealed record JoinImagePermit(JoinerJoin Join, JoinCalendarRequest Request, uint Snapshot, byte[] Digest);
+    private sealed record JoinImagePermit(JoinerJoin Join, JoinCalendarRequest Request, uint Snapshot, byte[] Digest, CancellationToken Deadline);
     private sealed class WorldSyncReceiver(Stream stream, WorldSyncScope scope, CancellationToken link, CancellationToken generation)
     {
         public readonly Stream Stream = stream;
@@ -259,7 +259,7 @@ public partial class GameBridge
         var complete = receiver.Sections.OrderBy(kv => kv.Key).SelectMany(kv => kv.Value).Select(row => row!.Value).ToArray();
         if (!await InstallWorldBaselineAsync(receiver, complete, ct))
         {
-            if (WorldSyncCurrent(receiver)) WorldSyncRejectBaseline(receiver, "application-unconfirmed");
+            if (!receiver.Failed && WorldSyncCurrent(receiver)) WorldSyncRejectBaseline(receiver, "application-unconfirmed");
             return;
         }
         if (WorldRecoveryWireEffective) receiver.Recovery.Install(complete);
@@ -273,12 +273,19 @@ public partial class GameBridge
     private bool JoinImageCurrent(WorldSyncReceiver receiver, JoinImagePermit permit) =>
         WorldSyncCurrent(receiver) && !receiver.Failed && ReferenceEquals(receiver.Permit, permit) &&
         ReferenceEquals(receiver.Stream, permit.Request.Link) && receiver.Snapshot == permit.Snapshot &&
-        !permit.Join.QuestStop.IsCancellationRequested && !permit.Request.ConflictingQuestManifest &&
+        !permit.Deadline.IsCancellationRequested && !permit.Join.QuestStop.IsCancellationRequested && !permit.Request.ConflictingQuestManifest &&
         !HostAbsentPause && !_leaveInProgress && JoinReadyCurrent(permit.Join, permit.Request);
 
     private async Task<bool> ConfirmJoinImageAsync(WorldSyncReceiver receiver, JoinImagePermit permit,
         WorldBaselineChunk[] chunks, CancellationToken ct)
     {
+        using var active = CancellationTokenSource.CreateLinkedTokenSource(ct, permit.Deadline, permit.Join.QuestStop.Token);
+        ct = active.Token;
+        bool Refuse(string reason)
+        {
+            WorldSyncRejectBaseline(receiver, reason);
+            return false;
+        }
         foreach (var chunk in chunks)
         {
             if (!JoinImageCurrent(receiver, permit) || chunk.Version != 2 ||
@@ -296,7 +303,7 @@ public partial class GameBridge
                 PositionCodec.TryDecodeGhost(data, out var ghost) && !ghost.IsStale)
             {
                 if (!WorldBaselinePose.Confirms(await Pose("ghost", ghost.GhostId.ToString(System.Globalization.CultureInfo.InvariantCulture)),
-                    ghost.X, ghost.Y, ghost.Z, ghost.RotZ, null, null, null)) return false;
+                    ghost.X, ghost.Y, ghost.Z, ghost.RotZ, null, null, null)) return Refuse("ghost-pose-unconfirmed");
                 continue;
             }
             if (section == WorldBaselineSection.Npc && type == Protocol.NpcStateDown &&
@@ -304,32 +311,65 @@ public partial class GameBridge
             {
                 if (!WorldBaselinePose.Confirms(await Pose("npc", name), npc.X, npc.Y, npc.Z, npc.Rot,
                     (npc.Flags & Protocol.NpcStateFlagDead) != 0, (npc.Flags & Protocol.NpcStateFlagUnconscious) != 0,
-                    npc.Hp >= 0 ? npc.Hp : null)) return false;
+                    npc.Hp >= 0 ? npc.Hp : null)) return Refuse("npc-pose-unconfirmed");
                 continue;
             }
             if (!T3SideChannelFrame.TryDecode(type, data, WeatherBlendSeconds, out var row) ||
-                row.Source != permit.Request.Host) return false;
+                row.Source != permit.Request.Host) return Refuse($"no-bound-writer-{section}-{type:x2}");
             if (section == WorldBaselineSection.Clock && row.Kind == Protocol.W164Clock &&
                 TryParseHostCalendar(row.Text, out var clock) && clock.Ratio1000 == 0 &&
                 (clock.JoinId == 0 || clock.JoinId == permit.Join.JoinId))
             {
-                if (await _combat.CalendarSnapshotAsync(ct) is not { } read ||
-                    Math.Abs((double)read.WorldMs - clock.WorldMs) > 2000 || Math.Abs(read.Ratio) > 0.025) return false;
+                // The join follower already corrects the loaded Calendar on pre_modules_update.
+                // Its frozen target must agree with this relay row before we wait for convergence.
+                bool sameTarget;
+                lock (_hostCalendarLock)
+                    sameTarget = _hostCalendarBootstrap is { } target && target.WorldMs == clock.WorldMs &&
+                        target.ReadyForJoin(Environment.TickCount64, permit.Join.JoinId) &&
+                        _hostCalendarBootstrapWorld == receiver.Scope.HostWorld &&
+                        ReferenceEquals(_hostCalendarBootstrapStream, receiver.Stream);
+                if (!sameTarget) return Refuse("clock-conflicts-with-frozen-join-target");
+                bool confirmed = false;
+                for (int attempt = 0; attempt < 6 && JoinImageCurrent(receiver, permit); attempt++)
+                {
+                    if (attempt != 0) await Task.Delay(125, ct);
+                    if (!JoinImageCurrent(receiver, permit)) return false;
+                    var latch = await _combat.CalendarFollowAsync(3, ct: ct);
+                    if (!JoinImageCurrent(receiver, permit)) return false;
+                    if (latch is { Result: 1 } applied && Math.Abs(applied.AfterMs - clock.WorldMs) <= 1000 &&
+                        await _combat.CalendarSnapshotAsync(ct) is { } read &&
+                        Math.Abs(read.WorldMs - clock.WorldMs) <= 1000 && Math.Abs(read.Ratio) <= 0.025)
+                    { confirmed = true; break; }
+                }
+                if (!confirmed) return Refuse("clock-follower-did-not-converge");
             }
             else if (section == WorldBaselineSection.Weather && row.Kind == Protocol.W164Weather &&
                 config.WeatherSyncEnabled && (row.Profile != null || row.Rain.HasValue))
             {
                 if (row.Profile is { } profile && (!WeatherNamePattern.IsMatch(profile) ||
-                    await _combat.Wo151WeatherReadAsync(ct) is not { Count: > 0 } weather || weather.Name != profile)) return false;
+                    await _combat.Wo151WeatherReadAsync(ct) is not { Count: > 0 } weather || weather.Name != profile)) return Refuse("weather-profile-unconfirmed");
                 if (row.Rain is float expected)
                 {
-                    string result = await AskModAsync("KCD2MP_S3ReadRain", 800, $"{generationArg},\"{lease}\"", ct);
-                    if (!float.IsFinite(expected) || expected is < 0 or > 1 ||
-                        !float.TryParse(result, System.Globalization.CultureInfo.InvariantCulture, out float rain) ||
-                        !float.IsFinite(rain) || Math.Abs(rain - expected) > 0.12) return false;
+                    if (!float.IsFinite(expected) || expected is < 0 or > 1) return Refuse("invalid-rain");
+                    string args = $"{generationArg},\"{lease}\"";
+                    bool confirmed = false;
+                    for (int attempt = 0; attempt < 6 && JoinImageCurrent(receiver, permit); attempt++)
+                    {
+                        if (attempt != 0) await Task.Delay(125, ct);
+                        if (!JoinImageCurrent(receiver, permit)) return false;
+                        string result = await AskModAsync("KCD2MP_S3ReadRain", 800, args, ct);
+                        if (!JoinImageCurrent(receiver, permit)) return false;
+                        if (!float.TryParse(result, System.Globalization.CultureInfo.InvariantCulture, out float rain) ||
+                            !float.IsFinite(rain) || rain is < 0 or > 1) return Refuse("rain-read-unavailable");
+                        if (Math.Abs(rain - expected) <= 0.12) { confirmed = true; break; }
+                        if (attempt == 0 && await AskModAsync("KCD2MP_JoinBaselineRain", 800,
+                            FormattableString.Invariant($"{args},{expected:R}"), ct) != "accepted")
+                            return Refuse("rain-write-refused");
+                    }
+                    if (!confirmed) return Refuse("rain-did-not-converge");
                 }
             }
-            else return false;
+            else return Refuse($"unsupported-join-state-{section}");
         }
         return JoinImageCurrent(receiver, permit);
     }

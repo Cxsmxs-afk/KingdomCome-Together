@@ -7680,6 +7680,19 @@ function KCD2MP_S3ReadRain(tok, generation, lease)
     KCD2MP_EmitEvent("wo124_reply", tok .. " " .. reply)
 end
 
+-- Only the held join in the loaded Reconstruct world may correct an absolute rain row.
+function KCD2MP_JoinBaselineRain(tok, generation, lease, rain)
+    local status = "refused"
+    local menu = KCD2MP.w154menu
+    if menu and menu.roleNow and menu.roleNow() == "joiner" and menu.sessionUp and menu.sessionUp()
+        and type(lease) == "string" and lease ~= "" and type(rain) == "number" and rain >= 0 and rain <= 1
+        and KCD2MP.s3ReadableWorld(generation, lease) and KCD2MP_W166WeatherApply then
+        local ok, applied = pcall(KCD2MP_W166WeatherApply, rain, "")
+        if ok and applied then status = "accepted" end
+    end
+    KCD2MP_EmitEvent("wo124_reply", tok .. " " .. status)
+end
+
 function KCD2MP_S3SetWeather(generation, profile, rain)
     if not s3BaselineWorld(generation) then return false end
     if type(rain) == "number" and KCD2MP_W166WeatherApply then KCD2MP_W166WeatherApply(rain, profile) end
