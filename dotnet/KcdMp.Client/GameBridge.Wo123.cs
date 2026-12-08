@@ -548,7 +548,7 @@ public partial class GameBridge
             // Raced against the deadline and every cancel: a joiner who leaves while
             // the engine is still writing must not keep the host frozen for the
             // request's own 60 s. The request runs on and clears its own busy flag.
-            var saveTask = RequestWorldSaveCoreAsync("join");
+            var saveTask = RequestWorldSaveCoreAsync("join", j.JoinId);
             var save = await saveTask.WaitAsync(dct);
             dct.ThrowIfCancellationRequested();
             if (save is null) { abortReason = Protocol.JoinAbortSaveFailed; resumeReason = "failed"; Console.WriteLine($"MP-JOIN host: join 0x{j.JoinId:x8}: no world save -- abort"); return; }

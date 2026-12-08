@@ -265,7 +265,7 @@ public partial class GameBridge
     private async Task<string?> RequestWorldSaveAsync(string why) => (await RequestWorldSaveCoreAsync(why))?.Display;
 
     /// <summary>The request itself; WO-123's join takes the file (path, md5, WorldSaved seq) from here.</summary>
-    private async Task<ObservedSave?> RequestWorldSaveCoreAsync(string why)
+    private async Task<ObservedSave?> RequestWorldSaveCoreAsync(string why, uint? joinId = null)
     {
         if (!_sharedWorld || !_combatRoleApplied || !_isDamageAuthority)
         {
@@ -287,7 +287,7 @@ public partial class GameBridge
             Wo122EnsureWatcher();
             for (int attempt = 1; attempt <= 12; attempt++)
             {
-                await ExecLuaAsync($"if KCD2MP_HostWorldSave then KCD2MP_HostWorldSave(\"{why}\", {attempt}) end");
+                await ExecLuaAsync($"if KCD2MP_HostWorldSave then KCD2MP_HostWorldSave(\"{why}\", {attempt}, \"{joinId:x8}\") end");
                 ObservedSave s;
                 try { s = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
                 catch (TimeoutException)

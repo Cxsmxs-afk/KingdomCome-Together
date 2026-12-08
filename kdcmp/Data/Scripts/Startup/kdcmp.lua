@@ -4222,13 +4222,25 @@ function KCD2MP_HostOnlyLock(want, why)
 end
 
 -- Phase 3/4. The agent asks; the engine writes the save when it can.
-function KCD2MP_HostWorldSave(why, attempt)
+function KCD2MP_HostWorldSave(why, attempt, joinId)
     local w = KCD2MP.w122
-    if KCD2MP_W175SaveAllowed and not KCD2MP_W175SaveAllowed("world-save:" .. tostring(why)) then return false end   -- WO-175 S3
+    local hold = KCD2MP.w123
+    local joinSave = why == "join" and joinId and joinId ~= ""
+    if joinSave and (not hold or not hold.paused or hold.joinId ~= joinId or hold.phase ~= "saving") then return false end
+    if joinSave then hold.saveWaitReason = nil end
+    if KCD2MP_W175SaveAllowed then
+        local allowed, reason = KCD2MP_W175SaveAllowed("world-save:" .. tostring(why))
+        if not allowed then
+            if joinSave then hold.saveWaitReason = reason or "unknown" end
+            return false
+        end
+    end
     -- WO-178: an arranged fight set up near the player defers it too (S3 checks the player's own contexts)
     if W178 and W178.arrangedNear then
         local near = W178.arrangedNear()
-        if near then mp_log("WO175-SAVE deferred reason=arranged-fight-near:" .. tostring(near) .. " kind=world-save:" .. tostring(why) .. " -- asked again in 5 s"); return false end
+        if near then
+            if joinSave then hold.saveWaitReason = "arranged-fight" end
+            mp_log("WO175-SAVE deferred reason=arranged-fight-near:" .. tostring(near) .. " kind=world-save:" .. tostring(why) .. " -- asked again in 5 s"); return false end
     end
     -- WO-178 Part 0: the schnapps save (the engine's ManualSave through the DLL, no item used), never Game.SaveGameViaResting
     -- (WO-177 A2: a resting save written before the meadow fight carried the weapon lock in its file)
@@ -5632,6 +5644,7 @@ function KCD2MP_JoinTry(joinId, partner, timeoutS)
         return false
     end
     local t0 = os.clock()
+    w.saveWaitReason = nil
     w.joinId, w.partner, w.paused, w.pausedAt = joinId, tostring(partner or "your partner"), true, os.clock()
     w.timeoutS = tonumber(timeoutS) or w.timeoutS
     w.npcs, w.npcN, w.npcSkipped, w.pct, w.phase = {}, 0, 0, 0, "saving"
@@ -5788,7 +5801,7 @@ end
 -- loading: it measured the file transfer only. Now it names the stage and
 -- counts that stage's seconds; only "sending" shows a percentage.
 --   returns title, ladder
-function KCD2MP_JoinBarText(partner, phase, pct, stageS)
+function KCD2MP_JoinBarText(partner, phase, pct, stageS, saveWaitReason)
     local who = tostring(partner or "your partner")
     local secs = math.max(0, math.floor(tonumber(stageS) or 0))
     local p = math.max(0, math.min(100, math.floor(tonumber(pct) or 0)))
@@ -5796,6 +5809,9 @@ function KCD2MP_JoinBarText(partner, phase, pct, stageS)
     if phase == "loading" then title = string.format("%s is loading your world... %d s", who, secs)
     elseif phase == "sending" then title = string.format("Sending the world to %s... %d%%", who, p)
     else title = string.format("%s is joining -- saving the world... %d s", who, secs) end
+    if phase == "saving" and saveWaitReason then
+        title = KCD2MP_W200SaveWaitText and KCD2MP_W200SaveWaitText(saveWaitReason, true) or "Waiting until the world can be saved."
+    end
     local order = { "saving", "sending", "loading" }
     local names = { saving = "save", sending = "send", loading = "load" }
     local at = 1
@@ -5840,7 +5856,7 @@ function KCD2MP_JoinDrawUI()
         return
     end
     if KCD2MP.w154 and KCD2MP.w154.joinPanelOn then return end   -- WO-154 4.1: the hold's panel shows it (one bar, not two)
-    local label, bar = KCD2MP_JoinBarText(w.partner, w.phase, w.pct, os.clock() - (w.phaseAt or w.pausedAt or os.clock()))
+    local label, bar = KCD2MP_JoinBarText(w.partner, w.phase, w.pct, os.clock() - (w.phaseAt or w.pausedAt or os.clock()), w.saveWaitReason)
     -- the log key: once per stage, not once a second
     mp_draw_row("join_title", 760, 480, label, 2.4, (label:gsub("%d+ s", "N s"):gsub("%d+%%", "N%%")))
     mp_draw_row("join_bar", 760, 520, bar, 2.0, "bar")
@@ -24785,7 +24801,7 @@ do   -- WO-175's do-block
         w.waitSince = w.waitSince or os.clock()
         mp_log(string.format("WO175-SAVE deferred reason=%s kind=%s n=%d -- the mod's save waits; asked again in 5 s", r, tostring(kind or "mod-save"), w.deferN))
         mp_log(string.format("WO200-SAVEWAIT reason=%s kind=%s waited_s=%.0f", r, tostring(kind or "mod-save"), os.clock() - w.waitSince))   -- WO-200 Act IV
-        return false
+        return false, r
     end
 
     -- The game's own saves (autosave, the menu's Save) wait under a script lock while a mod transaction is in flight.
@@ -25781,7 +25797,8 @@ do
         ["loot-take"] = "an item is changing hands", ["item-take"] = "an item is changing hands", ["loot-open"] = "a container is opening",
         dialogue = "you are in a conversation", scene = "a scene is playing", combat = "you are in a fight", ["arranged-fight"] = "an arranged fight is on",
     }
-    function KCD2MP_W200SaveWaitText(reason)
+    function KCD2MP_W200SaveWaitText(reason, knownOnly)
+        if knownOnly and not W200_SAVE_WHY[tostring(reason)] then return "Waiting until the world can be saved." end
         local why = W200_SAVE_WHY[tostring(reason)] or tostring(reason or "the co-op mod is finishing a change")
         return "Saving waits a moment: " .. why .. "."
     end
@@ -28347,7 +28364,7 @@ do
     function KCD2MP_W154JoinPanel(partner, phase, pct, stageS, joinId)
         local hold = KCD2MP.w123
         if not W.joinPanel or not hold.paused or not joinId or hold.joinId ~= joinId then return false end
-        local title, ladder = KCD2MP_JoinBarText(partner ~= "" and partner or nil, tostring(phase), tonumber(pct) or 0, tonumber(stageS) or 0)
+        local title, ladder = KCD2MP_JoinBarText(partner ~= "" and partner or nil, tostring(phase), tonumber(pct) or 0, tonumber(stageS) or 0, hold.saveWaitReason)
         local html = string.format('<font size="24">%s</font><br/><font size="18">%s</font><br/><font size="15">The world is paused until your partner is in (mp_join_cancel to stop).</font>',
             panelEsc(title), panelEsc(ladder))
         pcall(function() UIAction.CallFunction("hud", -1, "HideAllTutorials") end)
