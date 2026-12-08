@@ -28,6 +28,7 @@ public partial class GameBridge
         public readonly HashSet<byte> Told = [], Listeners = [];
         public CancellationTokenSource? Pump;
         public int Seq;
+        public long ListenerRevision;
         public string ForcedPath = "";   // WO-209 D.2: a conversation that started by itself -- its dialogue and when (the host's clock)
         public long ForcedStartMs;
     }
@@ -200,7 +201,7 @@ public partial class GameBridge
             {
                 if (!Wo203CamRules.TryParseCid(m.Text, out int jcid, out string jrest)) { Interlocked.Increment(ref _w3cBad); return; }
                 W203Talk? talk;
-                lock (_w3cLock) { talk = _w3cTalk; if (talk is null || talk.Cid != jcid) talk = null; else talk.Listeners.Add(src); }
+                lock (_w3cLock) { talk = _w3cTalk; if (talk is null || talk.Cid != jcid) talk = null; else if (talk.Listeners.Add(src)) ++talk.ListenerRevision; }
                 if (talk is null)
                 {
                     Console.WriteLine($"WO203B-JOIN partner {src} asked for conversation {jcid}: not running here -- End");
@@ -220,7 +221,7 @@ public partial class GameBridge
                 if (!Wo203CamRules.TryParseReason(m.Text, out int lcid, out string why)) { Interlocked.Increment(ref _w3cBad); return; }
                 W203Talk? talk;
                 bool none = false;
-                lock (_w3cLock) { talk = _w3cTalk; if (talk is not null && talk.Cid == lcid) { talk.Listeners.Remove(src); none = talk.Listeners.Count == 0; } else talk = null; }
+                lock (_w3cLock) { talk = _w3cTalk; if (talk is not null && talk.Cid == lcid) { if (talk.Listeners.Remove(src)) ++talk.ListenerRevision; none = talk.Listeners.Count == 0; } else talk = null; }
                 Console.WriteLine($"WO203B-JOIN partner {src} left conversation {lcid} ({why})");
                 if (talk is not null && none) Wo204ConvOnListenersGone(lcid);
                 if (talk is not null && none && talk.Armed)
@@ -441,7 +442,7 @@ public partial class GameBridge
         if (_w3cListen is { } l && l.Starter == id) _ = Task.Run(() => W3cOutAsync(l.Starter, l.Cid, "disconnect", tellStarter: false, luaReason: "disconnect"));
         W203Talk? talk;
         bool none = false;
-        lock (_w3cLock) { talk = _w3cTalk; if (talk is not null) { talk.Listeners.Remove(id); talk.Told.Remove(id); none = talk.Listeners.Count == 0; } }
+        lock (_w3cLock) { talk = _w3cTalk; if (talk is not null) { if (talk.Listeners.Remove(id)) ++talk.ListenerRevision; talk.Told.Remove(id); none = talk.Listeners.Count == 0; } }
         if (talk is not null && none) Wo204ConvOnListenersGone(talk.Cid);
         if (talk is not null && none && talk.Armed) { talk.Armed = false; talk.Pump?.Cancel(); _ = W3cNativeAsync(Protocol.Wo203OpConvCamPoll, [0]); }
     }

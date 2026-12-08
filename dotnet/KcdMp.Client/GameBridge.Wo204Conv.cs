@@ -202,7 +202,7 @@ public partial class GameBridge
     }
 
     private async Task<bool> Wo204ApplyVoteAsync(byte? source, int cid, int decision, int index, Func<bool> current,
-        CancellationToken ct, ulong eventId = 0, ulong snapshotId = 0)
+        CancellationToken ct, ulong eventId = 0, ulong snapshotId = 0, string? legacyRole = null)
     {
         try
         {
@@ -243,6 +243,7 @@ public partial class GameBridge
                         {
                             if (!ReferenceEquals(conv, _w204Conv) || !conv.Open || conv.DecId != decision || conv.SnapSeq == 0)
                                 return false;
+                            if (legacyRole != null && snap != conv.SnapSeq) return false;
                             snap = conv.SnapSeq;
                             return true;
                         }
@@ -252,14 +253,16 @@ public partial class GameBridge
                 if (!StillCurrent()) return false;
                 string arg = FormattableString.Invariant(
                     $"\"{token}\",\"{_loadPublisherId}\",\"{generation}\",\"{EscapeLua(rows)}\",{index}");
-                if (await AskModAsync("KCD2MP_W204StageVote", 1800, arg).WaitAsync(ct) != "staged" || !StillCurrent()) return false;
+                if (legacyRole != null) arg += $",\"{legacyRole}\"";
+                if (await AskModAsync("KCD2MP_W204StageVote", 1800, arg, legacyRole == null ? default : ct).WaitAsync(ct) != "staged" || !StillCurrent()) return false;
 
                 var applied = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
                 if (!_wo124Replies.TryAdd(token, applied)) return false;
                 try
                 {
                     const byte voteMarkOp = 92;
-                    var native = await _combat.Wo163Async(voteMarkOp, Wo204Rules.ConfirmedVoteMark(snap, index, token), ct);
+                    var native = await _combat.Wo163Async(voteMarkOp, Wo204Rules.ConfirmedVoteMark(snap, index, token), ct,
+                        beforeWrite: legacyRole == null ? null : StillCurrent);
                     if (native is not { Ok: true, Payload: [0] }) return false;
                     if (await applied.Task.WaitAsync(TimeSpan.FromMilliseconds(1800), ct) != "applied" ||
                         !current() || _worldLoad.Current.Generation != generation) return false;
@@ -282,23 +285,37 @@ public partial class GameBridge
         }
     }
 
-    private void Wo204ConvOnVote(byte src, int cid, int decId, int index)
+    private Task<bool> Wo204LegacyVoteAsync(byte? source, int cid, int decision, int index)
     {
-        if (W204ConvOf(cid) is not { } c) return;
-        string rows; int cur; bool right;
-        lock (c)
+        var relay = _wo122Stream;
+        var ct = _wo122Ct;
+        var world = _worldLoad.Current;
+        var epoch = _w206.World;
+        var host = W137Host;
+        var pipe = _combat.EdgeConnectionRevision;
+        var hold = Interlocked.Read(ref _w211HoldSerial);
+        W203Talk? talk;
+        W204ConvState? conv;
+        long listeners;
+        lock (_w3cLock) { talk = _w3cTalk; conv = _w204Conv; listeners = talk?.ListenerRevision ?? 0; }
+        if (relay == null || talk?.Cid != cid || conv?.Cid != cid || (!host && !W137Joiner)) return Task.FromResult(false);
+        uint snapshot;
+        lock (conv) snapshot = conv.SnapSeq;
+        bool Current()
         {
-            if (!c.Open || c.DecId != decId || index >= c.Rows.Count) return;
-            rows = Wo204Rules.RowsForLua(c.Rows); cur = c.Current; right = c.OnRight;
+            if (WorldSyncEffective || HostAbsentPause || LinkHeld || _leaveInProgress || ct.IsCancellationRequested ||
+                !ReferenceEquals(relay, _wo122Stream) || _wo122Ct != ct || _w206.World != epoch ||
+                _worldLoad.Current.Generation != world.Generation || _combat.EdgeConnectionRevision != pipe ||
+                Interlocked.Read(ref _w211HoldSerial) != hold || !(host ? W137Host : W137Joiner)) return false;
+            lock (_w3cLock)
+            {
+                if (!ReferenceEquals(talk, _w3cTalk) || talk.ListenerRevision != listeners || !ReferenceEquals(conv, _w204Conv) ||
+                    (source is byte peer ? !talk.Listeners.Contains(peer) : talk.Listeners.Count != 0)) return false;
+                lock (conv) return conv.Open && conv.DecId == decision && snapshot != 0 && conv.SnapSeq == snapshot;
+            }
         }
-        Interlocked.Increment(ref _w204VotesIn);
-        Console.WriteLine($"WO204-CONV partner {src} votes {(index < 0 ? "clear" : $"row {index}")} on decision {decId} of conversation {cid} -- shown in this player's own options (this player decides)");
-        _ = Task.Run(async () =>
-        {
-            await W3cNativeAsync(92, Wo207Rules.ConvArgs(92, [(byte)(index < 0 ? 255 : index), 0], W207("conv_op_frame")));
-            await _transport.ExecuteNowAsync($"if KCD2MP_W204VoteIcon then KCD2MP_W204VoteIcon(\"{EscapeLua(rows)}\", {index}, {cur}, {(right ? "true" : "false")}) end");
-            Interlocked.Increment(ref _w204VoteIcons);
-        });
+        return Current() ? Wo204ApplyVoteAsync(source, cid, decision, index, Current, ct,
+            legacyRole: host ? "host" : "joiner") : Task.FromResult(false);
     }
 
     /// <summary>The conversation's last listener left (his leave, his link gone, this player's disconnect): a vote icon he put in this
@@ -308,25 +325,14 @@ public partial class GameBridge
         W204ConvState? c;
         lock (_w3cLock) c = _w204Conv is { } x && x.Cid == cid ? x : null;
         if (c is null) return;
-        string rows; int cur; bool right;
+        int decision;
         lock (c)
         {
             if (!c.Open || c.Rows.Count == 0) return;
-            rows = Wo204Rules.RowsForLua(c.Rows); cur = c.Current; right = c.OnRight;
+            decision = c.DecId;
         }
-        if (WorldSyncEffective)
-        {
-            int decision;
-            lock (c) decision = c.DecId;
-            _ = Wo204ApplyVoteAsync(null, cid, decision, -1, () => WorldSyncEffective, _wo122Ct);
-            return;
-        }
-        Console.WriteLine($"WO204-CONV conversation {cid}: no listener left -- the vote icon cleared");
-        _ = Task.Run(async () =>
-        {
-            await W3cNativeAsync(92, Wo207Rules.ConvArgs(92, [255, 0], W207("conv_op_frame")));
-            await _transport.ExecuteNowAsync($"if KCD2MP_W204VoteIcon then KCD2MP_W204VoteIcon(\"{EscapeLua(rows)}\", -1, {cur}, {(right ? "true" : "false")}) end");
-        });
+        if (WorldSyncEffective) _ = Wo204ApplyVoteAsync(null, cid, decision, -1, () => WorldSyncEffective, _wo122Ct);
+        else _ = Wo204LegacyVoteAsync(null, cid, decision, -1);
     }
 
     // ================================================================ the listener
@@ -363,7 +369,7 @@ public partial class GameBridge
                 return;
             }
             case Protocol.ConvVote when Wo204Rules.TryParseVote(m.Text, out int vcid, out int vdec, out int vidx):
-                if (!WorldSyncEffective) Wo204ConvOnVote(src, vcid, vdec, vidx);
+                if (!WorldSyncEffective) _ = Wo204LegacyVoteAsync(src, vcid, vdec, vidx);
                 return;
             case Protocol.ConvTimer when Wo207Rules.TryParseTimer(m.Text, out int tcid, out int tdec, out bool ton, out float tleft, out float trate):
                 Interlocked.Increment(ref _w207TimersIn);

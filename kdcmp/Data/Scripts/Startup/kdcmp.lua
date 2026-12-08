@@ -36164,23 +36164,39 @@ do
             (KCD2MP_W221On and not KCD2MP_W221On("baseline_events")) then return nil end
         return w
     end
-    function KCD2MP_W204StageVote(ask, token, session, generation, csv, voteIdx)
-        local scope = c4_vote_scope(session, generation)
+    local function legacy_vote_scope(session, generation, role)
+        local menu = KCD2MP.w154menu
+        if not player or not menu or menu.roleNow() ~= role or (role ~= "host" and role ~= "joiner") then return nil end
+        local w = KCD2MP.w136 and KCD2MP.w136.loadSequence
+        if w and w.enabled then
+            if w.session ~= session or w.generation ~= generation or w.phase ~= 5 or w.flags ~= 0 then return nil end
+        end
+        return w or player
+    end
+    function KCD2MP_W204StageVote(ask, token, session, generation, csv, voteIdx, legacyRole)
+        local scope
+        if legacyRole then scope = legacy_vote_scope(session, generation, legacyRole)
+        else scope = c4_vote_scope(session, generation) end
         local rows, index = c4_rows(csv), tonumber(voteIdx)
         local valid = scope and type(token) == "string" and #token == 32 and string.match(token, "^%x+$") and
             index and index >= -1 and index < #rows and #rows > 0
-        if valid then C4.pendingVote = { token = token, scope = scope, rows = rows, index = index } end
+        if valid then C4.pendingVote = { token = token, scope = scope, rows = rows, index = index, legacyRole = legacyRole,
+            session = session, generation = generation, rider = player } end
         KCD2MP_EmitEvent("wo124_reply", tostring(ask) .. (valid and " staged" or " refused"))
     end
     function KCD2MP_W204CommitVote(token, index, current, onRight)
         local pending, previous = C4.pendingVote, C4.appliedVote
         local accepted = false
         local scope = KCD2MP.w136 and KCD2MP.w136.loadSequence
-        if not scope or not c4_vote_scope(scope.session, scope.generation) then
+        if pending and pending.token == token and pending.legacyRole then
+            scope = legacy_vote_scope(pending.session, pending.generation, pending.legacyRole)
+            if not rawequal(player, pending.rider) then scope = nil end
+        else scope = scope and c4_vote_scope(scope.session, scope.generation) end
+        if not scope then
             KCD2MP_EmitEvent("wo124_reply", token .. " refused")
             return false
         end
-        if previous and previous.token == token and previous.scope == scope and previous.index == index then
+        if previous and not previous.legacyRole and previous.token == token and previous.scope == scope and previous.index == index then
             accepted = true
         elseif pending and pending.token == token and pending.scope == scope and pending.index == index then
             local inDialog = false
@@ -36191,7 +36207,7 @@ do
                 accepted = c4_hud_call(UIAction.CallFunction, "hud", 0, "SetActiveSequenceChanged", current, 0)
             end
             if accepted then
-                C4.appliedVote = { token = token, scope = scope, index = index }
+                C4.appliedVote = { token = token, scope = scope, index = index, legacyRole = pending.legacyRole }
                 C4.pendingVote = nil
                 C4.stats.icons = C4.stats.icons + 1
                 KCD2MP_EmitEvent("w207_icon", tostring(vote or "clear"))
