@@ -90,24 +90,40 @@ internal sealed class CompanionControl
         Status = reason;
     }
 
-    public void Dispatch(string input, double now)
+    internal enum Outcome { Accepted, Rejected, Halted, Expired }
+    internal readonly record struct Receipt(long Sequence, Outcome Result, string Reason);
+    private long sequence;
+
+    private static bool Outside(Point p, float x, float y, float z) =>
+        MathF.Abs(p.Z - z) > 0.5f || (p.X - x) * (p.X - x) + (p.Y - y) * (p.Y - y) > 400;
+
+    public Receipt Dispatch(string input, double now, float x, float y, float z)
     {
-        var current = FreshHost();
-        string[] parts = input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        sequence++;
         Stop("hold");
-        switch (parts)
+        string[] parts = input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (Leaving || now >= VisibleAction.EndSeconds(VisibleAction.Companion) - 0.25)
+            return new(sequence, Outcome.Rejected, "session-ending");
+        if (parts is ["halt"]) return new(sequence, Outcome.Halted, "halt");
+        if (parts is ["leave"]) { Leaving = true; Status = "leave"; return new(sequence, Outcome.Accepted, "leave"); }
+        var current = FreshHost();
+        Point? point = null;
+        if (parts is ["goto", var a, var b, var c])
         {
-            case ["halt"]: break;
-            case ["leave"]: Leaving = true; Status = "leave"; break;
-            case ["follow"] when current != null: follow = true; break;
-            case ["here"] when current != null: target = current; break;
-            case ["goto", var a, var b, var c] when current != null && Number(a, out float x) && Number(b, out float y) && Number(c, out float z):
-                target = new(x, y, z, 0, current.Segment); break;
-            default: Status = "invalid-command-or-stale-host"; break;
+            if (!Number(a, out float gx) || !Number(b, out float gy) || !Number(c, out float gz))
+                return new(sequence, Outcome.Rejected, "invalid-coordinate");
+            point = new(gx, gy, gz, 0, 0);
         }
-        commandSegment = current?.Segment ?? 0;
+        else if (parts is not (["follow"] or ["here"]))
+            return new(sequence, Outcome.Rejected, "invalid-command");
+        if (current == null) return new(sequence, Outcome.Rejected, "stale-host");
+        if (Outside(current, x, y, z)) return new(sequence, Outcome.Rejected, "host-outside-training-area");
+        if (point != null && Outside(point, x, y, z)) return new(sequence, Outcome.Rejected, "outside-training-area");
+        follow = parts[0] == "follow";
+        target = follow ? null : point ?? current;
+        commandSegment = current.Segment;
         issued = now;
-        Console.WriteLine($"BOT-T4 command=received mode={(follow ? "follow" : target != null ? "point" : Status)}");
+        return new(sequence, Outcome.Accepted, parts[0]);
     }
 
     private static bool Number(string text, out float value) =>
@@ -119,20 +135,20 @@ internal sealed class CompanionControl
         return point != null && Stopwatch.GetElapsedTime(point.Stamp).TotalSeconds <= 3 ? point : null;
     }
 
-    public void PollConsole(double now)
+    public void PollConsole(double now, float x, float y, float z, Action<Receipt> report)
     {
         for (int i = 0; i < 96 && Console.KeyAvailable && !Leaving; i++)
         {
             var key = Console.ReadKey(true);
             if (key.KeyChar is (char)4 or (char)26)
             {
-                Dispatch("leave", now);
+                report(Dispatch("leave", now, x, y, z));
                 break;
             }
             if (key.Key == ConsoleKey.Enter)
             {
                 Console.WriteLine();
-                Dispatch(overflow ? "" : line.ToString().Trim(), now);
+                report(Dispatch(overflow ? "" : line.ToString().Trim(), now, x, y, z));
                 line.Clear();
                 overflow = false;
             }
@@ -149,15 +165,17 @@ internal sealed class CompanionControl
         }
     }
 
-    public bool Advance(ref float x, ref float y, float z, ref float yaw, out float speed, double dt, double now)
+    public bool Advance(ref float x, ref float y, float z, ref float yaw, out float speed, double dt, double now, out Receipt? ended)
     {
         var current = FreshHost();
+        bool hadCommand = follow || target != null;
+        ended = null;
         speed = 0;
         if (now >= VisibleAction.EndSeconds(VisibleAction.Companion) - 0.25) { Leaving = true; Stop("timeout"); }
         var goal = follow ? current : target;
         if ((follow || target != null) && (current == null || current.Segment != commandSegment)) Stop("stale-host");
         else if (goal != null && current != null &&
-            (MathF.Abs(current.Z - z) > 0.5f || MathF.Sqrt(MathF.Pow(current.X - x, 2) + MathF.Pow(current.Y - y, 2)) > 20))
+            Outside(current, x, y, z))
             Stop("host-outside-training-area");
         else if (goal != null)
         {
@@ -169,7 +187,7 @@ internal sealed class CompanionControl
             else if (remaining <= 0.001f)
             {
                 if (follow) Status = "follow-hold";
-                else Stop("point-reached-in-sent-pose");
+                else Stop("point-within-tolerance");
             }
             else
             {
@@ -181,6 +199,8 @@ internal sealed class CompanionControl
                 Status = follow ? "follow" : "walk-to-point";
             }
         }
+        if (hadCommand && !follow && target == null)
+            ended = new(sequence, Status is "command-expired" or "timeout" ? Outcome.Expired : Outcome.Halted, Status);
         bool edge = reported != Status;
         reported = Status;
         return edge;

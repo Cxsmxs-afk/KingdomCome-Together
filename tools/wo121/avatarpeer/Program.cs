@@ -848,8 +848,11 @@ static partial class P
             if (companion != null)
             {
                 companion.VerifyBinding(bindLog!);
-                companion.PollConsole(t);
-                companionEdge = companion.Advance(ref x, ref y, z, ref yaw, out speed, dt, t);
+                void Report(CompanionControl.Receipt receipt) =>
+                    Console.WriteLine($"BOT-T4 peer={myId} command={receipt.Result} seq={receipt.Sequence} reason={receipt.Reason}");
+                companion.PollConsole(t, x, y, z, Report);
+                companionEdge = companion.Advance(ref x, ref y, z, ref yaw, out speed, dt, t, out var ended);
+                if (ended.HasValue) Report(ended.Value);
             }
             if (sample is { } pose) {
                 var anchor = botContext!.Origin!.Value;

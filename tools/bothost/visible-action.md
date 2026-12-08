@@ -73,7 +73,8 @@ Erst `spawned=native-bind-confirmed` ordnet diesem Peer eine Figur zu.
 Der Konsolenadapter übergibt die obigen Befehle an
 `CompanionControl.Dispatch` auf dem Bewegungsloop. Ein späterer lokaler
 Adapter muss dieselbe gebundene Instanz adressieren und beim Disconnect seine
-Auswahl und ausstehenden Befehle verwerfen. Status liefern `command=received`,
+Auswahl und ausstehenden Befehle verwerfen. Befehle erhalten eine lokale Sequenznummer und eine Quittung mit Grund
+(`Accepted`, `Rejected`, `Halted` oder `Expired`). Separat protokolliert der Peer
 `pose=sent reason=…` und der Prozessabschluss. Zielerreichung bezeichnet
 die gesendete Position. Sichtbarkeit und Kollision sind im Spiel zu prüfen.
 Ein Kartenwegpunkt und ein Menütransport sind hier noch offen.
