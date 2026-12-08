@@ -29,11 +29,14 @@ uint8_t op(uint8_t opc, const uint8_t* body, size_t len, uint8_t* out, size_t ca
     *outLen = 0;
     if (cap < 5) return wo163::kRBadRequest;
     auto answer = [&](uint8_t code, uint32_t id) { out[0] = code; std::memcpy(out + 1, &id, 4); *outLen = 5; return wo163::kROk; };
+    // Older agents can still issue the name-only horse opcodes. Refuse
+    // before resolving a name, touching an existing order or queuing AI work.
+    if (opc == kOpGo || opc == kOpStop) return answer(kRefused, 0);
     char name[64]{};
     uint8_t gait = 0;
     float to[3]{};
     const bool escort = opc == kOpEscortGo || opc == kOpEscortStop;
-    const bool go = opc == kOpGo || opc == kOpEscortGo;
+    const bool go = opc == kOpEscortGo;
     if (go) {
         if (len < 4) return wo163::kRBadRequest;
         gait = body[1];
@@ -41,7 +44,7 @@ uint8_t op(uint8_t opc, const uint8_t* body, size_t len, uint8_t* out, size_t ca
         if (nl == 0 || nl > 63 || gait > 3 || static_cast<size_t>(3 + nl + 12) != len) return wo163::kRBadRequest;
         std::memcpy(name, body + 3, nl);
         std::memcpy(to, body + 3 + nl, 12);
-    } else if (opc == kOpStop || opc == kOpEscortStop) {
+    } else if (opc == kOpEscortStop) {
         if (len < 3) return wo163::kRBadRequest;
         const uint8_t nl = body[1];
         if (nl == 0 || nl > 63 || static_cast<size_t>(2 + nl) != len) return wo163::kRBadRequest;

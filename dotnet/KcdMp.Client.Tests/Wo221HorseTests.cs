@@ -3,12 +3,38 @@
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
 using KcdMp.Client;
 using Xunit;
+using MoonSharp.Interpreter;
 
 namespace KcdMp.Client.Tests;
 
 /// <summary>WO-221 D.1: whose horse is whose, and that the record follows the host's saves.</summary>
 public class Wo221HorseTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Partner_whistle_with_only_a_recorded_name_cannot_move_a_replacement(bool ownHorse)
+    {
+        string lua = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Lua", "kdcmp.lua"));
+        int start = lua.IndexOf("function KCD2MP_W160Whistle(src)", StringComparison.Ordinal);
+        int end = lua.IndexOf("function KCD2MP_W160SetHorseFetch", start, StringComparison.Ordinal);
+        var vm = new Script();
+        vm.DoString("""
+            KCD2MP = {w160={horseFetch=true, horseStats={refused=0}, peerHorses={["2"]="horse"}}}
+            mutations = 0
+            function mp_log() end
+            function KCD2MP_EmitEvent() mutations = mutations + 1 end
+            System = {GetEntityByName=function() mutations = mutations + 1; return {} end}
+            """);
+        vm.Globals["enabled"] = ownHorse;
+        vm.DoString("function KCD2MP_W221On() return enabled end");
+        vm.DoString(lua[start..end]);
+        Assert.False(vm.DoString("return KCD2MP_W160Whistle(2)").Boolean);
+        Assert.False(vm.DoString("return KCD2MP_W160Whistle(2)").Boolean);
+        Assert.Equal(0d, vm.Globals.Get("mutations").Number);
+        Assert.Equal(2d, vm.DoString("return KCD2MP.w160.horseStats.refused").Number);
+    }
+
     [Fact]
     public void One_horse_per_player_and_a_recorded_horse_is_never_taken_over()
     {

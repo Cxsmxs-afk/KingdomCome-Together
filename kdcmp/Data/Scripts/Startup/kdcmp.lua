@@ -8410,7 +8410,7 @@ function KCD2MP_W137Session(host, joiner, active)
         if active and (host or joiner) and KCD2MP_W167FtListen then pcall(KCD2MP_W167FtListen) end   -- WO-167 FT1/FT2: the map's picks
     end
     pcall(KCD2MP_W160OwnHorseTick)   -- WO-160 6: a joiner's own horse is told to the host
-    if host and active and KCD2MP_W221CallTick then pcall(KCD2MP_W221CallTick) end   -- WO-221 D.2: a called horse on its way
+    if host and active and KCD2MP_W221HorsesWait then pcall(KCD2MP_W221HorsesWait) end
     if host and active and KCD2MP_W221HostBagsTick then pcall(KCD2MP_W221HostBagsTick) end   -- WO-221 D.4: a joiner's horse carries what his copy carries
     if joiner and active and KCD2MP_W221BagsTick then pcall(KCD2MP_W221BagBaseRetry); pcall(KCD2MP_W221BagsTick) end   -- WO-221 D.4: the owner's copy speaks
 end
@@ -28059,52 +28059,17 @@ function KCD2MP_W160PeerHorse(peer, name)
 end
 
 -- HOST: the joiner whistled (KCD2MP_W151PlayEmote): his horse comes to his avatar.
+-- Remote emote only. The record identifies an owner and a horse name, not the
+-- physical horse in this loaded world. Neither a queued name-based movement
+-- order nor the legacy immediate placement can safely act on that evidence.
 function KCD2MP_W160Whistle(src)
     local w = KCD2MP.w160
     if not w.horseFetch then return false end
-    -- WO-221 D.2 (mp_own_horse): the horse comes by its own movement (KCD2MP_W221Call); the placement below is 0.65.0's
-    if KCD2MP_W221On and KCD2MP_W221On("own_horse") and KCD2MP_W221Call then return KCD2MP_W221Call(src) end
-    src = tostring(src)
-    local name = w.peerHorses[src]
-    if not name then return false end
-    local st = w.horseStats
-    local g = KCD2MP.ghosts and (KCD2MP.ghosts[src] or KCD2MP.ghosts[tonumber(src) or -1])
-    local av = g and g.entity
-    local e = nil
-    pcall(function() e = System.GetEntityByName(name) end)
-    local function refuse(why)
-        st.refused = st.refused + 1
-        mp_log(string.format("WO160-HORSE refused fetch of %s for ghost %s: %s", name, src, why))
-        return false
+    w.horseStats.refused = w.horseStats.refused + 1
+    if w.horseStats.refused <= 20 then
+        mp_log("WO221-CALL ghost=" .. tostring(src) .. " refused=owned-instance-unconfirmed")
     end
-    if not av then return refuse("his avatar is not here") end
-    if not e then return refuse("the horse is not loaded in the host's world (far from both players)") end
-    if KCD2MP_W151HorseRidden and KCD2MP_W151HorseRidden(name) then return refuse("someone is riding it") end
-    local rider = false
-    pcall(function() rider = e.human ~= nil and e.human:IsMounted() == true end)
-    pcall(function() if e.horse and e.horse.HasRider then rider = rider or e.horse:HasRider() == true end end)
-    if rider then return refuse("it has a rider") end
-    local ap, hp = nil, nil
-    pcall(function() ap = av:GetWorldPos() end)
-    pcall(function() hp = e:GetWorldPos() end)
-    if not ap or not hp then return refuse("no position") end
-    local d = math.sqrt((ap.x - hp.x) ^ 2 + (ap.y - hp.y) ^ 2)
-    if d <= w.horseNearM then
-        st.near = st.near + 1
-        mp_log(string.format("WO160-HORSE %s is already %.0f m from ghost %s's avatar -- left where it is", name, d, src))
-        return true
-    end
-    -- 7 m beside the avatar, on the side the avatar does not face
-    local yaw = 0
-    pcall(function() local a = av:GetWorldAngles(); yaw = a and a.z or 0 end)
-    local px = ap.x + math.cos(yaw) * w.horseSpotM
-    local py = ap.y + math.sin(yaw) * w.horseSpotM
-    local ok1 = pcall(function() e:SetWorldPos({ x = px, y = py, z = ap.z + 0.3 }) end)
-    pcall(function() e:SetWorldAngles({ x = 0, y = 0, z = yaw }) end)
-    if not ok1 then return refuse("the placement failed") end
-    st.fetched = st.fetched + 1
-    mp_log(string.format("WO160-HORSE fetch %s: was %.0f m away, now %.0f m beside ghost %s's avatar", name, d, w.horseSpotM, src))
-    return true
+    return false
 end
 
 function KCD2MP_W160SetHorseFetch(arg)
@@ -28112,7 +28077,7 @@ function KCD2MP_W160SetHorseFetch(arg)
     if v == "bad" then mp_log("mp_horse_fetch: expected on|off"); return false end
     if v ~= nil then KCD2MP.w160.horseFetch = v end
     local st = KCD2MP.w160.horseStats
-    mp_log(string.format("WO160-TOGGLE mp_horse_fetch %s told=%d marked=%d fetched=%d near=%d refused=%d -- a joiner's own horse comes to his avatar when he whistles",
+    mp_log(string.format("WO160-TOGGLE mp_horse_fetch %s told=%d marked=%d fetched=%d near=%d refused=%d -- remote whistle movement requires a verified owned instance",
         KCD2MP.w160.horseFetch and "on" or "off", st.told, st.marked, st.fetched, st.near, st.refused))
     return true
 end
@@ -38205,72 +38170,11 @@ do
             mp_log(string.format("WO221-HORSE joiner: this game held %s as its player's horse, the record says none -> cleared (%s)", tostring(localName), ok and "ok" or "the call failed"))
             return ok and nil or localName
         end
-        local e = nil
-        pcall(function() e = System.GetEntityByName(rec) end)
-        if not (e and e.class == "Horse") then
-            if (h.notHereAt or -1e9) < os.clock() - 60 then
-                h.notHereAt = os.clock()
-                mp_log("WO221-HORSE joiner: the record's horse " .. rec .. " is not in this game now (far from this player): set when it is")
-            end
-            return localName
-        end
-        local ok = pcall(function() player.player:SetPlayerHorse(e.id) end)
-        h.fixes = h.fixes + 1
-        mp_log(string.format("WO221-HORSE joiner: this game held %s as its player's horse, the record says %s -> set (%s)", tostring(localName), rec, ok and "ok" or "the call failed"))
-        return ok and rec or localName
-    end
-    -- D.2 (host): a joiner's whistle calls HIS horse, by the horse's own movement. The game's own recipe for its one player's horse
-    -- (interrupt_animal_moveToPlayer): a move to the caller -- a walk under 10 m, faster under 20 m, the fastest beyond; it stops 3 to
-    -- 4 m short; the destination is read again every 2 s -- and only when it has not arrived after 15 s is it put down out of sight
-    -- behind the caller, from where it comes on. Here the move is the engine's own movement request (the DLL, op 195), asked every
-    -- 2 s; the horse's brain is paused for the trip (its own plans would cancel the request) and given back at its end.
-    --   WO221-CALL ghost=<n> horse=<name> start|order|teleport|end why=<w>
-    W221.calls = W221.calls or {}
-    W221.callStats = W221.callStats or { started = 0, arrived = 0, teleports = 0, gaveUp = 0, refused = 0, orders = 0 }
-    local function w221_planar(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) end
-    local function w221_figure(src)
-        local g = KCD2MP.ghosts and (KCD2MP.ghosts[src] or KCD2MP.ghosts[tonumber(src) or -1])
-        return g and g.entity
-    end
-    local function w221_ridden(name, e)
-        if KCD2MP_W151HorseRidden and KCD2MP_W151HorseRidden(name) then return true end
-        local rider = false
-        pcall(function() if e.horse and e.horse.HasRider then rider = e.horse:HasRider() == true end end)
-        return rider
-    end
-    function KCD2MP_W221Call(src)
-        src = tostring(src)
-        local st = W221.callStats
-        local name = KCD2MP.w160 and KCD2MP.w160.peerHorses[src]
-        if not name then
-            st.refused = st.refused + 1
-            if st.refused <= 20 then mp_log("WO221-CALL ghost=" .. src .. " whistled: the record names no horse of his in this world -- nothing is called") end
-            return false
-        end
-        local c = W221.calls[src]
-        if c and c.horse == name then return true end   -- already on its way
-        local e = nil
-        pcall(function() e = System.GetEntityByName(name) end)
-        local av = w221_figure(src)
-        local why = (not e) and "the horse is not in the host's world now" or (not av) and "his figure is not here" or w221_ridden(name, e) and "it has a rider" or nil
-        if why then
-            st.refused = st.refused + 1
-            mp_log(string.format("WO221-CALL ghost=%s horse=%s refused: %s", src, name, why))
-            return false
-        end
-        local d = 0
-        pcall(function() d = w221_planar(av:GetWorldPos(), e:GetWorldPos()) end)
-        if d <= 4.5 then
-            mp_log(string.format("WO221-CALL ghost=%s horse=%s is %.1f m from his figure already -- left where it is", src, name, d))
-            return true
-        end
-        local now = os.clock()
-        W221.calls[src] = { horse = name, t0 = now, legAt = now, orderAt = -1e9, teleports = 0, orders = 0, d0 = d }
-        st.started = st.started + 1
-        pcall(function() KCD2MP_ModBrainCommand("wh_ai_PauseNPC " .. name) end)
-        mp_log(string.format("WO221-CALL ghost=%s horse=%s start: %.0f m from his figure -- it comes by its own movement (its brain paused for the trip)", src, name, d))
-        KCD2MP_W221CallTick()
-        return true
+        -- A name received in the ledger cannot transfer the local game's
+        -- ownership to a streamed mirror or a same-name replacement.
+        -- Let the game establish its own player horse on purchase/gift.
+        h.waits = h.waits + 1
+        return localName
     end
     -- D.2 (host, once a second): a joiner's horse waits where it is. In the game alone the player's horse waits for him; on the
     -- host a joiner's horse is not the game's player horse, and with its own brain it walks home to the trader's stable (the
@@ -38287,57 +38191,6 @@ do
                 W221.waiting[name] = tostring(e.id)
                 pcall(function() KCD2MP_ModBrainCommand("wh_ai_PauseNPC " .. name) end)
                 mp_log("WO221-HORSE host: " .. name .. " waits where it is for its owner (its brain paused in this world)")
-            end
-        end
-    end
-    function KCD2MP_W221CallTick()
-        pcall(KCD2MP_W221HorsesWait)
-        if next(W221.calls) == nil then return end
-        local now = os.clock()
-        local st = W221.callStats
-        for src, c in pairs(W221.calls) do
-            local e, av, why = nil, w221_figure(src), nil
-            pcall(function() e = System.GetEntityByName(c.horse) end)
-            local ap, hp = nil, nil
-            if e and av then pcall(function() ap = av:GetWorldPos(); hp = e:GetWorldPos() end) end
-            if not (ap and hp) then why = "the horse or his figure left this world"
-            elseif not KCD2MP_W221On("own_horse") then why = "mp_own_horse off"
-            elseif w221_ridden(c.horse, e) then why = "it has a rider"
-            else
-                local d = w221_planar(ap, hp)
-                if d <= 4.5 then
-                    why = string.format("arrived (%.1f m from his figure, %.1f s, %d order(s), %d teleport(s))", d, now - c.t0, c.orders, c.teleports)
-                    st.arrived = st.arrived + 1
-                elseif (now - c.t0) > 60.0 then
-                    why = string.format("not there after 60 s (%.0f m off)", d)
-                    st.gaveUp = st.gaveUp + 1
-                elseif (now - c.legAt) >= 15.0 then
-                    -- the game's own rule: not arrived after 15 s -> put down behind the caller, out of his sight, and it comes on
-                    local back = 25.0
-                    pcall(function() local v = tonumber(System.GetCVar("wh_horse_WhistleTeleportBackDistance")); if v and v > 5 and v < 200 then back = v end end)
-                    local yaw = 0
-                    pcall(function() local a = av:GetWorldAngles(); yaw = a and a.z or 0 end)
-                    local px, py = ap.x + math.sin(yaw) * back, ap.y - math.cos(yaw) * back
-                    local pz = ap.z
-                    pcall(function() pz = System.GetTerrainElevation({ x = px, y = py, z = ap.z }) or ap.z end)
-                    if math.abs(pz - ap.z) > 8.0 then pz = ap.z end
-                    pcall(function() e:SetWorldPos({ x = px, y = py, z = pz + 0.3 }); e:SetWorldAngles({ x = 0, y = 0, z = yaw }) end)
-                    c.legAt = now; c.orderAt = -1e9; c.teleports = c.teleports + 1
-                    st.teleports = st.teleports + 1
-                    mp_log(string.format("WO221-CALL ghost=%s horse=%s teleport: still %.0f m off after 15 s -> put down %.0f m behind his figure (the game's own rule), it comes on", src, c.horse, d, back))
-                elseif (now - c.orderAt) >= 2.0 then
-                    local gait = d < 10.0 and 0 or (d < 20.0 and 2 or 3)
-                    local k = 3.0 / math.max(d, 0.01)   -- 3 m short of him, on the horse's side
-                    KCD2MP_EmitEvent("w221_go", string.format("%s %.2f %.2f %.2f %d", c.horse, ap.x + (hp.x - ap.x) * k, ap.y + (hp.y - ap.y) * k, ap.z, gait))
-                    c.orderAt = now; c.orders = c.orders + 1
-                    st.orders = st.orders + 1
-                    if c.orders <= 3 then mp_log(string.format("WO221-CALL ghost=%s horse=%s order: %.0f m off, gait %d", src, c.horse, d, gait)) end
-                end
-            end
-            if why then
-                KCD2MP_EmitEvent("w221_stop", c.horse)
-                mp_log(string.format("WO221-CALL ghost=%s horse=%s end why=%s -- it waits there", src, c.horse, why))
-                W221.calls[src] = nil
             end
         end
     end

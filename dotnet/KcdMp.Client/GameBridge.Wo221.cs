@@ -303,15 +303,18 @@ public partial class GameBridge
             case "w221_keepers":
                 Wo221OnHostKeepers(arg);
                 return;
-            case "w221_go":      // D.2 (host): "<name> <x> <y> <z> <gait>" -- a body of this world sent there by its own movement
+            case "w221_go":
+            case "w221_stop":
+                // An older Lua sender supplies a name only. A delayed stop can
+                // affect a replacement body just as a delayed go can.
+                return;
             case "w221_escort_go":
                 if (W137Host && Wo221Rules.GoBody(arg) is { } gb)
-                    _ = Wo221OrderAsync(name == "w221_go" ? Protocol.Wo221OpGo : Protocol.Wo221OpEscortGo, gb);
+                    _ = Wo221OrderAsync(Protocol.Wo221OpEscortGo, gb);
                 return;
-            case "w221_stop":    // D.2 (host): "<name>" -- its request cancelled
-            case "w221_escort_stop": // cancellation is safe after role loss, because the DLL only releases an escort's own order
-                if ((W137Host || name == "w221_escort_stop") && arg is { Length: > 0 and <= 63 } sn && Wo137Text.IsNpc(sn))
-                    _ = Wo221OrderAsync(name == "w221_stop" ? Protocol.Wo221OpStop : Protocol.Wo221OpEscortStop, Wo221Rules.CloseBody(sn));
+            case "w221_escort_stop":
+                if (arg is { Length: > 0 and <= 63 } sn && Wo137Text.IsNpc(sn))
+                    _ = Wo221OrderAsync(Protocol.Wo221OpEscortStop, Wo221Rules.CloseBody(sn));
                 return;
             case "w221_bags":      // D.4 (joiner): "<horse> <rev> <part> <parts> <items>" -- this player's horse inventory, to the host
                 if (W137Joiner && Wo221BagRules.IsBags(arg)) _ = Wo137SendAsync(Protocol.QuestAskUp, Protocol.JoinTargetHost, Protocol.QuestAskHorseBags, Wo157InstallKey(), arg!);
