@@ -5635,6 +5635,28 @@ function KCD2MP_JoinScanNpcs(add)
     return added
 end
 
+-- Local evidence only: WO-144's entity-key byte order, read from the actual occupied seat.
+-- Never serialize the engine handle or use this suffix as a cross-machine identity.
+function KCD2MP_JoinHorseSample(rider, expectedHorse)
+    local ok, key = pcall(function()
+        if not rider or rider.human:IsMounted() ~= true then return end
+        local seat = rider.human:GetHorse()
+        local horse = seat and XGenAIModule.GetEntityByWUID(seat)
+        if not horse or horse.class ~= "Horse" or not rawequal(horse, System.GetEntity(horse.id))
+            or (expectedHorse and not rawequal(horse, expectedHorse)) then return end
+        local g = horse:GetGUID()
+        local bytes = {}
+        for i = 0, 3 do
+            local n = g["value" .. i]
+            if type(n) ~= "number" or n ~= math.floor(n) or n < 0 or n > 65535 then return end
+            bytes[i+1] = string.format("%02x%02x", n % 256, math.floor(n / 256))
+        end
+        local suffix = table.concat(bytes)
+        if suffix ~= "0000000000000000" then return suffix end
+    end)
+    return ok and key or "unknown"
+end
+
 function KCD2MP_JoinTry(joinId, partner, timeoutS, generation, identifyOnly)
     local w = KCD2MP.w123
     joinId = tostring(joinId)
@@ -5670,7 +5692,11 @@ function KCD2MP_JoinTry(joinId, partner, timeoutS, generation, identifyOnly)
             w.busyToldAt = os.clock()
             mp_log(string.format("MP-JOIN defer join=%s partner=<redacted> reason=%s -- asked again every 2 s", joinId, busy))
             local message = string.format("%s wants to join -- waiting (%s)", w.partner, busy)
-            if busy == "mounted" then message = w.partner .. " wants to join. Dismount to allow the world save." end
+            if busy == "mounted" then
+                message = w.partner .. " wants to join. Dismount to allow the world save."
+                mp_log(string.format("MP-JOIN-HORSE v=1 role=host stage=preflight join=%s gen=%s entity_key=%s",
+                    joinId, tostring(generation), KCD2MP_JoinHorseSample(player)))
+            end
             if busy == "mount-unreadable" then message = "Join waiting: could not check whether you are on foot." end
             pcall(KCD2MP_ShowInteractionMsg, message)
         end
@@ -12490,6 +12516,10 @@ function KCD2MP_ReadJoinHostRide(tok, generation, lease, id, world)
             and f.lease == lease and f.identity == KCD2MP.ghostNames[id] and f.registration == b.ghost
             and f.birth == b.ghost.outfitBirth and f.entity == b.rider and KCD2MP_JoinFigureCurrent(f) then
             result = KCD2MP_ReadBoundRide(id, b)
+            if result == "bound" then
+                mp_log(string.format("MP-JOIN-HORSE v=1 role=joiner stage=local-seat lease=%s world=%s host=%s entity_key=%s",
+                    lease, world, id, KCD2MP_JoinHorseSample(b.rider, b.mount)))
+            end
         end
     end
     KCD2MP_EmitEvent("wo124_reply", tok .. " " .. result)

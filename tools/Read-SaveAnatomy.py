@@ -15,6 +15,14 @@ opened read-only.
     python tools/Read-SaveAnatomy.py find   <save.whs> <hex bytes>
     python tools/Read-SaveAnatomy.py entity <save.whs> <entity name>
     python tools/Read-SaveAnatomy.py verify <save.whs>...
+    python tools/Read-SaveAnatomy.py horse-records <offered.whs> <host_key> <loaded.whs> <guest_key>
+
+horse-records is offline evidence for matching MP-JOIN-HORSE v=1 samples.
+Record the actual offered and loaded file hashes separately with the join ID,
+host world, generation and snapshot. The host preflight can precede a dismount
+or cancellation. The joiner sample requires an existing scoped rider/horse pair.
+A matching unique record alone proves neither occupancy at save time nor guest
+engine uniqueness. Missing samples leave the mounted join unconfirmed.
 
 --tables labels GUIDs (items, perks, buffs) from the game's own Tables.pak;
 without it GUIDs print bare. Requires Python 3.8+ (verified on 3.14.7).
@@ -767,6 +775,46 @@ def verify_footer(data):
     return stored == computed, stored.hex(), computed.hex()
 
 
+def horse_record_evidence(path, key):
+    """Correlate the WO-144 entity-key suffix with every soul record, including short ones."""
+    if not re.fullmatch(r'[0-9a-fA-F]{16}', key) or int(key, 16) == 0:
+        raise ValueError('a nonzero 16-digit observed entity_key is required')
+    data = read_file(path)
+    if not verify_footer(data)[0]:
+        raise ValueError('save footer mismatch')
+    _, raw = inflate(data)
+    records = children(raw, 4, len(raw))
+    for wanted in (0x01F4, 0x01F8, 0x7308, 0x3529, 0x1161):
+        branch = [node for node in records or [] if node[0] == wanted]
+        if len(branch) != 1:
+            raise ValueError('missing or ambiguous soul list path')
+        _, off, size = branch[0]
+        records = children(raw, off + 6, off + 6 + size)
+    if not records:
+        raise ValueError('empty or unreadable soul list')
+    matches = []
+    for tag, offset, length in records:
+        if tag not in (0x115D, 0x115E) or length < (32 if tag == 0x115E else 16):
+            raise ValueError('unrecognized soul record')
+        record = raw[offset + 6:offset + 6 + length]
+        if record[8:16].hex() == key.lower():
+            matches.append(raw[offset:offset + 6 + length])
+    row = matches[0] if len(matches) == 1 else None
+    return {'save_sha256': hashlib.sha256(data).hexdigest(), 'matches': len(matches),
+            'record_sha256': hashlib.sha256(row).hexdigest() if row else None}
+
+
+def cmd_horse_records(args):
+    # This compares file contents only. Even identical records cannot establish
+    # a live seat, a unique loaded entity, or the provenance of the save files.
+    host = horse_record_evidence(args.host_save, args.host_key)
+    guest = horse_record_evidence(args.guest_save, args.guest_key)
+    same = bool(host['record_sha256'] and host['record_sha256'] == guest['record_sha256'])
+    print(json.dumps({'version': 1, 'host': host, 'guest': guest,
+                      'unique_equal_record': same, 'scope': 'offline-file-evidence'}))
+    return 0 if same else 1
+
+
 def cmd_verify(args):
     bad = 0
     for path in args.saves:
@@ -814,11 +862,14 @@ def main(argv=None):
     p = sub.add_parser('entity')
     p.add_argument('save')
     p.add_argument('name')
+    p = sub.add_parser('horse-records', help='compare disposable save records using observed local seat keys')
+    for field in ('host_save', 'host_key', 'guest_save', 'guest_key'):
+        p.add_argument(field)
     p = sub.add_parser('verify')
     p.add_argument('saves', nargs='+')
     args = ap.parse_args(argv)
     return {'map': cmd_map, 'henry': cmd_henry, 'diff': cmd_diff, 'find': cmd_find, 'entity': cmd_entity,
-            'verify': cmd_verify}[args.cmd](args) or 0
+            'horse-records': cmd_horse_records, 'verify': cmd_verify}[args.cmd](args) or 0
 
 
 if __name__ == '__main__':

@@ -42,7 +42,9 @@ public sealed class Wo123ResumeLuaTests
         int end = source.IndexOf("function KCD2MP_ScheduleRideMount(", start, StringComparison.Ordinal);
         var script = new Script();
         script.DoString("""
+            function mp_log(message) evidence = message end
             horse, other = { id = 8, class = "Horse" }, { id = 9, class = "Horse" }
+            horse.GetGUID = function() return {value0=0x59b6,value1=0x77fc,value2=0x4936,value3=0x90cb} end
             rider = { id = 7, human = { IsMounted = function() return true end, GetHorse = function() return 42 end } }
             local g = { entity = rider, istate = {}, outfitBirth = 1 }
             g.joinBirth = { registration = g, entity = rider, identity = "peer", birth = 1, origin = "o", lease = "l" }
@@ -55,9 +57,15 @@ public sealed class Wo123ResumeLuaTests
             function KCD2MP_EmitEvent(_, value) reply = value end
             """);
         script.DoString($"XGenAIModule = {{ GetEntityByWUID = function(w) assert(w == 42); return {resolved} end }}");
+        int sample = source.IndexOf("function KCD2MP_JoinHorseSample(", StringComparison.Ordinal);
+        script.DoString(source[sample..source.IndexOf("function KCD2MP_JoinTry(", sample, StringComparison.Ordinal)]);
         script.DoString(source[start..end]);
         script.DoString("""KCD2MP_ReadJoinHostRide("tok", "7", "l", "h", "w")""");
         Assert.Equal("tok " + expected, script.Globals.Get("reply").String);
+        if (expected == "bound")
+            Assert.Contains("entity_key=b659fc773649cb90", script.Globals.Get("evidence").String);
+        else
+            Assert.True(script.Globals.Get("evidence").IsNil());
         script.DoString("""KCD2MP_ReadJoinHostRide("tok", "8", "l", "h", "w")""");
         Assert.Equal("tok unbound", script.Globals.Get("reply").String);
     }
