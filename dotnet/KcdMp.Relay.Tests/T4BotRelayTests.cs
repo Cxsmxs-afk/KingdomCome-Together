@@ -38,9 +38,65 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
         await using var guest = T4BotTools.Start("AvatarPeer", true, "--test-bot", "--scenario", "solo-training",
             "--bind-log", bind, "--port", Port, "--duration", "15");
         var result = await guest.WaitAsync();
-        Assert.Contains(separate ? "separate-training=1 world=" : "complete=0 reason=io-or-join", result.Output);
+        // The empty bind log deliberately prevents either process run from completing the scene.
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains(separate ? "separate-training=1 world=1 peer=" : "complete=0 reason=io-or-join", result.Output);
         if (!separate) Assert.DoesNotContain("separate-training=1", result.Output);
         Assert.DoesNotContain("spawned=native-bind-confirmed", result.Output);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Synth_host_replies_to_an_actual_world_request(bool separate)
+    {
+        await WaitForAsync(() => Clients.ReadyClientCount == 0, "Previous relay peers still connected");
+        using var fixture = new BotFixture();
+        var args = new List<string> { "--test-bot", "--join-host125", fixture.Write("probe.whs", BotFixture.Save()),
+            "--world-time", "28800", "--name", "wire-host", "--port", Port, "--duration", "45" };
+        if (separate) args.Add("--test-separate-training");
+        await using var host = T4BotTools.Start("SynthPeer", true, args.ToArray());
+        await WaitForAsync(() => Clients.DamageAuthority?.Name == "wire-host", "Host failed to start", host);
+        byte hostId = Clients.DamageAuthority!.Id;
+        await using var guest = await Peer.ConnectAsync(relay.TcpPort, "wire-probe");
+        Assert.Equal(new byte[] { 0 }, await guest.ReadUntilAsync(Protocol.CombatRole, Wait));
+        const uint request = 1234;
+        await guest.SendRawAsync(WorldReceiver.BuildRequest(request));
+        var timer = Stopwatch.StartNew();
+        while (true)
+        {
+            var (type, payload) = await guest.ReadPacketAsync(Wait - timer.Elapsed);
+            if (type != Protocol.WorldOfferDown && type != Protocol.JoinStatusDown) continue;
+            var (source, join, body) = ReadJoin(payload);
+            if (source != hostId || join != request || payload[1] != guest.Id) continue;
+            if (type == Protocol.WorldOfferDown)
+            {
+                Assert.False(separate, "Separate training offered a save before refusing this request");
+                Assert.True(WorldOffer.TryDecode(body, out string reason).HasValue, reason);
+                return;
+            }
+            if (!JoinStatusCodec.TryDecode(body, out byte state, out byte why, out _) || state != Protocol.JoinStateRefused) continue;
+            Assert.True(separate);
+            Assert.Equal(Protocol.JoinReasonId("shared-world-off"), why);
+            return;
+        }
+    }
+
+    [Fact]
+    public async Task Training_guest_refuses_a_session_with_another_guest()
+    {
+        await WaitForAsync(() => Clients.ReadyClientCount == 0, "Previous relay peers still connected");
+        await using var host = await Peer.ConnectAsync(relay.TcpPort, "training-host");
+        Assert.Equal(new byte[] { 1 }, await host.ReadUntilAsync(Protocol.CombatRole, Wait));
+        await using var other = await Peer.ConnectAsync(relay.TcpPort, "other-guest");
+        Assert.Equal(new byte[] { 0 }, await other.ReadUntilAsync(Protocol.CombatRole, Wait));
+        using var fixture = new BotFixture();
+        await using var guest = T4BotTools.Start("AvatarPeer", true, "--test-bot", "--scenario", "solo-training",
+            "--bind-log", fixture.Write("binding.log", ""), "--port", Port, "--duration", "15");
+        var result = await guest.WaitAsync();
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("complete=0 reason=io-or-join", result.Output);
+        Assert.DoesNotContain("separate-training=1", result.Output);
     }
 
     [Fact]
