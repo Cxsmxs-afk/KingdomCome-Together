@@ -134,3 +134,9 @@ dotnet run --project tools/wo118/synthpeer -- --test-bot --join-host125 /tmp/tra
 `/tmp/training.whs` steht für eine separat bereitgestellte Wegwerf-Fixture außerhalb des Checkouts.
 Der Host kündigt getrennte Welten an. Der Trainingsgast kann diesen Status ohne Save-Transfer
 erkennen. Ein leerer Bindungsnachweis lässt die Bestätigung einer gespawnten Figur offen.
+
+### H07a · Native Messung einer NPC-Körperbindung
+
+Vor einem freigegebenen Test Steam vollständig beenden. Mit `setx KCDMP_TEST_NPCPROV "Name1,Name2"` einen persistenten Benutzerwert für nachfolgende Prozesse setzen. Steam mit frischer Umgebung starten. Im Standard-`kcdmp-native.log` beider PCs muss `MP-NPCPROV armed` mit der gewählten Liste erscheinen. Fehlend/leer bleibt still, eine ungültige oder überlange Liste meldet einmal `disabled` und deaktiviert die Messung. Gültige unbekannte Namen bleiben ohne Probe. Zulässig sind 1–4 verschiedene exakte ASCII-Namen (Buchstaben, Ziffern, Unterstrich, Bindestrich; je 1–63 Zeichen).
+
+`batch-row` belegt die gepackte Hostzeile; Empfang separat korrelieren. `accepted-bind` belegt einen neu akzeptierten Gastkörper. Für die Gegenprobe „gleicher Name, andere Herkunft“ den regulären WO-131-Stand-in anhand lokaler Herkunft, EID und Bindung im selben Lebensabschnitt belegen. Ein Spawn kann ohne Bind bleiben. WO-147 meldet Körperwechsel. Originalplatzierung auf beiden Rollen unabhängig prüfen; Name und GUID-Gleichheit verleihen keine Schreibrechte. `load_gen` ist nur der lokale Änderungszähler im erfassten Setup-/Play-Stamp. Fehlende Evidenz bleibt offen. Nach dem Versuch Steam beenden und den Wert mit `[Environment]::SetEnvironmentVariable('KCDMP_TEST_NPCPROV',$null,'User')` entfernen.

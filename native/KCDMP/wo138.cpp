@@ -33,6 +33,7 @@
 #include "hook_prologues.h"
 #include "inline_hook.h"
 #include "log.h"
+#include "npcprov.h"
 #include "main_thread.h"
 #include "npc_drive.h"
 #include "npc_scan.h"
@@ -376,7 +377,7 @@ void read_attrs(Tracked& t) {
 
 struct Row { uint8_t flags; float x, y, z, rot, hp; const std::string* name; };
 
-void flush_rows(const std::vector<Row>& rows) {
+void flush_rows(const std::vector<Row>& rows, npcprov::PackedNotes& notes) {
     uint8_t buf[kMaxFrame];
     size_t i = 0;
     while (i < rows.size()) {
@@ -395,6 +396,8 @@ void flush_rows(const std::vector<Row>& rows) {
             std::memcpy(buf + n + 17, &r.hp, 4);
             buf[n + 21] = static_cast<uint8_t>(nl);
             std::memcpy(buf + n + 22, r.name->data(), nl);
+            if (notes.emitted < notes.count)
+                notes.packed(i, [](const npcprov::Sample& s) { npcprov::record(s, false, false); });
             n += need;
             ++count;
             ++i;
@@ -466,6 +469,7 @@ void sender_tick(double now) {
     }
     if (g_dec.on && g_dec.winStart < 0 && !g_anchors.empty() && now >= g_dec.nextWin && bandsOn) { g_dec.choosing = true; g_dec.cand.clear(); }
 
+    npcprov::PackedNotes notes;
     std::vector<Row> rows;
     uint16_t resolved = 0;
     for (size_t idx = 0; idx < g_tracked.size(); ++idx) {
@@ -542,6 +546,8 @@ void sender_tick(double now) {
         if (t.s.dead && !t.sent.dead)
             logf("WO138-SEND %s: the dead bit goes out (hp=%.1f)", t.name.c_str(), t.s.hp);
         rows.push_back(Row{ R::flags(t.s, swing, eng), x, y, z, yaw, t.s.hp, &t.name });
+        npcprov::Sample sample;
+        if (npcprov::capture(false, t.name.c_str(), t.eid, e, 0, sample)) notes.add(rows.size() - 1, sample);
         t.sent.any = true;
         t.sent.x = x; t.sent.y = y; t.sent.z = z; t.sent.hp = t.s.hp; t.sent.at = now;
         t.sent.dead = t.s.dead; t.sent.ko = t.s.ko; t.sent.drawn = t.s.drawn; t.sent.engaged = eng;
@@ -561,7 +567,7 @@ void sender_tick(double now) {
         g_dec.cand.clear();
     }
     g_resolved = resolved;
-    if (!rows.empty()) flush_rows(rows);
+    if (!rows.empty()) flush_rows(rows, notes);
     g_rowsTotal += static_cast<uint32_t>(rows.size());
     g_rowsSec += static_cast<uint32_t>(rows.size());
     if (now - g_rowsSecAt >= 1.0) { g_rowsLastSec = g_rowsSec; g_rowsSec = 0; g_rowsSecAt = now; }
@@ -659,6 +665,7 @@ void for_each_streamed(void (*fn)(const char* name, uint32_t eid, bool notHuman,
 }
 
 void install() {
+    (void)npcprov::selected();
     HMODULE ca = GetModuleHandleA("CryAction.dll");
     if (!ca) { g_gateWhy = "CryAction.dll not loaded"; logf("WO138-GATE NOT armed -- %s", g_gateWhy); return; }
     int count = 0;

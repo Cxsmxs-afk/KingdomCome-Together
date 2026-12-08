@@ -23,6 +23,7 @@
 #include "anchors.h"
 #include "engine.h"
 #include "log.h"
+#include "npcprov.h"
 #include "main_thread.h"
 #include "npc_trace.h"
 #include "motion.h"
@@ -1507,6 +1508,8 @@ uint8_t bind_main(const BindRequest& req) {
          req.eid, static_cast<unsigned long long>(nativeWuid),
          static_cast<unsigned long long>(req.wuid), req.anchor[0], req.anchor[1], req.anchor[2], req.delayMs,
          p.lateApplied * 1000.0, g_bound.size(), streamAge);
+    npcprov::Sample sample;
+    if (npcprov::capture(true, req.name, req.eid, e, nativeWuid, sample)) npcprov::record(sample, true, rebind);
     return kOk;
 }
 
