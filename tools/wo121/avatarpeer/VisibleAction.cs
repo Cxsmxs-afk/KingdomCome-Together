@@ -3,11 +3,11 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 
-internal sealed class VisibleAction
+internal sealed class VisibleAction(bool training = false)
 {
     public const int Duration = 15;
     public static int Lane(string? scene) => scene switch {
-        "visible-action-left" => -1, "visible-action-right" => 1, _ => 0
+        "solo-training" or "visible-action-left" => -1, "visible-action-right" => 1, _ => 0
     };
 
     private double elapsed;
@@ -23,6 +23,7 @@ internal sealed class VisibleAction
             < 7 => ("walk-back", (float)(7 - elapsed), 1, true),
             < 8 => ("near-stand", 0f, 0, true),
             < 10 => ("attack", 0f, 0, false),
+            < 13 when training => ("guard", 0f, 0, false),
             < 13 => ("crouch", 0f, 0, false),
             _ => ("clear", 0f, 0, false)
         };
@@ -31,9 +32,9 @@ internal sealed class VisibleAction
         return (phase, state.Item2, state.Item3, state.Item4, edge);
     }
 
-    public static async Task AwaitBind(FileStream log, byte id, Func<Task> stand, Task reader, CancellationToken token)
+    public static async Task<uint> AwaitBind(FileStream log, byte id, Func<Task> stand, Task reader, CancellationToken token)
     {
-        var match = new Regex($@"\bMP-NPCBIND npc=kcd2mp_{id} result=ok\b[^\r\n]*?\beid=0x[0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]*\b");
+        var match = new Regex($@"\bMP-NPCBIND npc=kcd2mp_{id} result=ok\b[^\r\n]*?\beid=0x(?<entity>[0-9a-fA-F]{{1,8}})\b");
         byte[] bytes = new byte[4096];
         var line = new StringBuilder();
         var watch = Stopwatch.StartNew();
@@ -49,7 +50,10 @@ internal sealed class VisibleAction
             int count = await log.ReadAsync(bytes, token);
             for (int i = 0; i < count; i++) {
                 if (bytes[i] == 10) {
-                    if (!overflow && match.IsMatch(line.ToString())) return;
+                    if (!overflow && match.Match(line.ToString()) is { Success: true } bind &&
+                        uint.TryParse(bind.Groups["entity"].Value, System.Globalization.NumberStyles.HexNumber,
+                            System.Globalization.CultureInfo.InvariantCulture, out uint entity) && entity != 0)
+                        return entity;
                     line.Clear();
                     overflow = false;
                 } else if (line.Length < 4096) line.Append((char)bytes[i]);

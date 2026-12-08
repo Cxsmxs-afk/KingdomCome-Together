@@ -258,6 +258,56 @@ static partial class P
         new LootMsg(Protocol.W203Epoch, 0u, Wo206Rules.EpochText(world, join, Wo206Rules.Ack))
             .BuildUp(Protocol.W203Up, Protocol.JoinTargetHost);
 
+    // Separate worlds is an existing host-announced mode. A presentation peer has
+    // no game/save to reconstruct and must never acknowledge a shared-world join.
+    private static async Task<BotContext> PrepareTrainingAsync(NetworkStream stream, byte me, CancellationToken token)
+    {
+        Console.WriteLine("BOT-T4 training=waiting requires=separate-world-announcement,world-epoch,host-position");
+        bool guest = false, separate = false;
+        byte? peer = null;
+        uint world = 0;
+        while (true)
+        {
+            var (type, body) = await ReadPacket(stream, token);
+            if (type == Protocol.CombatRole && body.Length == 1)
+            {
+                if (body[0] != 0) throw new BotRoleException();
+                guest = true;
+            }
+            if ((type == Protocol.Name || type == Protocol.RosterPeerDown) && body.Length > 0 && body[0] != me)
+            {
+                if (peer.HasValue && peer != body[0]) throw new IOException("Training needs an isolated pair.");
+                peer = body[0];
+            }
+            if (type == Protocol.Disconnect || TrainingLifeEdge(type, body))
+                throw new IOException("Training session ended before placement.");
+            if (type == Protocol.JoinStatusDown && body.Length == 10 && body[1] == me &&
+                JoinStatusCodec.TryDecode(body.AsSpan(6), out byte state, out byte reason, out _) && state == Protocol.JoinStateSession)
+            {
+                if (reason != Protocol.JoinReasonId("separate") || peer.HasValue && peer != body[0])
+                    throw new IOException("Training requires the host's separate-world session.");
+                separate = true;
+                peer = body[0];
+            }
+            if (Wo206Rules.TryReadEpochFrame(type, body, out byte source, out uint epoch, out uint join, out string why) &&
+                source == peer && epoch != 0 && why != Wo206Rules.Ack)
+            {
+                if (world != 0 && world != epoch) throw new IOException("Training world retired.");
+                world = epoch;
+                await Send(stream, BotEpochAck(world, join), token);
+            }
+            if (guest && separate && world != 0 && type == Protocol.Ghost &&
+                PositionCodec.TryDecodeGhost(body, out var pose) && pose.GhostId == peer && !pose.IsStale &&
+                float.IsFinite(pose.X) && float.IsFinite(pose.Y) && float.IsFinite(pose.Z))
+                return new(pose.GhostId, world, (pose.X - 3, pose.Y, pose.Z));
+        }
+    }
+
+    private static bool TrainingLifeEdge(byte type, byte[] body) =>
+        type is Protocol.PlayerDeathDown or Protocol.PlayerRespawnedDown ||
+        type == Protocol.PlayerStateDown && body.Length == Protocol.PlayerStateDownPayloadLen &&
+        ((body[^1] & Protocol.PlayerStateFlagUnconscious) != 0 || BinaryPrimitives.ReadSingleLittleEndian(body.AsSpan(1)) <= 0);
+
     private static async Task<BotContext> PrepareBotAsync(NetworkStream stream, byte myId, bool needsOrigin, CancellationToken token,
         bool dialogOnly = false, int offsetX = 3)
     {

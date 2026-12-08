@@ -38,7 +38,7 @@ def local_relay(value):
 
 
 def command_line(args, forwarded, parser):
-    named = str(args.scenario) in ("visible-action-left", "visible-action-right")
+    named = str(args.scenario) in ("visible-action-left", "visible-action-right", "solo-training")
     if named != bool(args.bind_log) or named and (args.role != "joiner" or args.legacy):
         parser.error("Visible action requires --role joiner and --bind-log.")
     if args.test_world_recovery and (args.legacy or args.role != 'host' or os.environ.get('KCDMP_TEST_WORLD_RECOVERY') != '1'):

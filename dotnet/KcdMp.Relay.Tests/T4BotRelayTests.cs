@@ -139,7 +139,9 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
     [Theory]
     [InlineData("visible-action-left", 7f)]
     [InlineData("visible-action-right", 13f)]
-    public async Task Visible_action_joins_walks_holds_clears_and_leaves(string scene, float laneX)
+    [InlineData("solo-training", 7f)]
+    [InlineData("solo-training", 7f, true)]
+    public async Task Visible_action_joins_walks_holds_clears_and_leaves(string scene, float laneX, bool endLife = false)
     {
         await WaitForAsync(() => Clients.ReadyClientCount == 0, "Prior test session did not close");
         await using var host = await Peer.ConnectAsync(relay.TcpPort, "fixture-host");
@@ -148,7 +150,17 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
         string bindLog = fixture.Write("native.log", "");
         await using var bot = T4BotTools.Start("AvatarPeer", true, "--test-bot", "--bind-log", bindLog, "--scenario", scene,
             "--host", "127.0.0.1", "--port", Port, "--duration", "45");
-        byte id = await ResumeBotJoinerAsync(host, bot);
+        bool training = scene == "solo-training";
+        byte id;
+        if (training)
+        {
+            id = (await host.ReadUntilAsync(Protocol.Name, Wait))[0];
+            await host.SendRawAsync(JoinStatusCodec.Build(id, 0, Protocol.JoinStateSession, Protocol.JoinReasonId("separate"), 0));
+            await host.SendRawAsync(new LootMsg(Protocol.W203Epoch, 0, Wo206Rules.EpochText(World, 1, "tick"))
+                .BuildUp(Protocol.W203Up, id));
+            await host.SendRawAsync(PositionCodec.BuildPosition(10, 20, 30, 0, false, false, null, 300_000));
+        }
+        else id = await ResumeBotJoinerAsync(host, bot);
         bool start = false, outbound = false, inbound = false, held = false, cleared = false;
         int holds = 0, clears = 0, attacks = 0;
         var inbox = new ActionInbox();
@@ -175,11 +187,16 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
             if (start && row.Y > 21.95f) outbound = true;
             if (outbound && row.Y < 20.05f) inbound = true;
             if (row.State2 is not { } body) continue;
-            bool crouched = body.Bits.HasFlag(BodyState2Bits.Crouched);
-            if (crouched) {
+            bool holding = training ? body.Bits.HasFlag(BodyState2Bits.BlockHeld) : body.Bits.HasFlag(BodyState2Bits.Crouched);
+            if (training && holding) Assert.Equal(WireGuardStance.Right, body.GuardStance);
+            if (holding) {
                 Assert.True(inbound && !cleared);
                 Assert.Equal(0, body.SpeedCm);
-                if (!held) ++holds;
+                if (!held)
+                {
+                    ++holds;
+                    if (endLife) await host.SendRawAsync([Protocol.PlayerDeathUp, 0, 0]);
+                }
                 held = true;
             } else if (held && !cleared) {
                 Assert.Equal(0, body.SpeedCm);
@@ -188,6 +205,13 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
             }
         }
         var result = await bot.WaitAsync();
+        if (endLife)
+        {
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.Contains("training=retired", result.Output);
+            Assert.Equal((1, 1), (holds, attacks));
+            return;
+        }
         Assert.True(result.ExitCode == 0, result.Output);
         Assert.True(start && outbound && inbound && held && cleared, result.Output);
         Assert.Equal((1, 1, 1), (holds, clears, attacks));

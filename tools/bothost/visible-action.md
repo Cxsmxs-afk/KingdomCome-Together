@@ -23,3 +23,20 @@ For the optional second actor use `visible-action-right` in its own prearranged 
 **Combat acceptance.** The scene can emit an attack intent. Its T4 interface lacks an authoritative command to acquire a specific NPC target, execute a target-directed attack or reactive block, and return the engine result for that peer and target. For the separate engine test, capture the target identity, authoritative contact/block event, outcome, and matching guest presentation. Mark contact and final receipt unknown until those observations exist. Visible motion, relay delivery and an NPC animation alone do not establish contact. This scene emits no hit or HP commands.
 
 **Cloud check.** Run `dotnet test dotnet/KcdMp.Relay.Tests --filter FullyQualifiedName~T4Bot`. The fixture supplies a synthetic native bind line and observes the real relay. Rendering, collision, NPC AI, actual contact, and Windows packaging require separate acceptance. Keep logs, save files, configuration and captures outside the repository.
+
+## Solo-Training am lokalen Host
+
+Ein Host und ein Testavatar können im vorhandenen Modus für getrennte Welten trainieren.
+Der Host muss diesen Modus am Relay ausdrücklich gemeldet haben. Der bestehende Host meldet
+ihn nach dem Wechsel von gemeinsamer zu getrennter Welt. Auf einem frisch gestarteten Host
+ohne Modusmeldung wartet der Bot bis zum Laufzeitlimit. Der Host braucht eine geladene Welt,
+eine freie Trainingsfläche und sein aktuelles natives Log. Start wie oben mit
+`--scenario solo-training` und `--bind-log`. Ctrl+C beendet den Peer.
+
+Nach der nativen Bindemeldung steht der Bot, geht zwei Meter, hält, geht zurück,
+sendet einen Angriff und hält anschließend drei Sekunden die rechte Deckung. Die
+letzten zwei Sekunden sind neutral. Bewegte Positionssamples haben einen Mindestabstand
+von 100 ms außerhalb von Phasenwechseln. Der Log zählt geschriebene Positions- und
+Aktionspakete. Ein bestätigter NPC-Bind belegt die Zuordnung des Proxys. Sichtbare Schritte,
+Deckung und Gegnerkontakt brauchen eigene Spielbeobachtung. Beim Abbruch schließt der
+Test seinen Relay-Peer; dessen regulärer Disconnect räumt den zugehörigen Proxy auf.

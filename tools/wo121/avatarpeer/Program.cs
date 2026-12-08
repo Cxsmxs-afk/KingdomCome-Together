@@ -142,7 +142,8 @@ static partial class P
         string release = bot?.WireVersion ?? File.ReadAllText(FindUp("VERSION")).Trim();
         var steps = new List<Step>(); double endT = 60;
         int lane = VisibleAction.Lane(bot?.Scenario);
-        var visible = lane == 0 ? null : new VisibleAction();
+        bool training = bot?.Scenario == "solo-training";
+        var visible = lane == 0 ? null : new VisibleAction(training);
         bool created = false;
         using var lease = visible is null ? null : new Mutex(false, $"kcdmp-t4-visible-{port}-{lane}", out created);
         if (lease != null && !created) throw new IOException("Scene lane already active.");
@@ -189,14 +190,14 @@ static partial class P
                 return await RunBotDialogueAsync(st, myId, context, hard);
             }
             bool needsOrigin = visible != null || bot.Scenario is null && !bot.Origin.HasValue;
-            botContext = await PrepareBotAsync(st, myId, needsOrigin, hard, offsetX: lane == 0 ? 3 : lane * 3);
+            botContext = training ? await PrepareTrainingAsync(st, myId, hard) : await PrepareBotAsync(st, myId, needsOrigin, hard, offsetX: lane == 0 ? 3 : lane * 3);
             if (visible != null) endT = VisibleAction.Duration;
             else {
                 if (needsOrigin) plan = DefaultBotPlan(botContext.Origin!.Value);
                 steps = plan!.Steps.ToList();
                 endT = plan.End;
             }
-            Console.WriteLine($"BOT-T4 role=joiner ready=1 world={botContext.World} peer={myId} utc_ms={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
+            Console.WriteLine($"BOT-T4 role=joiner {(training ? "separate-training=1" : "ready=1")} world={botContext.World} peer={myId} utc_ms={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
         }
         int botPoses = 0, botActions = 0, botRanged = 0;
         ulong botRangedEpoch = 1;
@@ -255,6 +256,15 @@ static partial class P
                     }
                     if (botContext is not null)
                     {
+                        if (training && (TrainingLifeEdge(t2, b2) ||
+                            (t2 is Protocol.Name or Protocol.RosterPeerDown && b2.Length > 0 && b2[0] != myId && b2[0] != botContext.Host) ||
+                            (t2 == Protocol.JoinStatusDown && b2.Length == 10 && b2[0] == botContext.Host &&
+                                JoinStatusCodec.TryDecode(b2.AsSpan(6), out byte state, out byte reason, out _) &&
+                                (state == Protocol.JoinStateReloading || state == Protocol.JoinStateSession && reason != Protocol.JoinReasonId("separate")))))
+                        {
+                            Console.WriteLine($"BOT-T4 peer={myId} training=retired source_type=0x{t2:X2}");
+                            throw new IOException("Training scope retired.");
+                        }
                         if ((t2 == Protocol.CombatRole && b2.Length == 1 && b2[0] != 0) ||
                             (t2 == Protocol.Disconnect && b2.Length >= 1 && b2[0] == botContext.Host))
                             throw new IOException("T4 host left.");
@@ -341,6 +351,12 @@ static partial class P
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
             catch when (bot is null) { }
+            catch when (training)
+            {
+                // Retire this peer immediately, including an outstanding movement write.
+                tcp.Dispose();
+                throw;
+            }
         });
 
         if (presentation is not null)
@@ -386,9 +402,9 @@ static partial class P
         if (control is not null) File.WriteAllText(control, "");
         if (visible != null) {
             var anchor = botContext!.Origin!.Value;
-            await VisibleAction.AwaitBind(bindLog!, myId, async () =>
+            uint entity = await VisibleAction.AwaitBind(bindLog!, myId, async () =>
                 await Emit(PositionCodec.BuildPosition(anchor.X, anchor.Y, anchor.Z, 0, false, false, s2, SenderMs())), reader, hard);
-            Console.WriteLine($"BOT-T4 peer={myId} spawned=native-bind-confirmed render=unverified utc_ms={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
+            Console.WriteLine($"BOT-T4 peer={myId} spawned=native-bind-confirmed eid=0x{entity:X} render=unverified utc_ms={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
             sw.Restart();
         }
         while (sw.Elapsed.TotalSeconds < endT || visible is { Cleared: false })
@@ -822,7 +838,15 @@ static partial class P
                 (x, y, zBase, z) = (anchor.X, anchor.Y + pose.Offset, anchor.Z, anchor.Z);
                 yaw = pose.Returning ? MathF.PI : 0;
                 speed = pose.Speed;
-                s2 = s2 with { Bits = pose.Phase == "crouch" ? BodyState2Bits.Crouched : BodyState2Bits.None };
+                s2 = s2 with {
+                    Bits = pose.Phase switch {
+                        "guard" => BodyState2Bits.CombatMode | BodyState2Bits.BlockHeld,
+                        "attack" when training => BodyState2Bits.CombatMode,
+                        "crouch" => BodyState2Bits.Crouched,
+                        _ => BodyState2Bits.None
+                    },
+                    GuardStance = pose.Phase == "guard" ? WireGuardStance.Right : WireGuardStance.None
+                };
                 if (pose.Edge && pose.Phase == "attack") {
                     var swing = new AttackEvent(SenderMs(), 1, WireZone.UpperRight, 1, 0, BotSwingRow);
                     await Emit(outbox.Build(ActionKind.Attack, ActionPhase.Commit, swing.ToBytes()));
@@ -858,7 +882,7 @@ static partial class P
             bool nonZero = s2.SpeedCm != 0 || s2.Bits != 0;
             bool hb = nonZero && t - lastSentT >= 1.0;
             bool due = changed || hb || sample?.Edge == true;
-            double period = moving || jumpT0 >= 0 ? 0.030 : 2.0;
+            double period = moving || jumpT0 >= 0 ? (training ? 0.1 : 0.030) : 2.0;
             if (t - lastPos >= period || due)
             {
                 lastPos = t;
@@ -878,6 +902,7 @@ static partial class P
             await reader;
             hard.ThrowIfCancellationRequested();
             if (si != steps.Count || botPoses == 0) throw new IOException("T4 playback did not reach every station.");
+            if (training && botActions != 1) throw new IOException("Training swing station was missed.");
             if (visible != null) Console.WriteLine($"BOT-T4 peer={myId} leave=closing final-engine-receipt=unobserved utc_ms={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
             Console.WriteLine($"BOT-T4 role=joiner complete=1 poses={botPoses} actions={botActions} ranged={botRanged}");
         }
