@@ -76,6 +76,7 @@ struct Register { Register() { wo203::reg_op(251, snapshot_op); } } g_register;
 uint64_t generation() { return wo216::lifecycle_generation(); }
 bool gameplay() { return wo216::lifecycle_gameplay(); }
 bool ready_context(Context c) { return p4rules::fresh(c, now_ms(), generation(), gameplay(), g_lifeEdge.load()); }
+uint64_t life_revision() { return g_pvpLifeRevision.load(std::memory_order_acquire); }
 uint64_t life_edge_tick(){return g_lifeEdge.load();}
 static uint64_t prepare_pvp_salt() {
     // A DLL restart on the same relay link must never restart a previous proof.

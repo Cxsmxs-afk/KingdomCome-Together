@@ -19,6 +19,7 @@ void tick();
 void note_life_edge(const char* why); // main-thread actual down/up edges fence stale challenges
 void invalidate(); // off-main safe: invalidate protection; no engine call
 uint64_t generation();
+uint64_t life_revision(); // changes on life edges and invalidation, including edges in the same millisecond
 uint64_t life_edge_tick(); // cached actual local life edge; no engine read
 uint64_t pvp_life_proof(const char** source = nullptr); // opaque proof of the current native body, zero until bound
 bool pvp_body_matches(void* soul, uint64_t wuid); // main thread, agrees with the proof's observed body

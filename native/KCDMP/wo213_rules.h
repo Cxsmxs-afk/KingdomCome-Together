@@ -53,7 +53,21 @@ inline uint32_t twin_off_bits(const char* list) {
 constexpr double kLocalAskedS = 1.0;      // read each frame while the agent asked within this
 constexpr double kLocalFreshS = 0.25;     // the reader answers from a read this recent; older (a menu, a load): the main-thread path
 inline bool local_wanted(double nowS, double askedS) { return askedS > 0 && nowS - askedS <= kLocalAskedS; }
+struct LocalScope {
+    uint64_t life, physicalWorld, lifecycle, loadStamp;
+};
+
+inline bool same_local_scope(LocalScope sample, LocalScope current) {
+    return sample.life && sample.physicalWorld && (sample.lifecycle & 1) &&
+           sample.life == current.life && sample.physicalWorld == current.physicalWorld &&
+           sample.lifecycle == current.lifecycle && sample.loadStamp == current.loadStamp;
+}
+
 inline bool local_fresh(double nowS, double readS) { return readS > 0 && nowS - readS >= 0 && nowS - readS <= kLocalFreshS; }
+inline bool can_serve_local(double now, double at, LocalScope sampled, LocalScope beforeCopy, LocalScope afterCopy) {
+    return local_fresh(now, at) && same_local_scope(sampled, beforeCopy) && same_local_scope(sampled, afterCopy);
+}
+
 
 // ---- D.2 the bands (config values: the agent sends them with the word; these are the defaults) ----
 struct Bands {

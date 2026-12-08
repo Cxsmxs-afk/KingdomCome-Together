@@ -4,6 +4,7 @@
 #include "wo163.h"
 #include "wo203.h"
 #include <array>
+#include <atomic>
 #include <vector>
 #include <algorithm>
 #include <cstring>
@@ -44,7 +45,8 @@ bool gameplay(){
 Backend g_backend;
 constexpr size_t kHandles=1024,kOwnMax=128,kMirrorMax=384,kRevisionsMax=4096,kPageRows=16;
 std::array<Handle,kHandles> g_handles;
-uint64_t g_token=0,g_physical=1,g_revision=0,g_added=0,g_fallbacks=0;
+std::atomic<uint64_t> g_physical{1}; // read by the pipe when validating a frame sample
+uint64_t g_token=0,g_revision=0,g_added=0,g_fallbacks=0;
 uint32_t g_world=0;uint64_t g_resetGeneration=0;
 bool g_preparing=false,g_scopeKnown=false;
 EventFn g_event=nullptr;

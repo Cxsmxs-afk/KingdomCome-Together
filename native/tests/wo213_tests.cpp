@@ -29,6 +29,15 @@ int wo213_tests(int* passed) {
     WCHECK(local_fresh(10.0, 9.9) && !local_fresh(10.0, 9.7) && !local_fresh(10.0, 0) && !local_fresh(10.0, 10.1),
            "answered from a read of the last 250 ms; older (a menu, a load) or none: the main-thread path");
 
+    // Same cached player and timestamp, before the frame hook gets another turn.
+    const LocalScope sampled{7, 3, 5, 11};
+    WCHECK(can_serve_local(10.0, 9.99, sampled, sampled, sampled), "unchanged gameplay scope permits cached State2");
+    WCHECK(!can_serve_local(10.0, 9.99, sampled, sampled, {8, 3, 5, 11}), "life edge retires aim even on the same player");
+    WCHECK(!can_serve_local(10.0, 9.99, sampled, sampled, {7, 4, 5, 11}), "physical world alone retires the sample");
+    WCHECK(!can_serve_local(10.0, 9.99, sampled, sampled, {7, 3, 6, 11}), "leaving gameplay retires the sample");
+    WCHECK(!can_serve_local(10.0, 9.99, sampled, sampled, {7, 3, 5, 15}), "load control revision retires the sample");
+    WCHECK(!can_serve_local(10.0, 9.99, {}, sampled, sampled), "uncertain capture cannot be served");
+
     // ---- D.2 the bands
     Bands b{};
     WCHECK(band(10, true, b) == 0 && band(10, false, b) == 1 && band(16, true, b) == 1, "fighting within 15 m is the top band; drawn at 16 m is 40 m's");

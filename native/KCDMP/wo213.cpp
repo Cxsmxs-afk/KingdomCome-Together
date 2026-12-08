@@ -6,6 +6,11 @@
 #include "wo203.h"
 #include "wo163.h"
 #include "log.h"
+#include "p4.h"
+#include "respawn.h"
+#include "p5_marker.h"
+#include "load_sequence.h"
+#include "wo216.h"
 #include "npc_drive.h"
 #include <windows.h>
 #include <atomic>
@@ -40,7 +45,14 @@ std::atomic<uint32_t> c_playoutMaxUs{0};
 uint16_t rd16(const uint8_t* p) { uint16_t v; std::memcpy(&v, p, 2); return v; }
 
 // D.4: this frame's read of the local player (written by the frame hook on the main thread, copied by the pipe's reader)
-struct LocalRead { bool ok = false, ok2 = false; localstate::LocalState ls{}; motion::State2 st2{}; double atS = 0; };
+LocalScope local_scope() {
+    if (!respawn::session_active()) return {};
+    const auto load = loadsequence::stamp();
+    const auto gate = loadsequence::gate(load);
+    if (gate != loadsequence::Gate::Play && gate != loadsequence::Gate::Legacy) return {};
+    return {p4::life_revision(), p5::physical_world(), wo216::lifecycle_observation_stamp(), load};
+}
+struct LocalRead { LocalScope scope{}; bool ok = false, ok2 = false; localstate::LocalState ls{}; motion::State2 st2{}; double atS = 0; };
 SRWLOCK g_localLock = SRWLOCK_INIT;
 LocalRead g_local{};
 std::atomic<double> g_localAskedS{0};
@@ -52,10 +64,12 @@ void tick() {
     const double now = npcdrive::now_s();
     if (!local_wanted(now, g_localAskedS.load(std::memory_order_relaxed))) return;
     LocalRead r{};
+    r.scope = local_scope();
     r.ok = localstate::read_local_state(&r.ls);
     if (r.ok) r.ok2 = motion::read_local_state2(&r.st2, r.ls.rotZ);
     r.atS = now;
-    AcquireSRWLockExclusive(&g_localLock);
+    if (!TryAcquireSRWLockExclusive(&g_localLock)) return;
+    if (!same_local_scope(r.scope, local_scope())) r.scope = {};
     g_local = r;
     ReleaseSRWLockExclusive(&g_localLock);
     c_localReads.fetch_add(1, std::memory_order_relaxed);
@@ -135,10 +149,14 @@ bool local_take(localstate::LocalState* ls, bool* ok, motion::State2* st2, bool*
     const double now = npcdrive::now_s();
     g_localAskedS.store(now, std::memory_order_relaxed);
     if (!on(kBitFigureBand)) return false;
+    const LocalScope before = local_scope();
     AcquireSRWLockShared(&g_localLock);
     const LocalRead r = g_local;
     ReleaseSRWLockShared(&g_localLock);
-    if (!local_fresh(now, r.atS)) { c_localFallback.fetch_add(1, std::memory_order_relaxed); return false; }
+    if (!can_serve_local(now, r.atS, r.scope, before, local_scope())) {
+        c_localFallback.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
     *ls = r.ls; *ok = r.ok; *st2 = r.st2; *ok2 = r.ok2;
     c_localServed.fetch_add(1, std::memory_order_relaxed);
     return true;
