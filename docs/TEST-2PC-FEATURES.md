@@ -121,3 +121,16 @@ Für WO-220 pro Aufnahme einen neuen Collect-Tag verwenden. `scoreboard.py` wert
 4. Nicht mit dem separaten, weiterhin offenen Joiner-Absturz nach vielen NPC-Toden vermischen. Dafür gilt der bestehende [Kampf-Dauerlauf](TEST-2PC-BUGFIX.md).
 
 Historische [WO-88-Logauswertung](https://github.com/DeepFriedDepp/KingdomCome-Together/blob/v0.65.6-beta/docs/WO-88-findings.md) ist Beleg für alte Reload- und Uhrprobleme, nicht für den Nexus-Fehler. Die [Release-Notizen zu 0.65.6-beta](https://github.com/DeepFriedDepp/KingdomCome-Together/releases/tag/v0.65.6-beta) nennen den seltenen Joiner-Absturz nach vielen Toden weiterhin als offen und sind kein Ersatz für die Abnahme des Forks.
+
+## Lokale Trainingssitzung mit SynthPeer
+
+Für die Loopback-Probe am laufenden lokalen Test-Relay in einer Shell mit
+`KCDMP_TEST_BOT=1` den C#-Host starten:
+
+```sh
+dotnet run --project tools/wo118/synthpeer -- --test-bot --join-host125 /tmp/training.whs --world-time 28800 --test-separate-training
+```
+
+`/tmp/training.whs` steht für eine separat bereitgestellte Wegwerf-Fixture außerhalb des Checkouts.
+Der Host kündigt getrennte Welten an. Der Trainingsgast kann diesen Status ohne Save-Transfer
+erkennen. Ein leerer Bindungsnachweis lässt die Bestätigung einer gespawnten Figur offen.

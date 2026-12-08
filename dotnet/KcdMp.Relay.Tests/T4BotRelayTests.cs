@@ -21,6 +21,28 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
     private string Port => relay.TcpPort.ToString(CultureInfo.InvariantCulture);
     private ClientHandler Clients => relay.Services.GetRequiredService<ClientHandler>();
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Synth_training_session_is_explicit(bool separate)
+    {
+        await WaitForAsync(() => Clients.ReadyClientCount == 0, "Previous peers still connected");
+        using var fixture = new BotFixture();
+        string save = fixture.Write("training.whs", BotFixture.Save());
+        string bind = fixture.Write("binding.log", "");
+        var args = new List<string> { "--test-bot", "--join-host125", save, "--world-time", "28800",
+            "--name", "training-host", "--port", Port, "--duration", "45" };
+        if (separate) args.Add("--test-separate-training");
+        await using var host = T4BotTools.Start("SynthPeer", true, args.ToArray());
+        await WaitForAsync(() => Clients.DamageAuthority?.Name == "training-host", "Host failed to start", host);
+        await using var guest = T4BotTools.Start("AvatarPeer", true, "--test-bot", "--scenario", "solo-training",
+            "--bind-log", bind, "--port", Port, "--duration", "15");
+        var result = await guest.WaitAsync();
+        Assert.Contains(separate ? "separate-training=1 world=" : "complete=0 reason=io-or-join", result.Output);
+        if (!separate) Assert.DoesNotContain("separate-training=1", result.Output);
+        Assert.DoesNotContain("spawned=native-bind-confirmed", result.Output);
+    }
+
     [Fact]
     public async Task Scripted_joiner_refuses_to_play_when_it_would_be_the_relay_authority()
     {

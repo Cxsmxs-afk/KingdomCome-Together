@@ -249,7 +249,7 @@ static class Host125
             Say("BOT-T4 role=host refused=save_requires_henry_and_seed");
             return 2;
         }
-        bool shared = true;
+        bool shared = bot?.SeparateTraining != true;
         bool loading = false;   // like a WO-125 host agent: silent, and joins deferred, while a load runs
         uint seq = 0;
         var parent = new Dictionary<string, string?>(StringComparer.Ordinal) { [world.Md5] = null };
