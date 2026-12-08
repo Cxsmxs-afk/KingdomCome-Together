@@ -6,7 +6,7 @@
 #include <strings.h>
 
 #define __fastcall
-using DWORD = unsigned long;
+using DWORD = std::uint32_t;
 using HMODULE = void*;
 using LPCSTR = const char*;
 struct LARGE_INTEGER { long long QuadPart; };
