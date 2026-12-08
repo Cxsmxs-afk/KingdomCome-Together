@@ -23,6 +23,24 @@ class ScoreboardBundleTests(unittest.TestCase):
         os.utime(p, (sec, sec))
         return str(p)
 
+    def test_native_frame_requires_one_containing_scene_per_role(self):
+        host = Path(self.bundle('frames-A', 100))
+        guest = Path(self.bundle('frames-B', 101))
+        run = {'host': host, 'joiner': guest}
+        (host / 'kcdmp-native.log').write_text(
+            '[00:01:30.000] FRAME window_s=60 frames=3600 fps=60 ours_us_mean=100 ours_us_p95=150 '
+            'frame_ms_worst=71.5 slow_frames=2 ours_us_max=4000\n', encoding='utf-8')
+        split = scoreboard.cost(run, [('walk', 0, 40), ('walk', 60, 100)])
+        self.assertIsNone(split['host'])
+        self.assertEqual([0, 0], split['scene_windows']['host'])
+        self.assertEqual(1, split['transitions']['host']['windows'])
+        full = scoreboard.cost(run, [('walk', 0, 100)])
+        self.assertEqual([1], full['scene_windows']['host'])
+        self.assertEqual(0, full['transitions']['host']['windows'])
+        self.assertIsNone(full['joiner'])
+        row = full['host']
+        self.assertEqual((60, 71.5, 2, 4000), (row['fps'], row['frame_ms_worst'], row['slow_frames'], row['ours_us_max']))
+
     def test_partial_collection_cannot_pair_with_other_tag(self):
         matched_a = self.bundle('walk-A', 100)
         matched_b = self.bundle('walk-B', 101)

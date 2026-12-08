@@ -374,23 +374,53 @@ def lanes(run, swins):
     return out
 
 
+def frame_extremes(rows):
+    # A missing field in any contributing window leaves that summary unmeasured.
+    def combine(field, op):
+        return op(row[field] for row in rows) if rows and all(field in row for row in rows) else None
+
+    return {'frame_ms_worst': combine('frame_ms_worst', max),
+            'slow_frames': combine('slow_frames', sum),
+            'ours_us_max': combine('ours_us_max', max)}
+
+
 def cost(run, swins):
-    out = {}
+    out = {'transitions': {}, 'scene_windows': {}}
     for role in ('host', 'joiner'):
-        fr = []
+        fr, crossing = [], []
+        counts = [0] * len(swins)
         for l in _lines(os.path.join(run[role], 'kcdmp-native.log')):
             if ' FRAME ' not in l: continue
             m = NAT_T.match(l)
             if not m: continue
             t = _t(m)
-            d = dict(re.findall(r'(\w+)=([\d.]+)', l))
-            # a FRAME line closes a window: it counts when the window lies inside a scene
-            w = float(d.get('window_s', 60))
-            if in_windows(t, swins) is None or in_windows(t - w, swins) is None: continue
-            if 'ours_us_mean' in d: fr.append(d)
+            d = {}
+            for key, value in re.findall(r'\b(\w+)=(\d+(?:\.\d+)?)(?=\s|$)', l):
+                number = float(value)
+                if math.isfinite(number):
+                    d[key] = number
+            if not {'window_s', 'frames', 'fps', 'ours_us_mean'} <= d.keys() or min(d['window_s'], d['frames']) <= 0:
+                continue
+            if 'slow_frames' in d:
+                if d['slow_frames'].is_integer():
+                    d['slow_frames'] = int(d['slow_frames'])
+                else:
+                    del d['slow_frames']
+            start = t - d['window_s']
+            contained = False
+            for i, (_, left, right) in enumerate(swins):
+                if left <= start and t <= right:
+                    counts[i] += 1
+                    contained = True
+            if contained:
+                fr.append(d)
+            elif any(max(start, left) < min(t, right) for _, left, right in swins):
+                crossing.append(d)
+        out['scene_windows'][role] = counts
+        out['transitions'][role] = {'windows': len(crossing), **frame_extremes(crossing)}
         if not fr: out[role] = None; continue
         frames = sum(float(d['frames']) for d in fr)
-        out[role] = {'windows': len(fr), 'fps': sum(float(d['fps']) * float(d['frames']) for d in fr) / frames,
+        out[role] = {**frame_extremes(fr), 'windows': len(fr), 'fps': sum(float(d['fps']) * float(d['frames']) for d in fr) / frames,
                      'fps_min': min(float(d['fps']) for d in fr),
                      'ours_ms_mean': sum(float(d['ours_us_mean']) * float(d['frames']) for d in fr) / frames / 1000.0,
                      'ours_ms_p95': (sum(float(d['ours_us_p95']) for d in fr if 'ours_us_p95' in d) / max(1, sum(1 for d in fr if 'ours_us_p95' in d))) / 1000.0,
@@ -534,6 +564,17 @@ def table(res):
         c = co.get(role)
         if not c: o.append('| the %s | no FRAME line inside a scene | | | | |' % role); continue
         o.append('| the %s | %.2f ms | %.2f ms | %.2f ms | %.0f fps (lowest minute %.0f) | %d |' % (role, c['ours_ms_mean'], c['ours_ms_p95'], c['ours_ms_p95_worst'], c['fps'], c['fps_min'], c['faults']))
+    o.append('')
+    o.append('| native FRAME coverage | windows | worst frame (ms) | frames >50 ms | max mod cost (us) |')
+    o.append('|---|---:|---:|---:|---:|')
+    for role in ('host', 'joiner'):
+        for label, row in [('inside scene', co.get(role)), ('crossing scene boundary', co['transitions'][role])]:
+            row = row or {}
+            o.append('| %s %s | %d | %s | %s | %s |' % (role, label, row.get('windows', 0),
+                     f(row.get('frame_ms_worst')), f(row.get('slow_frames'), '%d'), f(row.get('ours_us_max'), '%.0f')))
+        for scene, count in zip(res['scenes'], co['scene_windows'][role]):
+            if count == 0:
+                o.append('| %s: %s | unmeasured (no complete window) | | | |' % (role, scene['label']))
     o.append('')
     if res.get('works_run'):
         o.append('The checks are from their own run, `%s`%s.' % (res['works_run'], (': a game exited there at the step `%s` (%s) -- every check after it is "not run"' % (
