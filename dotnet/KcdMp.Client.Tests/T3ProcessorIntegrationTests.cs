@@ -19,12 +19,12 @@ public sealed class ProcessorFrameIntegrationCollection { }
 public class T3ProcessorIntegrationTests(ITestOutputHelper output)
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
-    private sealed class Game(Func<CancellationToken, Task> send) : HttpMessageHandler
+    private sealed class Game(Func<CancellationToken, Task> send, Action<HttpRequestMessage>? observe = null) : HttpMessageHandler
     {
         public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Calls;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
-        { Interlocked.Increment(ref Calls); Entered.TrySetResult(); await send(token); return new(HttpStatusCode.OK) { Content = new StringContent("ok") }; }
+        { observe?.Invoke(request); Interlocked.Increment(ref Calls); Entered.TrySetResult(); await send(token); return new(HttpStatusCode.OK) { Content = new StringContent("ok") }; }
     }
     private static void Set(GameBridge b, string field, object value) => typeof(GameBridge).GetField(field, Private)!.SetValue(b, value);
     private static T Get<T>(GameBridge b, string field) => (T)typeof(GameBridge).GetField(field, Private)!.GetValue(b)!;
@@ -63,10 +63,16 @@ public class T3ProcessorIntegrationTests(ITestOutputHelper output)
     [Fact]
     public async Task An_identical_role_frame_retries_after_the_first_apply_was_abandoned()
     {
-        var game = new Game(_ => Task.CompletedTask);
+        int roleWrites = 0;
+        var game = new Game(_ => Task.CompletedTask, request =>
+        {
+            if (Uri.UnescapeDataString(request.RequestUri!.Query).Contains("KCD2MP_SetHitSensor(false)", StringComparison.Ordinal))
+                Interlocked.Increment(ref roleWrites);
+        });
         await using var transport = new HttpGameTransport("http://localhost:1403", 5000, game) { BatchingEnabled = false };
         var b = Bridge(transport, "World");
-        var gate = Get<SemaphoreSlim>(b, "_hostAuthorityGate");
+        var gate = Get<SemaphoreSlim>(b, "_hostCalendarGate");
+        long authorityGeneration = Get<long>(b, "_hostAuthorityGeneration");
         await gate.WaitAsync();
         using var testStop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var clock = new ManualFrameTime();
@@ -81,6 +87,7 @@ public class T3ProcessorIntegrationTests(ITestOutputHelper output)
             }, 100, testStop.Token, clock);
             Task first = await started.Task.WaitAsync(testStop.Token);
             await clock.Armed.WaitAsync(testStop.Token);
+            Assert.Equal(authorityGeneration, Get<long>(b, "_hostAuthorityGeneration"));
             Assert.False(first.IsCompleted);
             Assert.Equal(0, game.Calls);
             clock.Expire();
@@ -91,11 +98,12 @@ public class T3ProcessorIntegrationTests(ITestOutputHelper output)
             Assert.False(Get<bool>(b, "_combatRoleApplyComplete"));
         }
         finally { gate.Release(); }
+        Assert.Equal(0, roleWrites);
         var retry = await ProcessorFrameScope.RunAsync(token => (Task)Call(b, "ApplyCombatRoleAsync", false, token)!,
             5000, testStop.Token, new ManualFrameTime()).WaitAsync(testStop.Token);
         Assert.Equal(ProcessorFrameScope.Outcome.Completed, retry.Status);
         Assert.True(Get<bool>(b, "_combatRoleApplyComplete"));
-        Assert.True(game.Calls > 0);
+        Assert.Equal(1, roleWrites);
     }
 
     [Fact]
