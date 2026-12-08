@@ -5246,6 +5246,7 @@ public partial class GameBridge(ClientConfig config)
             {
                 // Disconnect packet: [ghostId:1]
                 byte ghostId = payload[0];
+                frame.PvpContact?.Session.NoteBodyDetached(ghostId);
                 Console.WriteLine($"[disconnect] ghost {ghostId} removed");
                 // WO-211 A.1.5: was it a partner in this world (its leash state fresh and "in world")? Read before anything forgets it.
                 bool w211InWorld = _leashJoinerState.TryGetValue(ghostId, out var w211Ls) && (w211Ls.S.Flags & Protocol.LeashFlagInWorld) != 0
@@ -5287,7 +5288,6 @@ public partial class GameBridge(ClientConfig config)
                 if (_isDamageAuthority) { try { await Wo174LeaveBeforeRemoveAsync(ghostId); } catch (Exception ex) { Console.WriteLine($"MP-W174 leave-fight failed: {ex.Message}"); } }
                 _ghostEntityIds.TryRemove(ghostId.ToString(), out _);
                 _w214FigureBirths.TryRemove(ghostId.ToString(), out _);
-                frame.PvpContact?.Session.NoteBodyDetached(ghostId);
                 BumpGhostGeneration(ghostId.ToString(), "peer disconnected");
                 if (_peerApproach.TryRemove(ghostId, out _))
                     try { await ExecLuaAsync($"if KCD2MP_QuestPromptMoot then KCD2MP_QuestPromptMoot(\"peer left\", \"{ghostId}\") end"); } catch (Exception closeError) when (closeError is OperationCanceledException or ObjectDisposedException or IOException or System.Net.Sockets.SocketException) { } catch (Exception caughtFailure) { Faults.ReportThrottled("peer-quest-prompt-clear", caughtFailure); }

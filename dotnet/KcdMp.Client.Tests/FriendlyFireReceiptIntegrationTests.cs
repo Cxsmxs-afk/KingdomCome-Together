@@ -814,6 +814,29 @@ public sealed class FriendlyFireReceiptIntegrationTests
         return frames;
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Disconnected_contact_cannot_follow_a_reused_ghost_slot(bool rosterFirst)
+    {
+        var session = new GameBridge.PvpContactSession(Stream.Null);
+        const byte ghost = 2;
+        const uint entity = 0xC002;
+        if (rosterFirst) session.NoteTarget(ghost, 3, entity, new(1, 42), 100);
+        Assert.True(session.TryClaim(ghost, 3, 1));
+        session.NoteBodyDetached(ghost);
+        session.NoteBodyBinding(ghost);
+        session.NoteTarget(ghost, 3, entity, new(2, 43), 200);
+        Assert.Equal(0UL, session.FindTarget(ghost, entity).Proof);
+        Assert.False(session.SourceCurrent(ghost, 3));
+        Assert.False(session.TryClaim(ghost, 3, 2));
+        session.NoteTarget(ghost, 4, entity, new(1, 44), 300);
+        Assert.Equal(44UL, session.FindTarget(ghost, entity).Proof);
+        Assert.True(session.TryClaim(ghost, 4, 1));
+        Assert.False(session.TryClaim(ghost, 4, 1));
+        Assert.False(session.SourceCurrent(ghost, 3));
+    }
+
     [Fact]
     public void Guest_roster_diagnostic_is_session_scoped_and_never_logs_the_proof()
     {

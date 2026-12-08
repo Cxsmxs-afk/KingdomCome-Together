@@ -83,10 +83,21 @@ public partial class GameBridge
             lock (_received)
             {
                 ref var bound = ref _received[source];
-                if (incarnation < bound.Incarnation || incarnation < _targets[source].Incarnation) return false;
+                if (incarnation < bound.Incarnation || !SourceCurrentLocked(source, incarnation)) return false;
                 if (incarnation > bound.Incarnation) bound = (incarnation, default);
                 return bound.Window.TryClaim(sequence);
             }
+        }
+
+        private bool SourceCurrentLocked(byte source, ulong incarnation)
+        {
+            var target = _targets[source];
+            return incarnation >= target.Incarnation && (!target.Detached || incarnation > target.Incarnation);
+        }
+
+        public bool SourceCurrent(byte source, ulong incarnation)
+        {
+            lock (_received) return SourceCurrentLocked(source, incarnation) && incarnation >= _received[source].Incarnation;
         }
 
         public bool TryClaimMeasurement(CombatPipe pipe, PvpHitNotice notice)
@@ -113,7 +124,7 @@ public partial class GameBridge
                 proofChanged = target.Life.Proof != life.Proof;
                 if (newPeer)
                     target = (incarnation, life, target.Incarnation != 0 && !target.Detached ? currentEntity : 0, false, observedTick);
-                else if (incarnation == target.Incarnation && life.Revision > target.Life.Revision)
+                else if (!target.Detached && incarnation == target.Incarnation && life.Revision > target.Life.Revision)
                 {
                     target.Life = life;
                     target.ObservedTick = Math.Max(target.ObservedTick, observedTick);
@@ -131,7 +142,7 @@ public partial class GameBridge
             lock (_received)
             {
                 var target = _targets[ghost];
-                return entity != target.RetiredEntity
+                return !target.Detached && entity != target.RetiredEntity
                     ? (target.Incarnation, target.Life.Proof, Math.Max(target.ObservedTick, _bodyBoundary[ghost]))
                     : default;
             }
@@ -147,6 +158,7 @@ public partial class GameBridge
             lock (_received)
             {
                 ref var target = ref _targets[ghost];
+                target.Incarnation = Math.Max(target.Incarnation, _received[ghost].Incarnation);
                 target.RetiredEntity = 0;
                 target.Detached = true;
                 _bodyBoundary[ghost] = (ulong)Environment.TickCount64;
@@ -857,7 +869,7 @@ public partial class GameBridge
         TracePvpRead(scope, attacker, sequence, recipientLife);
         var r = await _combat.ApplyPvpHitAsync(hit.Stamina, hit.Health, Wo155PvpFlags(hit.Flags), attacker, ct,
             recipientCurrent: () => _ffSession && hit.Victim == Volatile.Read(ref _myGhostId) &&
-                PvpRecipientCurrent(scope), sequence: sequence, incarnation: incarnation,
+                PvpRecipientCurrent(scope) && scope.Session.SourceCurrent(attacker, incarnation), sequence: sequence, incarnation: incarnation,
             ingressTick: (ulong)scope.ReadTick, recipientLife: recipientLife);
         _w121FfIn++;
         string outcome = (r.Ok, r.Reason) switch
