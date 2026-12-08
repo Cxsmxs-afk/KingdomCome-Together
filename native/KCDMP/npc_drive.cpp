@@ -1458,6 +1458,8 @@ uint8_t bind_main(const BindRequest& req) {
     // every ~3 s (1,266 of 2,894 binds), each time a fresh puppet (its blend, its play-out, its ring for a stream quiet 2 s)
     {
         auto bi = g_bound.find(key);
+        if (bi != g_bound.end() && bi->second.pendingDrop != kOk)
+            return refuse(kOwnerBusy, "previous release still pending");
         if (bi != g_bound.end() && bi->second.wuid == wuid &&
             wo214rules::bind_noop(wo214::on(wo214rules::kBitOneBind), true, bi->second.eid, bi->second.ent, req.eid, e)) {
             wo214::note_rebind_noop();

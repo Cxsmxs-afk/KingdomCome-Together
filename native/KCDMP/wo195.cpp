@@ -101,17 +101,18 @@ uint8_t release(uint32_t eid, const char* why) {
     if (!eid) return 0;
     uint8_t held = 0;
     if (wo132::release_dead(eid)) held |= kHeldEngage;
-    held |= wo187::drop_wish(eid, "the copy is dead (WO-195)");
+    bool pinCleared = false;
+    held |= wo187::drop_wish(eid, "the copy is dead (WO-195)", &pinCleared);
     held |= motion::drop_fight_holds(eid, why);
     c_releases.fetch_add(1);
     if (held & kHeldEngage) c_releasedEngage.fetch_add(1);
     if (held & kHeldGuard) c_releasedGuard.fetch_add(1);
     if (held & kHeldWish) c_releasedWish.fetch_add(1);
-    if (held & kHeldPin) c_releasedPin.fetch_add(1);
+    if (pinCleared) c_releasedPin.fetch_add(1);
     if (held & kHeldCombat) c_releasedCombat.fetch_add(1);
     uint8_t cm = kUnreadable, lv = kUnreadable;
     read_body(eid, &cm, &lv);
-    logf("WO195-RELEASE npc=%s eid=0x%X why=%s held=%s combat_mode=%s living=%s -- nothing of the mod holds it in a fight: the game's own death takes the body",
+    logf("WO195-RELEASE npc=%s eid=0x%X why=%s held=%s combat_mode=%s living=%s",
          name_of(eid), eid, why, mask_text(held).c_str(), cm == kUnreadable ? "?" : (cm ? "on" : "off"), lv == kUnreadable ? "?" : (lv ? "yes" : "no(ragdoll)"));
     return held;
 }

@@ -149,7 +149,7 @@ struct Wish {
     uint32_t target = 0;       // the figure's entity id (kind Figure); 0 for the local player
     uint8_t why = 0;
     double refreshedAt = 0, checkedAt = 0;
-    bool applied = false, pinned = false;
+    bool applied = false, pinned = false, ownsPin = false;
     int overwrites = 0;
     void* pinFrom = nullptr; void* pinTo = nullptr;
     uint32_t windups = 0;
@@ -197,13 +197,16 @@ bool scope_current(uint32_t copy, const Wish& w) {
         w.entity == engine::entity_by_id(copy) && w.targetEntity && w.targetEntity == wish_entity(w);
 }
 
-void unpin(uint32_t copy, Wish& w, const char* why) {
-    if (!w.pinned) return;
-    if (w.pinFrom && w.pinTo && scope_current(copy, w) && hits::soul_of_eid(copy) == w.pinFrom &&
+bool unpin(uint32_t copy, Wish& w, const char* why) {
+    if (!w.pinned) return false;
+    int cleared = -1;
+    if (w.ownsPin && w.pinFrom && w.pinTo && scope_current(copy, w) && hits::soul_of_eid(copy) == w.pinFrom &&
         hits::soul_of_eid(w.kind == Opp::LocalPlayer ? kPlayerEntity : w.target) == w.pinTo)
-        sctx::set_soul_relation(w.pinFrom, w.pinTo, "combat_forcedTarget", false);
-    logf("WO187-OPP npc=%s pin cleared (%s)", name_of(copy), why);
-    w.pinned = false; w.pinFrom = w.pinTo = nullptr;
+        cleared = sctx::set_soul_relation(w.pinFrom, w.pinTo, "combat_forcedTarget", false);
+    logf("WO187-OPP npc=%s pin retired (%s) result=%s", name_of(copy), why,
+         !w.ownsPin ? "preexisting" : cleared == 1 ? "cleared-readback" : cleared == 0 ? "already-clear" : "unconfirmed");
+    w.pinned = false; w.ownsPin = false; w.pinFrom = w.pinTo = nullptr;
+    return cleared == 1;
 }
 
 // The wish's target pinned with the game's own forced-target relation (copy -> target): the skirmish picker's forced relation wins outright.
@@ -211,7 +214,7 @@ void pin_now(uint32_t copy, Wish& w, uint32_t want, const char* why) {
     void* fs = hits::soul_of_eid(copy);
     void* ts = hits::soul_of_eid(want);
     const int r = fs && ts ? sctx::set_soul_relation(fs, ts, "combat_forcedTarget", true) : -1;
-    if (r >= 0) { w.pinned = true; w.pinFrom = fs; w.pinTo = ts; c_pinned.fetch_add(1); }
+    if (r >= 0) { w.pinned = true; w.ownsPin = r == 1; w.pinFrom = fs; w.pinTo = ts; c_pinned.fetch_add(1); }
     if (c_pinned.load() <= kLogFirst || r < 0)
         logf("WO187-OPP npc=%s pinned to %s with combat_forcedTarget (%s) -> %s", name_of(copy), who(want).c_str(), why,
              r == 1 ? "set (read back)" : r == 0 ? "already set" : "NOT set (the context manager refused)");
@@ -254,12 +257,7 @@ void apply_wish(uint32_t copy, Wish& w, double now, const char* moment) {
     if (c_overwritten.load() <= kLogFirst || c_overwritten.load() % 50 == 0)
         logf("WO187-OPP npc=%s overwritten (was=%s, wished %s) -- written back (#%d this wish, %s)", name_of(copy), who(was).c_str(), who(want).c_str(), w.overwrites, moment);
     if (pin_due(w.overwrites, w.pinned, g_pin.load()) || (w.mirrored && !w.pinned && g_pin.load())) {   // WO-209 A: the copy's AI never picks
-        void* fs = hits::soul_of_eid(copy);
-        void* ts = hits::soul_of_eid(want);
-        const int r = fs && ts ? sctx::set_soul_relation(fs, ts, "combat_forcedTarget", true) : -1;
-        if (r >= 0) { w.pinned = true; w.pinFrom = fs; w.pinTo = ts; c_pinned.fetch_add(1); }
-        logf("WO187-OPP npc=%s pinned to %s with combat_forcedTarget after %d overwrites -> %s", name_of(copy), who(want).c_str(), w.overwrites,
-             r == 1 ? "set (read back)" : r == 0 ? "already set" : "NOT set (the context manager refused)");
+        pin_now(copy, w, want, "opponent overwritten");
     }
 }
 
@@ -603,11 +601,13 @@ bool direct_target_allowed(uint32_t copy) {
         !opp_wish_live(now_s(), it->second.refreshedAt) || !scope_current(copy, it->second);
 }
 
-uint8_t drop_wish(uint32_t eid, const char* why) {
+uint8_t drop_wish(uint32_t eid, const char* why, bool* pinCleared) {
+    if (pinCleared) *pinCleared = false;
     auto it = g_wishes.find(eid);
     if (it == g_wishes.end()) return 0;
     const uint8_t held = static_cast<uint8_t>(wo195rules::kHeldWish | (it->second.pinned ? wo195rules::kHeldPin : 0));
-    unpin(eid, it->second, why);
+    const bool cleared = unpin(eid, it->second, why);
+    if (pinCleared) *pinCleared = cleared;
     g_wishes.erase(it);
     c_dropped.fetch_add(1);
     logf("WO187-OPP npc=%s wish dropped (%s)", name_of(eid), why);
