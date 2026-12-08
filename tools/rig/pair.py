@@ -19,6 +19,7 @@ the tick is live (the launcher's VerifyInjectionAsync); then the agent starts wi
     python tools/rig/pair.py up <A|B>                    a copy to its main menu (B: the A.3 checks first; its instance box answered)
     python tools/rig/pair.py guard <A|B> [--user-folder X]   dry run: refused when the user folder resolves to the real saves
     python tools/rig/pair.py host A <playline> <save> [--agent-delay S | --at-load S] [--hitch S] [--settle-freeze] [--twin]
+    python tools/rig/pair.py dev-host --publish-local-avatarpeer   owned Solo-Abend A; stage artifact, then use normal host flow
     python tools/rig/pair.py join B                      the launcher's joiner, from its menu
     python tools/rig/pair.py collect <tag>               both bundles (LogPack) into the run folder
     python tools/rig/pair.py down                        agents, relay, both games (recorded processes only)
@@ -591,13 +592,46 @@ def settle_freeze(cid, port, after_wait_s=8.5):
     return th
 
 
-def host(cid, playline, save, agent_delay=None, twin=False, at_load=None, hitch_s=None, freeze=False):
+def dev_host_scope():
+    if not SOLO:
+        raise RuntimeError('developer host requires an owned Solo-Abend run')
+    solo_guard()
+    st = state()
+    run = solo_run()
+    if st.get('solo_run') != run or solo_owner() != run:
+        raise RuntimeError('developer host lost ownership of the recorded run')
+    for key in ('a', 'relay'):
+        if not procs.matches(st.get(key)):
+            raise RuntimeError('developer host needs its live recorded ' + key)
+    relay = st['relay']
+    if relay.get('loopback') is not True or relay.get('loopback_ready') is not True:
+        raise RuntimeError('developer host needs confirmed loopback listeners')
+    if any(procs.matches(st.get(key)) for key in ('agent_a', 'agent_b', 'b')):
+        raise RuntimeError('developer host requires copy A before any agent or guest starts')
+    return run, st['a'], st['relay']
+
+
+def developer_host():
+    from avatar_publish import publish
+    scope = dev_host_scope()
+    receipt = publish()
+    return host('A', '4', SOLO_HOST_SAVE, developer_context=(scope, receipt))
+
+
+def host(cid, playline, save, agent_delay=None, twin=False, at_load=None, hitch_s=None, freeze=False, *, developer_context=None):
     """The launcher's host: the save loads from the menu; 'Gameplay started'; 10 s (ConnectGateRule.SettleS); inject, verify,
     the agent with --hosting. at_load=S: the 0.62.7 field order instead -- CONNECT pressed by hand S seconds after the load
     command, while the save still loads (inject, verify, the agent), before 'Gameplay started'."""
     solo_guard()
     if SOLO and (cid != 'A' or playline != '4' or save != SOLO_HOST_SAVE):
         raise RuntimeError('Solo-Abend host uses copy A, playline 4 and ' + SOLO_HOST_SAVE)
+    if developer_context is not None:
+        scope, receipt = developer_context
+        if (cid, playline, save) != ('A', '4', SOLO_HOST_SAVE) or any((agent_delay is not None,
+                twin, at_load is not None, hitch_s is not None, freeze)):
+            raise RuntimeError('developer receipt requires the standard Solo-Abend host path')
+        if dev_host_scope() != scope:
+            raise RuntimeError('developer host changed during publish')
     p = plan(cid)
     st = state()
     key = cid.lower()
@@ -606,6 +640,8 @@ def host(cid, playline, save, agent_delay=None, twin=False, at_load=None, hitch_
     port = port_of(cid)
     off_t = time.time()
     w = procs.LogWatch(log, from_start=False)   # this launch's log, from now: the load's own "Gameplay started"
+    if developer_context is not None and dev_host_scope() != scope:
+        raise RuntimeError('developer host changed before save load')
     rig.console(port, 'wh_sys_LoadGame %s %s' % (playline, save))
     rig.note('send', copy=cid, what='wh_sys_LoadGame %s %s' % (playline, save))
     if at_load is not None:
@@ -625,12 +661,20 @@ def host(cid, playline, save, agent_delay=None, twin=False, at_load=None, hitch_
     settle = SETTLE_S if agent_delay is None else float(agent_delay)
     time.sleep(max(0.0, t_world + settle - time.time()))
     rig.note('connect', copy=cid, t_after_world=round(time.time() - t_world, 1))
+    if developer_context is not None and dev_host_scope() != scope:
+        raise RuntimeError('developer host changed before injection')
     if not inject_verify(cid, p, st, key): return 1
     if hitch_s:
         hitch(port, hitch_s)
         time.sleep(0.5)
         rig.say('copy', cid, 'main thread held %.1f s (the slow settle) as the agent starts' % hitch_s)
     th = settle_freeze(cid, port) if freeze else None
+    if developer_context is not None:
+        if dev_host_scope() != scope:
+            raise RuntimeError('developer host changed before agent startup')
+        # Rig-local artifact observation only. A later consumer must revalidate the
+        # staged bytes. It attests neither the separate agent EXE nor menu authority.
+        rig.say('local AvatarPeer staged', receipt.build_id, receipt.manifest_sha256)
     start_agent(cid, 'host', port, twin)
     if th: th.join()
     if hitch_s:
@@ -872,6 +916,10 @@ if __name__ == '__main__':
         rig.note('guard-dry-run', copy=a[0].upper(), user_folder=uf if uf is not None else cfg_user_folder(plan(a[0])['root']), refused=why)
         rig.say('guard %s (%s): %s' % (a[0].upper(), uf if uf is not None else 'its system.cfg', 'REFUSED -- ' + why if why else 'allowed'))
         sys.exit(1 if why else 0)
+    elif v == 'dev-host':
+        if a != ['--publish-local-avatarpeer']:
+            sys.exit('usage: pair.py dev-host --publish-local-avatarpeer')
+        sys.exit(developer_host())
     elif v == 'host':
         delay = float(a[a.index('--agent-delay') + 1]) if '--agent-delay' in a else None
         at_load = float(a[a.index('--at-load') + 1]) if '--at-load' in a else None

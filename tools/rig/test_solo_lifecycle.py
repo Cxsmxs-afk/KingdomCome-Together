@@ -37,6 +37,21 @@ class SoloLifecycleTests(unittest.TestCase):
         self.lock.write_text(self.run_id, encoding='utf-8')
         pair.rig.save_state({'solo_run': self.run_id})
 
+    def test_developer_scope_requires_both_recorded_loopback_flags(self):
+        self.own()
+        with patch.object(pair.procs, 'matches', side_effect=bool):
+            for flags in ({'loopback': True}, {'loopback': False, 'loopback_ready': True},
+                          {'loopback': True, 'loopback_ready': 'true'},
+                          {'loopback': True, 'loopback_ready': True}):
+                with self.subTest(flags=flags):
+                    relay = {'pid': 8, **flags}
+                    pair.rig.save_state({'solo_run': self.run_id, 'a': {'pid': 7}, 'relay': relay})
+                    if flags.get('loopback') is True and flags.get('loopback_ready') is True:
+                        self.assertEqual(relay, pair.dev_host_scope()[2])
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, 'confirmed loopback'):
+                            pair.dev_host_scope()
+
     def test_foreign_or_unadmitted_down_never_stops_processes(self):
         with patch.object(pair.procs, 'stop') as stop:
             self.assertEqual(0, pair.down('abend'))
