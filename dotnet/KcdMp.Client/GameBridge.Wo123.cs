@@ -296,18 +296,19 @@ public partial class GameBridge
 
     // ---------------------------------------------------------------- inbound frames
 
-    private async Task Wo123OnFrameAsync(int type, byte[] payload, CancellationToken ct, uint receiveWorld = 0)
+    private async Task Wo123OnFrameAsync(int type, byte[] payload, CancellationToken ct, uint receiveWorld = 0, Stream? receivedOn = null)
     {
         if (!SplitJoinDown(payload, out byte src, out uint joinId, out var body)) return;
         switch (type)
         {
             case Protocol.JoinRequestDown:
+                if (receivedOn is null || !ReferenceEquals(receivedOn, _wo122Stream)) return;
                 if (body.Length != 1 || body[0] != Protocol.JoinQuestVersion)
                 {
-                    await WriteJoinAsync(JoinStatusCodec.Build(src, joinId, Protocol.JoinStateRefused, Protocol.JoinReasonId("join-quest-version"), 0));
+                    await WritePacketAsync(receivedOn, JoinStatusCodec.Build(src, joinId, Protocol.JoinStateRefused, Protocol.JoinReasonId("join-quest-version"), 0), ct);
                     return;
                 }
-                await OnJoinRequestAsync(src, joinId);
+                await OnJoinRequestAsync(src, joinId, receivedOn, ct);
                 return;
             case Protocol.WorldAckDown:
             case Protocol.WorldDoneDown:
@@ -350,7 +351,8 @@ public partial class GameBridge
                 if (_joinOutId == joinId) { _joinOutId = 0; SetJoinUi("aborted", "The host stopped the join."); }
                 return;
             case Protocol.JoinStatusDown:
-                OnJoinStatusIn(src, joinId, body);
+                if (payload[1] != _myGhostId) return;
+                OnJoinStatusIn(src, joinId, body, receivedOn);
                 return;
             case Protocol.LeashDown:        // WO-114
                 Wo114OnLeashIn(src, body, ct, receiveWorld);
@@ -431,11 +433,18 @@ public partial class GameBridge
 
     private async Task TrySendStatusAsync(HostJoin j, byte state, string reason, ushort arg = 0)
     {
-        try { await WriteJoinAsync(JoinStatusCodec.Build(j.Joiner, j.JoinId, state, Protocol.JoinReasonId(reason), arg)); }
+        try
+        {
+            var scope = j.QuestScope;
+            if (scope.Relay is Stream link && ReferenceEquals(link, _wo122Stream) && !scope.RelayStop.IsCancellationRequested)
+                await WriteScopedPacketAsync(link, JoinStatusCodec.Build(j.Joiner, j.JoinId, state, Protocol.JoinReasonId(reason), arg), scope.RelayStop,
+                    new RelayWriteScope(() => ReferenceEquals(_wo122Stream, link) ? null : "relay-replaced",
+                        why => Console.WriteLine($"MP-JOIN host: status for 0x{j.JoinId:x8} dropped: {why}"), () => { }));
+        }
         catch (Exception ex) { Console.WriteLine($"MP-JOIN host: status {Protocol.JoinStateName(state)} not sent: {ex.Message}"); }
     }
 
-    private async Task OnJoinRequestAsync(byte joiner, uint joinId)
+    private async Task OnJoinRequestAsync(byte joiner, uint joinId, Stream receivedOn, CancellationToken ct)
     {
         if (!Wo206JoinMessageAdmitted(Protocol.JoinRequestDown, joinId, joiner)) return;   // WO-206 E: a late repeat never reopens a closed attempt
         string who = _ghostNames.TryGetValue(joiner, out var n) ? n : $"player {joiner}";
@@ -456,7 +465,9 @@ public partial class GameBridge
                 }
                 else
                 {
-                    j = new HostJoin { JoinId = joinId, Joiner = joiner, Partner = who };
+                    var scope = Wo137CaptureActionScope();
+                    if (!ReferenceEquals(scope.Relay, receivedOn)) return;
+                    j = new HostJoin { JoinId = joinId, Joiner = joiner, Partner = who, QuestScope = scope };
                     _hostJoin = j;
                 }
             }
@@ -464,7 +475,7 @@ public partial class GameBridge
         if (j is null)
         {
             Console.WriteLine($"MP-JOIN host: join 0x{joinId:x8} from ghost {joiner} refused: {refuse}");
-            await TryJoinControlAsync(() => WriteJoinAsync(JoinStatusCodec.Build(joiner, joinId, Protocol.JoinStateRefused, Protocol.JoinReasonId(refuse), 0)), "join-status-reply");
+            await TryJoinControlAsync(() => WritePacketAsync(receivedOn, JoinStatusCodec.Build(joiner, joinId, Protocol.JoinStateRefused, Protocol.JoinReasonId(refuse), 0), ct), "join-status-reply");
             return;
         }
         Console.WriteLine($"MP-JOIN host: join 0x{joinId:x8} requested by ghost {joiner} -- timeout {_joinTimeoutS} s once paused");
@@ -508,7 +519,6 @@ public partial class GameBridge
         var ct = j.Cts.Token;
         try
         {
-            j.QuestScope = Wo137CaptureActionScope();
             if (!LoadSequenceEnabled || j.QuestScope.World == 0 || j.QuestScope.LoadGeneration == 0)
                 throw new InvalidDataException("Join requires a verified host world generation.");
             // The engine probe may wait for Main. Keep the relay reader available for cancellation.
@@ -803,9 +813,7 @@ public partial class GameBridge
         catch (JoinSaveProofException ex)
         {
             resumeReason = ex.Reason;
-            if (j.QuestScope.Relay is Stream relay && ReferenceEquals(_wo122Stream, relay) && !j.QuestScope.RelayStop.IsCancellationRequested)
-                await TryJoinControlAsync(() => WritePacketAsync(relay, JoinStatusCodec.Build(j.Joiner, j.JoinId,
-                    Protocol.JoinStateRefused, Protocol.JoinReasonId(resumeReason), 0), j.QuestScope.RelayStop), "join-save-refused");
+            await TrySendStatusAsync(j, Protocol.JoinStateRefused, resumeReason);
             Console.WriteLine($"MP-JOIN host: join 0x{j.JoinId:x8} refused: {resumeReason}");
         }
         catch (Exception ex)
@@ -1156,7 +1164,7 @@ public partial class GameBridge
 
     private uint _joinReceivedId, _joinReceivedSeq;
 
-    private void OnJoinStatusIn(byte src, uint joinId, byte[] body)
+    private void OnJoinStatusIn(byte src, uint joinId, byte[] body, Stream? receivedOn)
     {
         if (body.Length >= 2 && body[0] is Protocol.JoinQuestSelected or Protocol.JoinQuestManifest or Protocol.JoinQuestAccepted)
         {
@@ -1167,6 +1175,24 @@ public partial class GameBridge
         if (state == Protocol.JoinStateSession) { Wo124OnSessionMode(src, reason, joinId, arg); return; }   // WO-124: the host's session mode (WO-125: + its world)
         if (state == Protocol.JoinStateReloading) { Wo125OnHostReloading(); return; }                   // WO-125: the host started a load
         if (state == Protocol.JoinStateHostKey) { Wo157OnHostKey(joinId); return; }                       // WO-157: the host's install key
+        if (state is Protocol.JoinStateRefused or Protocol.JoinStateResumed &&
+            (reason == Protocol.JoinReasonId("previous-save-unresolved") || reason == Protocol.JoinReasonId("save-proof-unconfirmed")))
+        {
+            lock (_joinGate)
+            {
+                if (_joinCalendarRequest is not { } pending || pending.JoinId != joinId || pending.Host != src ||
+                    !ReferenceEquals(pending.Link, receivedOn) || !ReferenceEquals(receivedOn, _wo122Stream) ||
+                    _joinOutId != joinId || _jj is not null || _joinRx is not null || _leaveInProgress || _isDamageAuthority) return;
+                _joinOutId = 0;
+                ClearJoinCharacterRequest();
+                ClearJoinCalendarBootstrap();
+                SetJoinUi("refused", reason == Protocol.JoinReasonId("previous-save-unresolved")
+                    ? "A previous host save could still finish. Restart the host game and agent before rejoining."
+                    : "The host could not confirm safe saving. Check that the host agent and game mod are the same build, then restart both.",
+                    Protocol.JoinReasonName(reason));
+            }
+            return;
+        }
         if (!Wo206JoinerStatusAdmitted(joinId, state)) return;   // WO-206 E: a status of an attempt not live here never reaches the UI
         string st = Protocol.JoinStateName(state), rs = Protocol.JoinReasonName(reason);
         Console.WriteLine($"MP-JOIN joiner: host status join=0x{joinId:x8} state={st} reason={rs} arg={arg}");
@@ -1178,10 +1204,7 @@ public partial class GameBridge
             case Protocol.JoinStateWaitingReady: SetJoinUi("received", "World received. Loading..."); break;
             case Protocol.JoinStateRefused:
                 _joinOutId = 0;
-                SetJoinUi("refused", rs == "previous-save-unresolved"
-                    ? "A previous host save could still finish. Restart the host game and agent before rejoining."
-                    : rs == "save-proof-unconfirmed" ? "The host could not confirm safe saving. Check that the host agent and game mod are the same build, then restart both."
-                    : rs == "not-henry" ? "Your host is in a part of the story where you can't join yet." : $"Your host can't take a join right now ({rs}).");   // WO-125
+                SetJoinUi("refused", rs == "not-henry" ? "Your host is in a part of the story where you can't join yet." : $"Your host can't take a join right now ({rs}).");   // WO-125
                 break;
             case Protocol.JoinStateResumed:
                 // WO-124: a message this joiner already gave (no own save, a failed splice) stays.

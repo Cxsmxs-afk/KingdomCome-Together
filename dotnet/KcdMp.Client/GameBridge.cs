@@ -4667,6 +4667,7 @@ public partial class GameBridge(ClientConfig config)
     /// at that moment (Wo206StampAtRead); 0 = none.</summary>
     private readonly record struct InFrame(int Type, byte[] Payload, long Arrival, uint Stamp)
     {
+        public Stream? JoinLink { get; init; }
         public bool LoadScoped { get; init; }
         public ulong LoadGeneration { get; init; }
         public CancellationToken LoadCancellation { get; init; }
@@ -4857,6 +4858,7 @@ public partial class GameBridge(ClientConfig config)
                 QuestOrderAtRead(type, payload, stream, stamp);
                 var inFrame = new InFrame(type, payload, arrival, stamp)
                 {
+                    JoinLink = type is Protocol.JoinRequestDown or Protocol.JoinStatusDown ? stream : null,
                     LoadScoped = LoadSequenceEnabled && LoadSequenceWorldFrame(type, payload),
                     LoadGeneration = load.Generation, LoadCancellation = load.Token,
                     Presentation = presentation, MarkerPeerSerial = markerPeer,
@@ -5198,7 +5200,7 @@ public partial class GameBridge(ClientConfig config)
             else if (Protocol.IsJoinDown(type, payloadLen))
             {
                 // WO-123: the join channel (request, offer, chunks, acks, done, abort, ready, status).
-                await Wo123OnFrameAsync(type, payload, ct, frame.Stamp);
+                await Wo123OnFrameAsync(type, payload, ct, frame.Stamp, frame.JoinLink);
             }
             else if (type == Protocol.WorldSavedDown && payloadLen == Protocol.WorldSavedDownPayloadLen)
             {
