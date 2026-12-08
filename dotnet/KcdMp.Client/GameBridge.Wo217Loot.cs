@@ -242,6 +242,11 @@ public partial class GameBridge
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string State, int Tries)> _w217CorpseState = new(StringComparer.Ordinal);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _w217CorpseAt = new(StringComparer.Ordinal);
     private long _w217CorpsesIn, _w217CorpseApplied, _w217CorpseShown, _w217CorpseMade;
+    // A removed row cannot prove that an asynchronous stand-in/death request completed.
+    // Only a manager that has never admitted body work can certify a fresh empty image.
+    private int _w217AdmittedCorpseWork;
+    private bool Wo217FreshCorpseManager => Volatile.Read(ref _w217AdmittedCorpseWork) == 0 &&
+        _w217CorpseWant.IsEmpty && _w217CorpseState.IsEmpty && _w217CorpseAt.IsEmpty;
     private byte _w217CorpseSrc;
     private sealed record CorpseWorld(InFrame Frame);
     private volatile CorpseWorld? _w217CorpseWorld;
@@ -261,6 +266,19 @@ public partial class GameBridge
     private async Task Wo217OnCorpsesAsync(byte src, List<Wo217LootRules.Corpse> corpses, InFrame? scoped = null)
     {
         if (!W217On("encounter_world") || scoped is { } rejected && !WorldBaselineCurrent(rejected, rejected.LoadCancellation)) return;
+        if (corpses.Count != 0)
+        {
+            lock (_joinGate)
+            {
+                Interlocked.Exchange(ref _w217AdmittedCorpseWork, 1);
+                if (_worldReceiver is { RequiresEmptyCorpseManager: true, Permit: { } permit } receiver &&
+                    JoinImageCurrent(receiver, permit))
+                {
+                    WorldSyncRejectBaseline(receiver, "corpse-work-during-reconstruction");
+                    return;
+                }
+            }
+        }
         var world = _w217CorpseWorld;
         if (scoped is { } frame && (world is null || frame.LoadCancellation != world.Frame.LoadCancellation))
         {

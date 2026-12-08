@@ -39341,6 +39341,21 @@ do
     end
     -- a corpse the host lists (seen in its last 60 s) is never parked by a stream that stopped
     E.listed = E.listed or {}
+    local function emptyReplicaManager()
+        return next(E.listed) == nil and next(E.seen) == nil
+    end
+    function KCD2MP_JoinEmptyCorpseCensus(tok, generation, lease, host, scope)
+        local reply = "unconfirmed"
+        if KCD2MP.s3ReadableWorld(generation, lease) and KCD2MP_W217On("encounter_world") then
+            local q = KCD2MP.t3Input.questJoin
+            if q.host == host and q.world == scope:sub(1, 8) and
+                (not q.corpseScope or q.corpseScope == scope) and not q.corpseConflict and emptyReplicaManager() then
+                q.corpseScope = scope
+                reply = "empty " .. scope
+            end
+        end
+        KCD2MP_EmitEvent("wo124_reply", tostring(tok) .. " " .. reply)
+    end
     function KCD2MP_W217CorpseHolds(name)
         local at = E.listed[tostring(name)]
         return at ~= nil and os.clock() - at < 60 and KCD2MP_W217On("encounter_world")
@@ -39352,6 +39367,11 @@ do
         local scoped = generation and (" " .. generation) or ""
         if not KCD2MP_W217On("encounter_world") then return false end
         name = tostring(name)
+        local join = KCD2MP.t3Input and KCD2MP.t3Input.questJoin
+        if join and join.corpseScope then
+            join.corpseConflict = true
+            return false
+        end
         E.listed[name] = os.clock()
         local e = nil
         pcall(function() e = System.GetEntityByName(name) end)
@@ -40167,6 +40187,7 @@ do
         if acquire == "verify" then
             local row = I.rows.no_input
             local f = KCD2MP.joinFigure
+            if I.questJoin and I.questJoin.corpseConflict then row = nil end
             local required = I.questJoin and I.questJoin.requiredFigure
             if (f and required ~= f) or (required and not KCD2MP_BoundJoinFigure(required.id, lease)) then row = nil end
             if I.questJoin and I.questJoin.gen == I.generation and I.questJoin.lease == lease and

@@ -228,7 +228,8 @@ public partial class GameBridge
     private bool JoinBaselineStillCurrent(JoinCalendarRequest request) =>
         !request.ConflictingQuestManifest &&
         (request.RequiresRelayBaseline || WorldSyncEffective
-            ? request.JoinBaseline is { Installed: true, Failed: false } receiver && ReferenceEquals(receiver.Permit?.Request, request) && WorldSyncCurrent(receiver)
+            ? request.JoinBaseline is { Installed: true, Failed: false } receiver && ReferenceEquals(receiver.Permit?.Request, request) && WorldSyncCurrent(receiver) &&
+              (!receiver.RequiresEmptyCorpseManager || Wo217FreshCorpseManager)
             : true);
 
     private async Task<bool> ConfirmJoinQuestAsync(JoinerJoin join, JoinCalendarRequest request)

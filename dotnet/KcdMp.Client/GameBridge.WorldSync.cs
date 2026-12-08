@@ -26,6 +26,7 @@ public partial class GameBridge
         public JoinImagePermit? Permit;
         public int Rows, Bytes, JoinRequests;
         public long BaselineAt, LastChunkAt, NextControlAt;
+        public volatile bool RequiresEmptyCorpseManager;
         public volatile bool Installed, ServerInstalled, Installing, Failed;
     }
 
@@ -299,6 +300,23 @@ public partial class GameBridge
             string generationArg = FormattableString.Invariant($"\"{receiver.Scope.Generation}\"");
             async Task<string> Pose(string kind, string name) => await AskModAsync("KCD2MP_S3ReadBody", 800,
                 $"{generationArg},\"{kind}\",\"{EscapeLua(name)}\",\"{lease}\"", ct);
+            if (section == WorldBaselineSection.Corpse)
+            {
+                if (type != Protocol.LootHostDown || chunk.Count != 1 || chunk.Index != 0 ||
+                    !TryWorldLootFrame(data, out byte source, out var census) || source != permit.Request.Host ||
+                    data[1] != _myGhostId || System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(2)) != 0 ||
+                    census.Kind != Protocol.LootHostCorpses || census.Tok != 0 || census.Text != "-")
+                    return Refuse("unsupported-corpse-census");
+                receiver.RequiresEmptyCorpseManager = true;
+                if (!Wo134JoinerRole || !W217On("encounter_world") || !Wo217FreshCorpseManager)
+                    return Refuse("corpse-manager-not-fresh");
+                string scope = $"{receiver.Scope.HostWorld:X8}-{permit.Snapshot:X8}-{Convert.ToHexString(permit.Digest)}";
+                string observed = await AskModAsync("KCD2MP_JoinEmptyCorpseCensus", 800,
+                    $"{generationArg},\"{lease}\",\"{source}\",\"{scope}\"", ct, requireActiveLog: true);
+                if (observed != "empty " + scope || !JoinImageCurrent(receiver, permit) || !Wo217FreshCorpseManager)
+                    return Refuse("empty-corpse-manager-unconfirmed");
+                continue;
+            }
             if (section == WorldBaselineSection.Body && type == Protocol.Ghost &&
                 PositionCodec.TryDecodeGhost(data, out var ghost) && !ghost.IsStale)
             {
