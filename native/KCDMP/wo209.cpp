@@ -499,8 +499,8 @@ TargetWriter target_writer(uint32_t copy, bool proposedWish, const char** reason
     const bool current = it != g_mirror.end() && timely && live && target_scope(it->second, engine::entity_by_id(copy), load);
     const bool scoped = !current && live && (proposedWish || wo187::scoped_target_wish(copy, now));
     const TargetWriter writer = wo209rules::target_writer(configured, scoped, age, current);
-    const char* why = !live ? "scope" : it == g_mirror.end() ? "no-sample" :
-        it->second.load != load || age < 0 ? "scope" : !timely ? "stale" : current ? "fresh" : "scope";
+    const bool sample = it != g_mirror.end();
+    const char* why = wo209rules::target_reason(live, sample, sample && it->second.load == load && age >= 0, timely, current);
     if (reason) *reason = why;
     if (writer == TargetWriter::NoWrite) {
         static double nextLog = 0;

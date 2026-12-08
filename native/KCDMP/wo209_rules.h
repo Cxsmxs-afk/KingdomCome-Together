@@ -92,6 +92,14 @@ inline TargetWriter target_writer(bool configured, bool scopedWish, double age, 
     return scopedWish ? TargetWriter::Fallback : TargetWriter::NoWrite;
 }
 
+inline const char* target_reason(bool live, bool sample, bool sameScope, bool timely, bool current) {
+    if (!live) return "stale";
+    if (!sample) return "no-sample";
+    if (!sameScope) return "scope";
+    if (!timely) return "stale";
+    return current ? "fresh" : "scope";
+}
+
 inline bool legacy_target_may_write(TargetWriter writer) { return writer == TargetWriter::Legacy; }
 
 inline bool target_wish_owned(TargetWriter writer, bool mirrored, bool fallback) {

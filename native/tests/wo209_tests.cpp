@@ -16,6 +16,10 @@ int g_fail = 0, g_pass = 0;
 } // namespace
 
 int wo209_tests(int* passed) {
+    WCHECK(std::strcmp(target_reason(false, true, true, true, false), "stale") == 0, "closed live gate is stale");
+    WCHECK(std::strcmp(target_reason(true, false, false, false, false), "no-sample") == 0, "no host sample");
+    WCHECK(std::strcmp(target_reason(true, true, false, true, false), "scope") == 0, "wrong world");
+    WCHECK(std::strcmp(target_reason(true, true, true, true, true), "fresh") == 0, "current target");
     // ---- the switch word and the bench's twin names
     WCHECK((kBitsDefault & kBitOppMirror) != 0, "A ships on");
     WCHECK(twin_off_bits("copy_opponent_mirror") == kBitOppMirror, "a twin name turns its bit off");
