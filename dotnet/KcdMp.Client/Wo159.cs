@@ -559,6 +559,8 @@ public static class Wo159Rules
     /// <summary>What a deferred joiner reads.</summary>
     public static string DeferredText(string reason, ushort arg) => reason == "prologue"
         ? $"Your host is watching the prologue (about {Math.Max(1, (int)arg)} min left). You'll join as soon as it ends or they skip it."
+        : reason == "mounted" ? "Waiting for your host to dismount before saving."
+        : reason == "mount-unreadable" ? "Waiting for confirmation that your host is on foot."
         : "Your host is busy, you'll join in a moment.";
 
     /// <summary>

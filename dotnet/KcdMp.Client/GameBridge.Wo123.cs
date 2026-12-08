@@ -476,14 +476,14 @@ public partial class GameBridge
     }
 
     /// <summary>Ask the mod to pause (or learn why it cannot); the reply comes back as a join_try event.</summary>
-    private async Task<(string Kind, string Arg)?> AskModJoinTryAsync(HostJoin j)
+    private async Task<(string Kind, string Arg)?> AskModJoinTryAsync(HostJoin j, bool identifyOnly)
     {
         var tcs = new TaskCompletionSource<(string, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
         j.LuaReply = tcs;
         try
         {
             await ExecLuaAsync(FormattableString.Invariant(
-                $"if KCD2MP_JoinTry then KCD2MP_JoinTry(\"{j.JoinId:x8}\", \"{EscapeLua(j.Partner)}\", {_joinTimeoutS}) else KCD2MP_EmitEvent(\"join_try\", \"{j.JoinId:x8} busy no-mod\") end"));
+                $"if KCD2MP_JoinMountPreflightV1 then KCD2MP_JoinMountPreflightV1(\"{j.JoinId:x8}\", \"{EscapeLua(j.Partner)}\", {_joinTimeoutS}, \"{j.QuestScope.LoadGeneration}\", {(identifyOnly ? "true" : "false")}) else KCD2MP_EmitEvent(\"join_try\", \"{j.JoinId:x8} busy no-mod\") end"));
             return await tcs.Task.WaitAsync(TimeSpan.FromMilliseconds(JoinLuaReplyTimeoutMs), j.Cts.Token);
         }
         catch (TimeoutException) { return null; }
@@ -505,33 +505,42 @@ public partial class GameBridge
             BinaryPrimitives.WriteUInt32LittleEndian(selection.AsSpan(2), j.QuestScope.World);
             BinaryPrimitives.WriteUInt64LittleEndian(selection.AsSpan(6), j.QuestScope.LoadGeneration);
             await SendJoinQuestStatusAsync(j, selection, ct);
-            // ---- 0. WO-125: the world must be known (a world save identifies it, the host NOT paused) and a Henry world
-            if (_hostWorldHenry is null && Volatile.Read(ref _worldSaveBusy) == 0)
-            {
-                Console.WriteLine($"MP-JOIN host: join 0x{j.JoinId:x8}: this world is not identified yet -- one world save first (not paused)");
-                await RequestWorldSaveCoreAsync("identify");
-            }
-            if (_hostWorldHenry == false)
-            {
-                Console.WriteLine($"MP-JOIN host: join 0x{j.JoinId:x8} refused: this world's player is not Henry ({_hostWorldPlayer}) -- not paused");
-                await TrySendStatusAsync(j, Protocol.JoinStateRefused, "not-henry");
-                resumeReason = "not-henry";
-                return;
-            }
-
             // ---- 1. defer until the mod can pause the world
             string lastBusy = "";
             var lastStatus = DateTime.MinValue;
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
-                var reply = Wo123AgentBusy() is { } agentBusy ? ("busy", agentBusy) : await AskModJoinTryAsync(j);
+                void CheckAttempt()
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!ReferenceEquals(_hostJoin, j) || j.Phase != "deferred" || !_sharedWorld || !Wo137ActionCurrent(j.QuestScope))
+                        throw new InvalidDataException("Host join preflight scope expired.");
+                }
+                CheckAttempt();
+                if (_hostWorldHenry == false)
+                {
+                    Console.WriteLine($"MP-JOIN host: join 0x{j.JoinId:x8} refused: this world's player is not Henry ({_hostWorldPlayer}) -- not paused");
+                    await TrySendStatusAsync(j, Protocol.JoinStateRefused, "not-henry");
+                    resumeReason = "not-henry";
+                    return;
+                }
+                bool identify = _hostWorldHenry == null;
+                var reply = Wo123AgentBusy() is { } agentBusy ? ("busy", agentBusy) :
+                    Volatile.Read(ref _worldSaveBusy) != 0 ? ("busy", "saving") : await AskModJoinTryAsync(j, identify);
+                CheckAttempt();
+                if (identify && reply is { Kind: "identify" })
+                {
+                    if (await RequestWorldSaveCoreAsync("identify").WaitAsync(ct) == null || _hostWorldHenry == null)
+                        throw new InvalidDataException("Could not identify the host world before joining.");
+                    continue; // The host could have mounted during identification. Read again before pausing.
+                }
                 if (reply is null)
                 {
                     Console.WriteLine($"MP-JOIN host: join 0x{j.JoinId:x8}: the mod did not answer KCD2MP_JoinTry in {JoinLuaReplyTimeoutMs} ms -- asking again");
                     reply = ("busy", "no-mod");
                 }
-                if (reply.Value.Kind == "paused") break;
+                if (!identify && reply.Value.Kind == "paused") break;
                 string busy = reply.Value.Arg == "" ? "failed" : reply.Value.Arg;
                 if (busy != lastBusy || (DateTime.UtcNow - lastStatus).TotalSeconds >= 10)
                 {

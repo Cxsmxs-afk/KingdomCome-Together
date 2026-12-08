@@ -5619,7 +5619,7 @@ function KCD2MP_JoinScanNpcs(add)
     return added
 end
 
-function KCD2MP_JoinTry(joinId, partner, timeoutS)
+function KCD2MP_JoinTry(joinId, partner, timeoutS, generation, identifyOnly)
     local w = KCD2MP.w123
     joinId = tostring(joinId)
     w.tries = w.tries + 1
@@ -5633,6 +5633,17 @@ function KCD2MP_JoinTry(joinId, partner, timeoutS)
         return false
     end
     local busy = KCD2MP_JoinBusyReason()
+    if generation and not busy then
+        local load = KCD2MP.w136 and KCD2MP.w136.loadSequence
+        local menu = KCD2MP.w154menu
+        if not load or not load.enabled or load.generation ~= generation or not menu or menu.roleNow() ~= "host" then
+            busy = "loading"
+        else
+            local ok, riding = pcall(function() return player.human:IsMounted() end)
+            if not ok or (riding ~= false and riding ~= true) then busy = "mount-unreadable"
+            elseif riding then busy = "mounted" end
+        end
+    end
     if busy == "prologue" and KCD2MP_W159RecapLeftS then   -- WO-159: the minutes left go to the joiner
         busy = string.format("prologue %d", math.max(1, math.ceil(KCD2MP_W159RecapLeftS() / 60)))
     end
@@ -5642,11 +5653,15 @@ function KCD2MP_JoinTry(joinId, partner, timeoutS)
         if (os.clock() - w.busyToldAt) >= 15 then
             w.busyToldAt = os.clock()
             mp_log(string.format("MP-JOIN defer join=%s partner=<redacted> reason=%s -- asked again every 2 s", joinId, busy))
-            pcall(KCD2MP_ShowInteractionMsg, string.format("%s wants to join -- waiting (%s)", w.partner, busy))
+            local message = string.format("%s wants to join -- waiting (%s)", w.partner, busy)
+            if busy == "mounted" then message = w.partner .. " wants to join. Dismount to allow the world save." end
+            if busy == "mount-unreadable" then message = "Join waiting: could not check whether you are on foot." end
+            pcall(KCD2MP_ShowInteractionMsg, message)
         end
         KCD2MP_EmitEvent("join_try", joinId .. " busy " .. busy)
         return false
     end
+    if identifyOnly then KCD2MP_EmitEvent("join_try", joinId .. " identify"); return true end
     local t0 = os.clock()
     w.saveWaitReason = nil
     w.joinId, w.partner, w.paused, w.pausedAt = joinId, tostring(partner or "your partner"), true, os.clock()
@@ -5701,6 +5716,8 @@ function KCD2MP_JoinTry(joinId, partner, timeoutS)
     KCD2MP_EmitEvent("join_try", string.format("%s paused %d", joinId, w.npcN))
     return true
 end
+
+KCD2MP_JoinMountPreflightV1 = KCD2MP_JoinTry
 
 function KCD2MP_JoinResume(joinId, reason)
     local w = KCD2MP.w123
