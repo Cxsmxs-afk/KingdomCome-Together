@@ -43,15 +43,25 @@ public partial class ClientSession
             var digest = System.Security.Cryptography.SHA256.HashData(manifest);
             if (_joinCut != null && digest.AsSpan().SequenceEqual(_joinCut.Digest)) return;
             _joinCut = null;
-            if (!_worldSyncFull && _worldImage.Count(p => p.Key.Section == WorldBaselineSection.Loot) == _worldLedgerParts)
+            // WO-134 emits these recipient-specific parts only after accepting Ready.
+            // Even a complete ledger for this peer and world predates this manifest.
+            // Preserve the live/ordinary cache; never promote those parts into this join.
+            if (!_worldSyncFull && _worldImage.Where(p => p.Key.Section == WorldBaselineSection.Loot)
+                .All(p => IsPostReadyLedger(p.Value.Payload, host, Id)))
             {
                 var weather = MergeRecoveryWeather(_worldImage.Where(p => p.Key.Section == WorldBaselineSection.Weather)
                     .Select(p => p.Value).OrderBy(row => row.ArrivalOrder).ToArray());
-                _joinCut = new(digest, _worldImage.Where(p => p.Key.Section != WorldBaselineSection.Weather).OrderBy(p => p.Key.Key, StringComparer.Ordinal)
+                _joinCut = new(digest, _worldImage.Where(p => p.Key.Section is not (WorldBaselineSection.Weather or WorldBaselineSection.Loot)).OrderBy(p => p.Key.Key, StringComparer.Ordinal)
                     .Select(p => (p.Key.Section, p.Value.Payload)).Concat(weather.Select(row => (WorldBaselineSection.Weather, row.Payload))).ToArray());
             }
         }
     }
+
+    private static bool IsPostReadyLedger(byte[] packet, byte host, byte recipient) =>
+        packet.Length > 1 && packet[0] == Protocol.LootHostDown &&
+        Protocol.TrySplitJoinDown(packet.AsSpan(1), out byte source, out byte target, out uint join, out var body) &&
+        source == host && target == recipient && join == 0 && LootMsg.TryDecode(body, out var row) &&
+        row.Kind == Protocol.LootHostLedger && row.Tok == 0 && WorldSyncCatalog.TryLedgerPart(row.Text, out _, out _);
 
     internal void ObserveWorldSyncEpoch(byte authority, uint world)
     {
