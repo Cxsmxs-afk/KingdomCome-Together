@@ -14,6 +14,8 @@ changes the measure it is judged by; a change here is its own work order and re-
 
 A run folder is what tools/rig/pair.py collect leaves: bundles/<tag>-A (the host's files), bundles/<tag>-B (the joiner's), and the
 scenario's own folder (score-windows.json, score-works.json, bones-sync.json). Both games run on one PC: one clock.
+Native timestamps contain local time only. For offline analysis in another timezone set KCT_SCORE_TIMEZONE
+to the capture PC's IANA timezone (for example Europe/Berlin).
 
 What is measured, over the scenario's four scenes (the smith's house, the village walk, the tavern, the staged fight):
 
@@ -84,9 +86,16 @@ def jload(p, default=None):
     with open(p, encoding='utf-8') as f: return json.load(f)
 
 
+def capture_time(ms):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    zone = os.environ.get('KCT_SCORE_TIMEZONE')
+    return datetime.fromtimestamp(ms / 1000.0, ZoneInfo(zone)) if zone else datetime.fromtimestamp(ms / 1000.0).astimezone()
+
+
 def sod(ms):
     """Wall ms -> seconds of the local day (the logs' own clock)."""
-    lt = time.localtime(ms / 1000.0)
+    lt = capture_time(ms).timetuple()
     return lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec + (ms % 1000) / 1000.0
 
 
@@ -384,12 +393,31 @@ def frame_extremes(rows):
             'ours_us_max': combine('ours_us_max', max)}
 
 
-def cost(run, swins):
-    out = {'transitions': {}, 'scene_windows': {}}
+def cost(run, swins, capture_bounds=None):
+    out = {'transitions': {}, 'after_last_scene': {}, 'scene_windows': {}}
+    last_end = max((right for _, _, right in swins), default=None)
     for role in ('host', 'joiner'):
-        fr, crossing = [], []
+        fr, crossing, after = [], [], []
         counts = [0] * len(swins)
-        for l in _lines(os.path.join(run[role], 'kcdmp-native.log')):
+        path = os.path.join(run[role], 'kcdmp-native.log')
+        lines = _lines(path)
+        # pair.collect uses copy2. With time-only native rows, do not assign a
+        # capture across midnight, a backwards clock, or conflicting file dates.
+        if capture_bounds and lines:
+            first, last = map(capture_time, capture_bounds)
+            file_end = capture_time(os.stat(path).st_mtime_ns // 1_000_000)
+            times = (_t(m) for line in lines if (m := NAT_T.match(line)))
+            prev = -1
+            ambiguous = False
+            for current in times:
+                if current < prev:
+                    ambiguous = True
+                    break
+                prev = current
+            if ambiguous or len({(d.date(), d.utcoffset()) for d in (first, last, file_end)}) != 1:
+                out.setdefault('unmeasured_reason', {})[role] = 'ambiguous capture date or clock'
+                lines = []
+        for l in lines:
             if ' FRAME ' not in l: continue
             m = NAT_T.match(l)
             if not m: continue
@@ -416,8 +444,11 @@ def cost(run, swins):
                 fr.append(d)
             elif any(max(start, left) < min(t, right) for _, left, right in swins):
                 crossing.append(d)
+            elif last_end is not None and start >= last_end:
+                after.append(d)
         out['scene_windows'][role] = counts
         out['transitions'][role] = {'windows': len(crossing), **frame_extremes(crossing)}
+        out['after_last_scene'][role] = {'windows': len(after), **frame_extremes(after)}
         if not fr: out[role] = None; continue
         frames = sum(float(d['frames']) for d in fr)
         out[role] = {**frame_extremes(fr), 'windows': len(fr), 'fps': sum(float(d['fps']) * float(d['frames']) for d in fr) / frames,
@@ -445,7 +476,8 @@ def score(run_dir, whole=False, host='A', works_dir=None):
     if '+' in run_dir and not os.path.isdir(run_dir): run_dir, works_dir = run_dir.split('+', 1)
     run = find_run(run_dir, host)
     wj = jload(os.path.join(run['scen'], 'score-windows.json'), []) if run['scen'] else []
-    if whole or not wj:
+    probe_window = whole or not wj
+    if probe_window:
         ts = [t for t, _a in probe_rows(run['joiner'])]
         if not ts: raise SystemExit('no probe samples in the joiner\'s bundle')
         wj = [{'label': 'whole run', 't0_ms': min(ts), 't1_ms': max(ts)}]
@@ -458,7 +490,8 @@ def score(run_dir, whole=False, host='A', works_dir=None):
     res['step_slide'] = step_slide(run)
     res['pulls_flips'] = pulls_flips(run, swins)
     res['lanes'] = lanes(run, swins)
-    res['cost'] = cost(run, swins)
+    res['cost'] = cost(run, swins, (min(left for _, left, _ in wins), max(right for _, _, right in wins)))
+    res['cost']['window_source'] = 'joiner-probe' if probe_window else 'scenes'
     wf = works_file(works_dir) if works_dir else (os.path.join(run['scen'], 'score-works.json') if run['scen'] else None)
     wk = {w['check']: w for w in (jload(wf, []) if wf else [])}
     res['works_run'] = os.path.basename(os.path.normpath(works_dir)) if works_dir else None
@@ -568,7 +601,9 @@ def table(res):
     o.append('| native FRAME coverage | windows | worst frame (ms) | frames >50 ms | max mod cost (us) |')
     o.append('|---|---:|---:|---:|---:|')
     for role in ('host', 'joiner'):
-        for label, row in [('inside scene', co.get(role)), ('crossing scene boundary', co['transitions'][role])]:
+        for label, row in [('inside scene', co.get(role)), ('crossing scene boundary', co['transitions'][role]),
+                           ('Nachlauf (nach Gast-Probenfenster)' if co.get('window_source') == 'joiner-probe' else 'Nachlauf',
+                            co.get('after_last_scene', {}).get(role))]:
             row = row or {}
             o.append('| %s %s | %d | %s | %s | %s |' % (role, label, row.get('windows', 0),
                      f(row.get('frame_ms_worst')), f(row.get('slow_frames'), '%d'), f(row.get('ours_us_max'), '%.0f')))

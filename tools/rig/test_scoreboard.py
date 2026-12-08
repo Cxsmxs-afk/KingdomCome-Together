@@ -41,6 +41,24 @@ class ScoreboardBundleTests(unittest.TestCase):
         row = full['host']
         self.assertEqual((60, 71.5, 2, 4000), (row['fps'], row['frame_ms_worst'], row['slow_frames'], row['ours_us_max']))
 
+    def test_frame_after_last_scene_is_reported_separately(self):
+        host = Path(self.bundle('tail-A', 100))
+        guest = Path(self.bundle('tail-B', 101))
+        samples = [('01:00', 45, 0, 200), ('02:00', 80, 1, 500), ('03:00', 2310, 2, 900)]
+        (host / 'kcdmp-native.log').write_text(''.join(
+            f'[00:{end}.000] FRAME window_s=60 frames=3000 fps=50 ours_us_mean=90 '
+            f'frame_ms_worst={worst} slow_frames={slow} ours_us_max={mod}\n'
+            for end, worst, slow, mod in samples), encoding='utf-8')
+        cost = scoreboard.cost({'host': host, 'joiner': guest}, [('walk', 0, 60), ('pause', 80, 100)])
+        self.assertEqual([1, 0], cost['scene_windows']['host'])
+        self.assertEqual(45, cost['host']['frame_ms_worst'])
+        self.assertEqual(1, cost['transitions']['host']['windows'])
+        self.assertEqual(80, cost['transitions']['host']['frame_ms_worst'])
+        self.assertEqual({'windows': 1, 'frame_ms_worst': 2310, 'slow_frames': 2, 'ours_us_max': 900},
+                         cost['after_last_scene']['host'])
+        self.assertEqual(0, cost['after_last_scene']['joiner']['windows'])
+        self.assertIsNone(cost['after_last_scene']['joiner']['frame_ms_worst'])
+
     def test_partial_collection_cannot_pair_with_other_tag(self):
         matched_a = self.bundle('walk-A', 100)
         matched_b = self.bundle('walk-B', 101)
