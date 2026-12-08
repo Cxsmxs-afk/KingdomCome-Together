@@ -1142,7 +1142,8 @@ public partial class GameBridge
         catch (OperationCanceledException) when (j.QuestStop.IsCancellationRequested) { }
         finally
         {
-            await TryJoinControlAsync(() => ExecLuaAsync($"if KCD2MP_JoinQuestInput then KCD2MP_JoinQuestInput(nil, \"{lease}\", false) end"), "join-input-release");
+            string accepted = j.Phase == "in" ? "true" : "false";
+            await TryJoinControlAsync(() => ExecLuaAsync($"if KCD2MP_JoinQuestInput then KCD2MP_JoinQuestInput(nil, \"{lease}\", false, {accepted}) end"), "join-input-release");
         }
     }
 

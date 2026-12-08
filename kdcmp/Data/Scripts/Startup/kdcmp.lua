@@ -5428,6 +5428,8 @@ end
 -- renames ghost entities to the player's nick (WO-26), so a name prefix
 -- test would miss every renamed ghost.
 local function mp_is_mod_entity(e)
+    local f = KCD2MP.joinFigure
+    if f and f.entity == e and KCD2MP_JoinFigureCurrent(f) then return true end
     for _, g in pairs(KCD2MP.ghosts) do
         if g.entity == e then return true end
     end
@@ -7644,6 +7646,13 @@ function KCD2MP_S3ReadBody(tok, generation, kind, name, lease)
             if kind == "ghost" then
                 local g = KCD2MP.ghosts and KCD2MP.ghosts[name]
                 e = g and g.entity
+                if lease then
+                    local f = KCD2MP.joinFigure
+                    if not f or f.retired or f.identity ~= KCD2MP.ghostNames[name] or f.lease ~= lease or f.id ~= name or not KCD2MP_JoinFigureCurrent(f) then return end
+                    e = f.entity
+                    local model = e:GetCharacterFileName(0)
+                    if type(model) ~= "string" or model == "" then return end
+                end
             elseif kind == "npc" then e = System.GetEntityByName(name) end
             if not e or e == player or not e.IsHidden then return end
             local hidden = e:IsHidden()
@@ -7713,6 +7722,8 @@ end
 function KCD2MP_JoinBaselineVitals(tok, generation, ghost, lease, health, stamina)
     local menu = KCD2MP.w154menu
     local g = KCD2MP.ghosts[ghost]
+    local f = KCD2MP.joinFigure
+    if f and f.id == ghost and f.lease == lease and KCD2MP_JoinFigureCurrent(f) then g = f end
     local prior = KCD2MP.ghostHealth[ghost]
     if type(lease) == "string" and lease ~= "" and KCD2MP.s3ReadableWorld(generation, lease)
         and menu and menu.roleNow() == "joiner" and menu.sessionUp() and g and g.entityId and g.entity
@@ -7789,6 +7800,7 @@ function KCD2MP_LoadSequence(session, revision, generation, phase, flags)
         w.loadSequenceRetired = retired
     end
     local fresh = not prior or prior.session ~= session or prior.generation ~= generation
+    if KCD2MP.joinFigure and (fresh or phase == 0 or phase == 6 or phase == 7) then KCD2MP_RetireJoinFigure() end
     w.loadSequence = { enabled = phase ~= 7, session = session, revision = revision, generation = generation, phase = phase, flags = flags }
     if fresh then w.queue, w.queueN = {}, 0 end
     if phase == 7 then return true end
@@ -11701,7 +11713,48 @@ function KCD2MP_W214ReportGhostId(id, agent, expectedEntity)
     return true
 end
 
-function KCD2MP_SpawnGhost(id, x, y, z, rotZ)
+-- One provisional body from the regular constructor. Only its owner may retire it.
+function KCD2MP_JoinFigureCurrent(f)
+    local w = KCD2MP.w136.loadSequence
+    if not f or not w or w.session ~= f.session or w.generation ~= f.generation then return false end
+    local ok, live = pcall(System.GetEntity, f.entityId)
+    return ok and live == f.entity and live ~= player and live.id == f.entityId
+end
+
+function KCD2MP_RetireJoinFigure()
+    local f = KCD2MP.joinFigure
+    if not f then return end
+    for attempt = 1, 4 do
+        if not KCD2MP_JoinFigureCurrent(f) then break end
+        pcall(System.RemoveEntity, f.entityId)
+    end
+    if KCD2MP_JoinFigureCurrent(f) then
+        f.retired, f.accepted = true, false
+        mp_log("Join figure removal unconfirmed for " .. f.id)
+        return
+    end
+    KCD2MP.joinFigure = nil
+end
+
+function KCD2MP_SpawnGhost(id, x, y, z, rotZ, lease)
+    local f = KCD2MP.joinFigure
+    if f and f.id == id then
+        if lease then return nil end -- creation is single-shot even if a reply is lost
+        local w = KCD2MP.w136.loadSequence
+        if f.retired or not f.accepted or f.identity ~= mp_ghost_identity(id) or not w or w.phase ~= 5 or w.flags ~= 0 or not KCD2MP_JoinFigureCurrent(f)
+            or KCD2MP.ghosts[id] then return nil end
+        KCD2MP.joinFigure = nil
+        return f.finish()
+    end
+    if lease then
+        local menu = KCD2MP.w154menu
+        if f or not menu or menu.roleNow() ~= "joiner" or not menu.sessionUp() or KCD2MP.ghosts[id]
+            or not mp_ghost_identity(id) or not KCD2MP.s3ReadableWorld(KCD2MP.w136.loadSequence.generation, lease)
+            or KCD2MP_NpcNativeLeaseBusy("kcd2mp_" .. id) then return nil end
+        for _, other in pairs(KCD2MP.ghosts) do
+            if other.identity == mp_ghost_identity(id) then return nil end
+        end
+    end
     if KCD2MP.ghosts[id] then
         KCD2MP_RemoveGhost(id)
     end
@@ -11710,7 +11763,7 @@ function KCD2MP_SpawnGhost(id, x, y, z, rotZ)
     -- there is never a moment with two ghosts for one person.
     local identity = mp_ghost_identity(id)
     if identity then
-        KCD2MP_RemoveStaleGhostsForPlayer(identity, id)
+        if not lease then KCD2MP_RemoveStaleGhostsForPlayer(identity, id) end
     else
         mp_log("SpawnGhost id=" .. tostring(id) ..
                " has no Steam nick yet -- reconnect dedupe cannot run for this spawn")
@@ -11741,7 +11794,8 @@ function KCD2MP_SpawnGhost(id, x, y, z, rotZ)
     -- Spawning over it would leave the old one in the world untracked, which
     -- is the other half of how WO-26 found three ghosts for one player.
     local preexisting = nil
-    pcall(function() preexisting = System.GetEntityByName(name) end)
+    local checked = pcall(function() preexisting = System.GetEntityByName(name) end)
+    if lease and (not checked or preexisting) then return nil end
     if preexisting then
         mp_log("SpawnGhost: untracked entity already named " .. name .. " -- removing it first")
         mp_remove_entity_verified(preexisting.id, name, name)
@@ -11796,10 +11850,11 @@ function KCD2MP_SpawnGhost(id, x, y, z, rotZ)
             SharedSoulGuid = facePick.guid,
         }
         if KCD2MP.ghostNoAi then t.NoAI = true end
+        if lease then t.Rot = {0, 0, rotZ} end
         XGenAIModule.SpawnEntity(t)
         entity = System.GetEntityByName(name)
     end)
-    if not entity then
+    if not entity and not lease then
         System.LogAlways("[KCD2-MP] XGenAI spawn failed, fallback System.SpawnEntity")
         local ok2, e2 = pcall(System.SpawnEntity, {
             class = ghostClass, position = pos, name = name,
@@ -11814,8 +11869,28 @@ function KCD2MP_SpawnGhost(id, x, y, z, rotZ)
         System.LogAlways("[KCD2-MP] SpawnEntity failed for ghost id=" .. tostring(id))
         return nil
     end
-    if not mp_set_no_save(entity) then mp_log("NO-SAVE flag FAILED on ghost body " .. tostring(name)) end   -- WO-106 Phase 5 / WO-110: checked
+    if lease and (entity == player or not entity.id or System.GetEntity(entity.id) ~= entity
+        or entity:GetName() ~= name) then return nil end
+    local noSave = mp_set_no_save(entity)
+    if not noSave then mp_log("NO-SAVE flag FAILED on ghost body " .. tostring(name)) end
+    local function finish()
+        return KCD2MP.finishGhostSpawn(id, x, y, z, rotZ, entity, name, identity, faceKey, facePick, ghostClass)
+    end
+    if not lease then return finish() end
+    local w = KCD2MP.w136.loadSequence
+    local body = { id = id, identity = identity, lease = lease, session = w.session, generation = w.generation,
+        entity = entity, entityId = entity.id, finish = finish }
+    if not KCD2MP_JoinFigureCurrent(body) then return nil end
+    KCD2MP.joinFigure = body
+    KCD2MP.t3Input.questJoin.requiredFigure = body
+    if not noSave or entity.class ~= ghostClass or entity:GetName() ~= name or not KCD2MP.s3ReadableWorld(w.generation, lease) then
+        KCD2MP_RetireJoinFigure()
+        return nil
+    end
+    return entity
+end
 
+function KCD2MP.finishGhostSpawn(id, x, y, z, rotZ, entity, name, identity, faceKey, facePick, ghostClass)
     -- WO-69: verify-after-spawn. The face-pick line above records what was
     -- ASKED FOR; on its own it is not evidence of what the engine built. A
     -- discarded SharedSoulGuid produces a soulless default body with no error
@@ -12119,6 +12194,19 @@ function KCD2MP_SpawnGhost(id, x, y, z, rotZ)
     KCD2MP_StartInterp()
 
     return entity
+end
+
+function KCD2MP_JoinHostFigure(tok, generation, lease, id, x, y, z, yaw)
+    local status = "refused"
+    if lease and KCD2MP.s3ReadableWorld(generation, lease) then
+        local f = KCD2MP.joinFigure
+        if not f and not KCD2MP.ghosts[id] then
+            KCD2MP_SpawnGhost(id, x, y, z, yaw, lease)
+            f = KCD2MP.joinFigure
+        end
+        if f and not f.retired and f.id == id and f.lease == lease and KCD2MP_JoinFigureCurrent(f) then status = "bound" end
+    end
+    KCD2MP_EmitEvent("wo124_reply", tok .. " " .. status)
 end
 
 -- ===== Ghost Name (Steam nick above head) =====
@@ -15065,6 +15153,7 @@ end
 -- ===== Ghost Remove =====
 
 function KCD2MP_RemoveGhost(id)
+    if KCD2MP.joinFigure and KCD2MP.joinFigure.id == id then KCD2MP_RetireJoinFigure() end
     local ghost = KCD2MP.ghosts[id]
     if not ghost then return end
     -- WO-174: a figure that leaves takes its fight records with it (hostile pairs, a punch's fight) -- before its body goes
@@ -15111,6 +15200,7 @@ function KCD2MP_RemoveGhost(id)
 end
 
 function KCD2MP_RemoveAllGhosts()
+    KCD2MP_RetireJoinFigure()
     local count = 0
     for id, _ in pairs(KCD2MP.ghosts) do
         KCD2MP_RemoveGhost(id)
@@ -15198,7 +15288,8 @@ function KCD2MP_SweepStrayGhosts(immediate)
         -- both: a false "untracked" here would delete a live ghost.
         local sid = tostring(i)
         mp_stray_check("kcd2mp_" .. sid,
-                       (KCD2MP.ghosts[sid] ~= nil) or (KCD2MP.ghosts[i] ~= nil),
+                       (KCD2MP.ghosts[sid] ~= nil) or (KCD2MP.ghosts[i] ~= nil) or
+                       (KCD2MP.joinFigure and KCD2MP.joinFigure.id == sid and KCD2MP_JoinFigureCurrent(KCD2MP.joinFigure)),
                        "stray ghost", immediate, acc)
         mp_stray_check("kcd2mp_horse_" .. sid,
                        (KCD2MP.horseGhosts[sid] ~= nil) or (KCD2MP.horseGhosts[i] ~= nil),
@@ -40031,11 +40122,14 @@ do
         return unpackValues(results, 2, results.n)
     end
     -- The existing map owner arbitrates the guest's post-load input hold.
-    function KCD2MP_JoinQuestInput(tok, lease, acquire)
+    function KCD2MP_JoinQuestInput(tok, lease, acquire, accepted)
         syncWorld()
         local status = "refused"
         if acquire == "verify" then
             local row = I.rows.no_input
+            local f = KCD2MP.joinFigure
+            if I.questJoin and I.questJoin.requiredFigure ~= f then row = nil end
+            if f and (f.retired or f.lease ~= lease or f.identity ~= KCD2MP.ghostNames[f.id] or not KCD2MP_JoinFigureCurrent(f)) then row = nil end
             if I.questJoin and I.questJoin.gen == I.generation and I.questJoin.lease == lease and
                 os.clock() < I.questJoin.untilAt and row and row.owner == "quest-join" and row.lease == lease then status = "held" end
         elseif acquire and player and I.loading == false and not I.rows.no_input then
@@ -40047,6 +40141,11 @@ do
                 pcall(KCD2MP_ShowInteractionMsg, "Synchronizing the host world and quests...")
             end
         elseif not acquire and I.questJoin and I.questJoin.lease == lease then
+            local f = KCD2MP.joinFigure
+            if f and f.lease == lease then
+                if accepted and KCD2MP_JoinFigureCurrent(f) then f.accepted = true
+                else KCD2MP_RetireJoinFigure() end
+            end
             pcall(KCD2MP_T3InputWrite, "quest-join", lease, "no_input", false)
             I.questJoin = nil
         end
@@ -40077,6 +40176,9 @@ do
     end
     function KCD2MP_T3InputTick()
         syncWorld()
+        local f = KCD2MP.joinFigure
+        if f and not f.retired and not f.accepted and (not I.questJoin or I.questJoin.lease ~= f.lease
+            or os.clock() >= I.questJoin.untilAt) then KCD2MP_RetireJoinFigure() end
         KCD2MP_T3InputInstall()
         local now, owner = os.clock(), KCD2MP_T3InputOwner()
         for _, map in ipairs(maps) do

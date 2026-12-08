@@ -302,8 +302,21 @@ public partial class GameBridge
             if (section == WorldBaselineSection.Body && type == Protocol.Ghost &&
                 PositionCodec.TryDecodeGhost(data, out var ghost) && !ghost.IsStale)
             {
-                if (!WorldBaselinePose.Confirms(await Pose("ghost", ghost.GhostId.ToString(System.Globalization.CultureInfo.InvariantCulture)),
-                    ghost.X, ghost.Y, ghost.Z, ghost.RotZ, null, null, null)) return Refuse("ghost-pose-unconfirmed");
+                if (ghost.GhostId != permit.Request.Host || ghost.GhostId == _myGhostId || ghost.IsRiding ||
+                    !WorldBaselinePose.Finite(ghost.X, ghost.Y, ghost.Z, ghost.RotZ)) return Refuse("unsupported-host-figure");
+                string args = FormattableString.Invariant(
+                    $"{generationArg},\"{lease}\",\"{ghost.GhostId}\",{ghost.X:R},{ghost.Y:R},{ghost.Z:R},{ghost.RotZ:R}");
+                if (await AskModAsync("KCD2MP_JoinHostFigure", 2000, args, ct, requireActiveLog: true) != "bound" ||
+                    !JoinImageCurrent(receiver, permit)) return Refuse("host-figure-claim-refused");
+                bool visibleAtTarget = false;
+                for (int attempt = 0; attempt < 6 && JoinImageCurrent(receiver, permit); attempt++)
+                {
+                    if (attempt > 0) await Task.Delay(150, ct);
+                    string pose = await Pose("ghost", ghost.GhostId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    if (WorldBaselinePose.Confirms(pose, ghost.X, ghost.Y, ghost.Z, ghost.RotZ, null, null, null))
+                    { visibleAtTarget = true; break; }
+                }
+                if (!visibleAtTarget || !JoinImageCurrent(receiver, permit)) return Refuse("host-figure-model-or-pose-unconfirmed");
                 continue;
             }
             if (section == WorldBaselineSection.Body && type == Protocol.PlayerStateDown)
