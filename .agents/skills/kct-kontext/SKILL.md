@@ -112,3 +112,5 @@ Ein Koop, der sich nativ anfühlt, auf dem Niveau von Elden Ring Seamless Co-op 
 
 ## Git-Regeln
 Gestapelte Draft-PRs, nichts direkt auf `main`, kein Force-Push, Rebase, Amend oder Reset, kein Merge ohne Lasses OK. Vor weiteren Änderungen den aktuellen Tip der PR-Kette prüfen.
+
+Privater JQ1-Weltbeitritt: Gast-Ready bindet den verifizierten Join-Save und den nativ erfassten Questbereich an eine Hostquittung. Die bestehende Relay-Baseline kann während Reconstruct weiterhin auf Play warten. In diesem Fall bleibt der Join sichtbar ausstehend und läuft in den Abbruch. Quellgrenzen und Wire-Belegung in docs/Join-Quest-Handoff.md.

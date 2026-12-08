@@ -247,7 +247,7 @@ public partial class GameBridge
     private long _w151CatchUps, _w151HeldAskSent, _w151HeldAskDropped, _w151PassedVerdicts, _w151StashedParts, _w151SceneDeferred;
 
     /// <summary>The mirror holds: a world loads (WO-136), or (catch-up on) the host reloads / a join runs.</summary>
-    private bool W151MirrorHolding => Wo136Holding || (_w151CatchUp && W137JoinerSession && (_rewinding || _jj is not null));
+    private bool W151MirrorHolding => Wo136Holding || (W137JoinerSession && (_jj is not null || (_w151CatchUp && _rewinding)));
 
     /// <summary>Joiner: the mirror (re)started -- nothing of this player's goes out until the checkpoint is compared.</summary>
     private void Wo151CatchUpStart(string why)
@@ -276,7 +276,7 @@ public partial class GameBridge
     /// <summary>Joiner, 1 s: caught up once the checkpoint is compared in full and every correction applied.</summary>
     private async Task Wo151CatchUpTickAsync()
     {
-        if (_w151CaughtUp || !W137Joiner) return;
+        if (_jj is not null || _w151CaughtUp || !W137Joiner) return;
         long now = Environment.TickCount64;
         bool complete; lock (_w151CpLock) complete = _w151CpComplete;
         string? how = null;

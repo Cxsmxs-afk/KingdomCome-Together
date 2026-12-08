@@ -102,6 +102,12 @@ bool calendar_allowed() {
     return calendar_allowed(g_state.phase(), g_state.flags());
 }
 
+bool join_quest_allowed(uint64_t received, uint64_t generation) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    return generation && g_state.generation() == generation && g_state.stamp() == received &&
+           g_state.phase() == Phase::Reconstruct && !g_state.flags();
+}
+
 bool snapshot_allowed(uint64_t received, uint64_t generation, bool final) {
     std::lock_guard<std::mutex> lock(g_stateMutex);
     return g_state.snapshot_allowed(received, generation, final);

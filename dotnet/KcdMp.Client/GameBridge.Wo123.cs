@@ -75,6 +75,9 @@ public partial class GameBridge
         public volatile string? CancelReason;
         public readonly Channel<(byte Type, byte[] Body)> Inbox = Channel.CreateUnbounded<(byte, byte[])>();
         public WorldSender? Sender;
+        public Wo137ActionScope QuestScope;
+        public uint QuestStart;
+        public volatile bool QuestCutClosed, QuestTailPublished;
         public HeldJoinCalendar? Calendar;
         public volatile bool EngineHeld;   // WO-151 3.8: the engine's own hold is on for this join
         public CancellationTokenSource? DeadlineCts;   // WO-204 IV.1: the paused join's deadline, renewed by the joiner's progress
@@ -147,6 +150,8 @@ public partial class GameBridge
     private async Task Wo123OnDisconnectAsync()
     {
         _hostJoin?.Cancel("relay-lost");
+        _jj?.QuestStop.Cancel();
+        _joinQuestFloors.Clear();
         lock (_joinGate)
         {
             _joinPreparation = null;
@@ -287,6 +292,11 @@ public partial class GameBridge
         switch (type)
         {
             case Protocol.JoinRequestDown:
+                if (body.Length != 1 || body[0] != Protocol.JoinQuestVersion)
+                {
+                    await WriteJoinAsync(JoinStatusCodec.Build(src, joinId, Protocol.JoinStateRefused, Protocol.JoinReasonId("join-quest-version"), 0));
+                    return;
+                }
                 await OnJoinRequestAsync(src, joinId);
                 return;
             case Protocol.WorldAckDown:
@@ -487,6 +497,14 @@ public partial class GameBridge
         var ct = j.Cts.Token;
         try
         {
+            j.QuestScope = Wo137CaptureActionScope();
+            if (!LoadSequenceEnabled || j.QuestScope.World == 0 || j.QuestScope.LoadGeneration == 0)
+                throw new InvalidDataException("Join requires a verified host world generation.");
+            byte[] selection = new byte[14];
+            selection[0] = Protocol.JoinQuestSelected; selection[1] = Protocol.JoinQuestVersion;
+            BinaryPrimitives.WriteUInt32LittleEndian(selection.AsSpan(2), j.QuestScope.World);
+            BinaryPrimitives.WriteUInt64LittleEndian(selection.AsSpan(6), j.QuestScope.LoadGeneration);
+            await SendJoinQuestStatusAsync(j, selection, ct);
             // ---- 0. WO-125: the world must be known (a world save identifies it, the host NOT paused) and a Henry world
             if (_hostWorldHenry is null && Volatile.Read(ref _worldSaveBusy) == 0)
             {
@@ -548,10 +566,13 @@ public partial class GameBridge
             // Raced against the deadline and every cancel: a joiner who leaves while
             // the engine is still writing must not keep the host frozen for the
             // request's own 60 s. The request runs on and clears its own busy flag.
+            j.QuestStart = await JoinQuestCutAsync(j, 0, dct);
             var saveTask = RequestWorldSaveCoreAsync("join", j.JoinId);
             var save = await saveTask.WaitAsync(dct);
             dct.ThrowIfCancellationRequested();
             if (save is null) { abortReason = Protocol.JoinAbortSaveFailed; resumeReason = "failed"; Console.WriteLine($"MP-JOIN host: join 0x{j.JoinId:x8}: no world save -- abort"); return; }
+            if (await JoinQuestCutAsync(j, 1, dct) != j.QuestStart)
+                throw new InvalidDataException("Quest changed during save; snapshot boundary is ambiguous.");
             var bytes = WhsSave.ReadShared(save.FullPath);
             var v = WhsSave.Verify(bytes);
             if (!v.Ok || !string.Equals(v.Md5, Convert.ToHexString(save.Md5), StringComparison.OrdinalIgnoreCase))
@@ -667,6 +688,8 @@ public partial class GameBridge
 
             // ---- 4. the joiner loads (the next WO) and says ready
             j.Phase = "waiting-ready";
+            var manifest = await BuildJoinQuestManifestAsync(j, save.Seq, dct);
+            await SendJoinQuestStatusAsync(j, manifest.Body, dct);
             await TrySendStatusAsync(j, Protocol.JoinStateWaitingReady, "none");
             _ = LoadWeatherSendAsync(j);
             _ = ExecLuaAsync($"if KCD2MP_JoinProgress then KCD2MP_JoinProgress(\"{j.JoinId:x8}\", 100, \"loading\") end");
@@ -693,13 +716,18 @@ public partial class GameBridge
                 }
                 if (msg.Type == Protocol.JoinerReadyDown)
                 {
-                    uint seq = msg.Body.Length == 4 ? BinaryPrimitives.ReadUInt32LittleEndian(msg.Body) : 0;
-                    if (seq == 0 || seq != sender.Offer.WorldSavedSeq)
-                    {
-                        Console.WriteLine($"MP-JOIN host: join 0x{j.JoinId:x8}: Ready refused (loaded worldsaved_seq={seq}, sent {sender.Offer.WorldSavedSeq})");
-                        continue;
-                    }
-                    Console.WriteLine($"MP-JOIN host: join 0x{j.JoinId:x8}: ghost {j.Joiner} is ready (loaded worldsaved_seq={seq})");
+                    if (!msg.Body.AsSpan().SequenceEqual(manifest.Receipt))
+                        throw new InvalidDataException("Guest did not confirm the offered quest revision.");
+                    // Compare and close on the same native lock as recording a change.
+                    _joinQuestFloors[j.Joiner] = new(j.QuestScope, manifest.End);
+                    j.QuestTailPublished = true;
+                    if (await JoinQuestCutAsync(j, 4, dct, manifest.End) != manifest.End)
+                        throw new InvalidDataException("Quest revision changed before Ready.");
+                    j.QuestCutClosed = true;
+                    byte[] accepted = (byte[])manifest.Receipt.Clone();
+                    accepted[0] = Protocol.JoinQuestAccepted;
+                    await SendJoinQuestStatusAsync(j, accepted, dct);
+                    Console.WriteLine($"MP-JOIN host: join 0x{j.JoinId:x8} ready save={save.Seq} quest={manifest.End}");
                     if (_wo122Stream is Stream markerStream) _ = P5AnnounceMarkersAsync(markerStream, _wo122Ct);
                     _ = Wo134SendLedgerAsync(j.Joiner);   // WO-134: this world's chest ledger (what the host took)
                     resumeReason = "ready";
@@ -743,7 +771,8 @@ public partial class GameBridge
         }
         finally
         {
-            await FinishHostJoinAsync(j, resumeReason, abortReason);
+            try { await FinishHostJoinAsync(j, resumeReason, abortReason); }
+            finally { await CloseJoinQuestJournalAsync(j); }
         }
     }
 
@@ -929,7 +958,7 @@ public partial class GameBridge
         }
         try
         {
-            await WriteScopedPacketAsync(request.Link, WorldReceiver.BuildRequest(request.JoinId, host: request.Host), _wo122Ct,
+            await WriteScopedPacketAsync(request.Link, WorldReceiver.BuildRequest(request.JoinId, Protocol.JoinQuestVersion, request.Host), _wo122Ct,
                 new RelayWriteScope(
                     () => ReferenceEquals(Volatile.Read(ref _joinCalendarRequest), request) &&
                         ReferenceEquals(_wo122Stream, request.Link) ? null : "join-request-retired",
@@ -976,7 +1005,8 @@ public partial class GameBridge
             }
             ResetJoinSessionState("player-cancel", suppressAutomatic: true);
             preparing = active?.Phase == "preparing";
-            if (preparing) active!.Abandoned.TrySetResult(true);
+            active?.QuestStop.Cancel();
+            if (preparing) active!.Abandon();
             if (active is not null && !preparing)
             {
                 SetJoinUi("loading", "Waiting for the cancelled load to finish...");
@@ -1020,14 +1050,15 @@ public partial class GameBridge
     {
         var stream = request.Link;
         var ct = _wo122Ct;
-        byte[] packet = WorldReceiver.BuildReady(join.JoinId, join.WorldSavedSeq, join.Host);
+        if (join.QuestReceipt is not { } receipt || !JoinBaselineStillCurrent(request)) return false;
+        byte[] packet = Protocol.BuildJoinUp(Protocol.JoinerReadyUp, join.Host, join.JoinId, receipt);
         var sent = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         ValueTask? Admit(Func<ValueTask> send)
         {
             lock (_joinGate)
             {
-                if (ct.IsCancellationRequested || !JoinReadyCurrent(join, request) || join.ReadyHandoffStarted)
+                if (ct.IsCancellationRequested || !JoinReadyCurrent(join, request) || !JoinBaselineStillCurrent(request) || join.ReadyHandoffStarted)
                 {
                     sent.TrySetResult(false);
                     return null;
@@ -1070,6 +1101,11 @@ public partial class GameBridge
 
     private void OnJoinStatusIn(byte src, uint joinId, byte[] body)
     {
+        if (body.Length >= 2 && body[0] is Protocol.JoinQuestSelected or Protocol.JoinQuestManifest or Protocol.JoinQuestAccepted)
+        {
+            ReceiveJoinQuestStatus(src, joinId, body);
+            return;
+        }
         if (!JoinStatusCodec.TryDecode(body, out byte state, out byte reason, out ushort arg)) return;
         if (state == Protocol.JoinStateSession) { Wo124OnSessionMode(src, reason, joinId, arg); return; }   // WO-124: the host's session mode (WO-125: + its world)
         if (state == Protocol.JoinStateReloading) { Wo125OnHostReloading(); return; }                   // WO-125: the host started a load
@@ -1096,6 +1132,13 @@ public partial class GameBridge
 
     private async Task OnWorldOfferInAsync(byte host, uint joinId, byte[] body, CancellationToken ct, uint receiveWorld)
     {
+        if (_joinCalendarRequest is { } selected && selected.JoinId == joinId && selected.Host == host && !selected.QuestVersionSelected)
+        {
+            if (_joinOutId == joinId) _joinOutId = 0;
+            SetJoinUi("failed", "This host does not support verified quest catch-up. Update the host and relay.");
+            await TryJoinControlAsync(() => WriteJoinAsync(WorldReceiver.BuildAbort(host, joinId, Protocol.JoinAbortProtocol)), "join-version");
+            return;
+        }
         if (!JoinerSharedEffective || _isDamageAuthority)
         {
             Console.WriteLine($"MP-JOIN joiner: offer 0x{joinId:x8} refused ({(!JoinerSharedEffective ? "not a shared-world session" : "this machine is the host")})");

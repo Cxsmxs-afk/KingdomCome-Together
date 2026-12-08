@@ -76,8 +76,8 @@ public static partial class Protocol
         (WorldAckUp,    WorldAckDown,    "world-ack",    JoinHeaderLen + 4, JoinHeaderLen + 4, JoinFrom.Joiner),
         (WorldDoneUp,   WorldDoneDown,   "world-done",   JoinHeaderLen + 8, JoinHeaderLen + 8, JoinFrom.Joiner),
         (JoinAbortUp,   JoinAbortDown,   "join-abort",   JoinHeaderLen + 1, JoinHeaderLen + 1, JoinFrom.Either),
-        (JoinerReadyUp, JoinerReadyDown, "joiner-ready", JoinHeaderLen + 4, JoinHeaderLen + 4, JoinFrom.Joiner),
-        (JoinStatusUp,  JoinStatusDown,  "join-status",  JoinHeaderLen + 4, JoinHeaderLen + 4, JoinFrom.Host),
+        (JoinerReadyUp, JoinerReadyDown, "joiner-ready", JoinHeaderLen + 4, JoinHeaderLen + JoinQuestReadyBytes, JoinFrom.Joiner),
+        (JoinStatusUp,  JoinStatusDown,  "join-status",  JoinHeaderLen + 4, JoinHeaderLen + JoinQuestMaxBytes, JoinFrom.Host),
         // WO-114: the leash (ProtocolWo114.cs), protocol v10
         (LeashUp,       LeashDown,       "leash",        JoinHeaderLen + LeashBodyLen, JoinHeaderLen + LeashBodyLen, JoinFrom.Host),
         (LeashStateUp,  LeashStateDown,  "leash-state",  JoinHeaderLen + LeashStateBodyLen, JoinHeaderLen + LeashStateBodyLen, JoinFrom.Joiner),
@@ -168,6 +168,24 @@ public static partial class Protocol
                       // of the same start save have the same playthrough seed; the key keeps their worlds apart on a
                       // joiner (HenryStore). A joiner without WO-157 logs it as an unknown state and ignores it.
                       JoinStateHostKey = 10;
+    // JQ1: protocol selection in the formerly zero request byte. Extended status bodies
+    // are gated by state AND version; the ordinary four-byte status remains unchanged.
+    public const byte JoinQuestVersion = 1, JoinQuestSelected = 11, JoinQuestManifest = 12, JoinQuestAccepted = 13;
+    public const int JoinQuestMaxBytes = 48 * 1024, JoinQuestReadyBytes = 34;
+
+    public static bool ValidJoinHandoffBody(byte down, ReadOnlySpan<byte> body)
+    {
+        if (down == JoinerReadyDown)
+            return body.Length == 4 || (body.Length == JoinQuestReadyBytes && body[0] == JoinQuestManifest && body[1] == JoinQuestVersion);
+        if (body.Length < 2) return false;
+        return body[0] switch
+        {
+            JoinQuestSelected => body.Length == 14 && body[1] == JoinQuestVersion,
+            JoinQuestManifest => body.Length is >= 46 and <= JoinQuestMaxBytes && body[1] == JoinQuestVersion,
+            JoinQuestAccepted => body.Length == JoinQuestReadyBytes && body[1] == JoinQuestVersion,
+            _ => body.Length == 4,
+        };
+    }
 
     // WO-125: the "session" status (state 8) carries the host world's identity in the joinId
     // slot (unused for state 8 since WO-124, which always sent 0): the playthrough seed (save
@@ -194,7 +212,7 @@ public static partial class Protocol
         // WO-157
         "host-key",
         // WO-159: the host watches the prologue's cutscenes (arg = minutes left)
-        "prologue",
+        "prologue", "join-quest-version",
     };
 
     public static byte JoinReasonId(string name)

@@ -39898,6 +39898,7 @@ do
     local function currentOwner(ignoredUse)
         syncWorld()
         if not player then return "menu/no-player" end
+        if I.questJoin and I.questJoin.gen == I.generation and os.clock() < I.questJoin.untilAt then return "quest-join" end
         if I.menu then return "menu" end
         if I.loading == nil then return "unknown-loading" end
         if I.loading then return "loading" end
@@ -39981,6 +39982,35 @@ do
         I.context = previous
         if not results[1] then error(results[2], 0) end
         return unpackValues(results, 2, results.n)
+    end
+    -- The existing map owner arbitrates the guest's post-load input hold.
+    function KCD2MP_JoinQuestInput(tok, lease, acquire)
+        syncWorld()
+        local status = "refused"
+        if acquire == "verify" then
+            local row = I.rows.no_input
+            if I.questJoin and I.questJoin.gen == I.generation and I.questJoin.lease == lease and
+                os.clock() < I.questJoin.untilAt and row and row.owner == "quest-join" and row.lease == lease then status = "held" end
+        elseif acquire and player and I.loading == false and not I.rows.no_input then
+            local ok, accepted = pcall(KCD2MP_T3InputWrite, "quest-join", lease, "no_input", true)
+            local row = I.rows.no_input
+            if ok and accepted ~= false and row and row.owner == "quest-join" and row.lease == lease then
+                I.questJoin = { lease = lease, gen = I.generation, untilAt = os.clock() + 180 }
+                status = "held"
+                pcall(KCD2MP_ShowInteractionMsg, "Synchronizing the host world and quests...")
+            end
+        elseif not acquire and I.questJoin and I.questJoin.lease == lease then
+            pcall(KCD2MP_T3InputWrite, "quest-join", lease, "no_input", false)
+            I.questJoin = nil
+        end
+        if tok then KCD2MP_EmitEvent("wo124_reply", tostring(tok) .. " " .. status) end
+    end
+    function KCD2MP_JoinQuestWaiting(tok, lease)
+        syncWorld()
+        if I.questJoin and I.questJoin.gen == I.generation and I.questJoin.lease == lease then
+            pcall(KCD2MP_ShowInteractionMsg, "Waiting for the host world baseline...")
+        end
+        KCD2MP_EmitEvent("wo124_reply", tostring(tok) .. " shown")
     end
     function KCD2MP_T3InputUseSnapshot()
         syncWorld()

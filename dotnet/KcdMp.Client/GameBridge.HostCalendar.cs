@@ -14,6 +14,13 @@ public partial class GameBridge
     private readonly object _hostCalendarLock = new();
     private sealed record JoinCalendarRequest(uint JoinId, byte Host, Stream Link)
     {
+        public volatile bool QuestVersionSelected, RequiresRelayBaseline;
+        public WorldSyncReceiver? JoinBaseline;
+        public volatile bool ConflictingQuestManifest;
+        public uint QuestHostWorld;
+        public ulong QuestHostGeneration;
+        public readonly TaskCompletionSource<byte[]> QuestManifest = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource<byte[]> QuestAccepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public JoinCharacterSelection? Character { get; init; }
     }
     private JoinCalendarRequest? _joinCalendarRequest;
@@ -174,7 +181,7 @@ public partial class GameBridge
             ClearJoinCalendarBootstrap();
             if (_jj is { } active && active.JoinId == request.JoinId && active.Host == request.Host)
             {
-                active.Abandoned.TrySetResult(true);
+                active.Abandon();
                 if (_joinReceivedId == active.JoinId) _joinReceivedId = 0;
             }
             if (joinId is not null && _joinRx is null && _joinOutId == request.JoinId)

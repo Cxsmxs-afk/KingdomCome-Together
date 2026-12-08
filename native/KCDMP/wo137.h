@@ -81,6 +81,7 @@ constexpr uint8_t kOpSetValue = 9;
 constexpr uint8_t kOpApplyExpected = 10;
 // Checkpoint-only operations include the local 16-byte write ticket as the final field.
 constexpr uint8_t kOpCheckpointPort = 11, kOpCheckpointSet = 12;
+constexpr uint8_t kOpJoinJournal = 13, kOpJoinPort = 14, kOpJoinScope = 15;
 
 constexpr uint8_t kROk         = 0;
 constexpr uint8_t kRBadRequest = 1;

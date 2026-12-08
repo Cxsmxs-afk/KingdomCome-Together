@@ -1,0 +1,13 @@
+# Private join quest handoff (JQ1)
+
+Parent: 9edd1a3ae9facf7566d8bd6126534456954cc3c1. Protocol selection uses the WO-123 request version byte. Status 11 selects the host world and generation, 12 carries one bounded manifest, 13 confirms its receipt. The existing Ready envelope carries a SHA-256 receipt over the complete versioned manifest, including join, world, host generation, saved sequence, MD5, revision range and payload. The relay checks direction and body shape. A guest which receives an offer without selection refuses it.
+
+The host samples the WO-137 detector immediately before asking for the save and after the verified file arrives. A change across that ambiguous interval aborts. Native ops 13/14/15 expose one bounded journal, scoped compare-and-apply and scope confirmation. A raw revision gets a slot even for a filtered private change; that slot sends zero bytes. Every included row uses the detector's existing encoding. A complete empty range is valid. Over 64 raw changes, a wrap, an unrepresentable shared port, a gap, or a changed cut at Ready aborts the attempt. Cancel/disconnect close capture. The host releases through the existing join finalizer.
+
+Guest permission is scoped to the verified loaded save, locked guest profile, current host/link, join ID, host epoch and local reconstruction generation. The guest reuses the native port writer, its old/target comparison and revocable write ticket. Each result must equal the host target. A final read checks the last target for every affected path. No timer or empty managed queue counts as success. The normal catch-up tick stays suspended during the join. The guest's existing input-map owner holds input during post-load, and its release is scoped to the lease.
+
+## Remaining boundary
+
+The verified engine save and the negotiated relay baseline are separate prerequisites. With baseline_events negotiated, the guest checks the actual receiver, stream, generation, snapshot and Installed status. The original WorldSync receiver requests and installs nonempty images through LoadSequenceWritable, which currently requires Play. When that prerequisite is outstanding during Reconstruct, the guest reports the wait, times out and aborts instead of sending Ready. Completing that case requires narrowly authorizing and confirming the existing baseline writers per section during reconstruction, while general live writes stay closed. Disabling a capability mid-join does not authorize Ready.
+
+The Windows DLL, input behavior and the end-to-end join have no live or test evidence for this change. The managed builds and Git bundle checks are source-handoff checks only.

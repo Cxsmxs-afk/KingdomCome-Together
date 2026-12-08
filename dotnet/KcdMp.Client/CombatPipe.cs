@@ -2219,8 +2219,12 @@ public sealed partial class CombatPipe : IAsyncDisposable
     internal Task<QuestApplied?> Wo137CheckpointPortAsync(QuestChange change, byte[] ticket, Func<bool> current, CancellationToken ct) =>
         Wo137ApplyCoreAsync(0, change.Path, change.Port, ct, false, (change.Old, change.New), current, ticket);
 
+    internal Task<QuestApplied?> ApplyJoinQuestAsync(QuestChange change, byte[] ticket, ulong generation, Func<bool> current, CancellationToken ct) =>
+        Wo137ApplyCoreAsync(change.Seq, change.Path, change.Port, ct, change.InClosure,
+            (change.Old, change.New), current, ticket, generation);
+
     private async Task<QuestApplied?> Wo137ApplyCoreAsync(uint tag, string path, string port, CancellationToken ct, bool mirrorTalker,
-        (int Expected, int Target)? compare, Func<bool>? beforeWrite, byte[]? ticket = null)
+        (int Expected, int Target)? compare, Func<bool>? beforeWrite, byte[]? ticket = null, ulong joinGeneration = 0)
     {
         byte[] pb = Encoding.ASCII.GetBytes(path), qb = Encoding.ASCII.GetBytes(port);
         if (pb.Length == 0 || pb.Length > 400 || qb.Length == 0 || qb.Length > 100) return null;
@@ -2240,6 +2244,12 @@ public sealed partial class CombatPipe : IAsyncDisposable
         }
         byte op = compare.HasValue ? Wo137Rules.ApplyExpectedOp : (byte)2;
         if (ticket is not null) { op = 11; a = [.. a, .. ticket]; }
+        if (joinGeneration != 0)
+        {
+            op = 14;
+            a = [.. a, mirrorTalker ? (byte)1 : (byte)0, .. new byte[8]];
+            BinaryPrimitives.WriteUInt64LittleEndian(a.AsSpan(a.Length - 8), joinGeneration);
+        }
         var r = await Wo137Async(op, a, ct, beforeWrite);
         if (r is not { Ok: true } v || v.Payload.Length < 12) return null;
         var b = v.Payload;

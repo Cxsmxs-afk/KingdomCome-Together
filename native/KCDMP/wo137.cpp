@@ -462,6 +462,13 @@ std::mutex g_qm;
 std::vector<Rec> g_queue;           // under g_qm
 constexpr size_t kMaxQueue = 8192;
 
+// One bounded capture alongside the existing detector. Access under g_qm.
+std::atomic<bool> joinCapture{false};
+std::atomic<unsigned> changesInFlight{0};
+uint32_t captureJoin = 0, captureStart = 0;
+std::vector<Rec> joinRows;
+constexpr size_t kJoinRows = 64;
+
 void record(void* self, const void* oldV, const void* newV, bool notify, bool cascade) {
     Rec r{};
     char full[kMaxPath + 64];
@@ -488,19 +495,25 @@ void record(void* self, const void* oldV, const void* newV, bool notify, bool ca
     if (t_execNode == self && t_execPort)
         port_name(t_execPort, r.port, sizeof r.port);
     if (worker) { c_worker.fetch_add(1); if (r.port[0]) c_workerPort.fetch_add(1); }
-    r.seq = g_seq.fetch_add(1) + 1;
-    c_recorded.fetch_add(1);
-    wo202::note_change(r.path, r.port, r.oldI, r.newI, r.tid, cascade);   // WO-202 II.4: a failure is traced to its source, here, inside the pulse
+    wo202::note_change(r.path, r.port, r.oldI, r.newI, r.tid, cascade);
     std::lock_guard<std::mutex> lk(g_qm);
+    r.seq = g_seq.fetch_add(1) + 1;
+    if (joinCapture && joinRows.size() < kJoinRows) joinRows.push_back(r);
+    c_recorded.fetch_add(1);
+    if (!g_detect.load()) return;   // capture-only rows never enter the regular mirror queue
     if (g_queue.size() >= kMaxQueue) { c_dropped.fetch_add(1); return; }
     g_queue.push_back(r);
 }
 
 void hooked_changed(void* self, const void* oldV, const void* newV, bool notify) {
+    struct Changing {
+        Changing() { ++changesInFlight; }
+        ~Changing() { --changesInFlight; }
+    } changing;
     // Recorded BEFORE the original runs: the notifications below may change
     // further States (a cascade), which then land after this one -- the
     // engine's own order. WO-154: on any thread (t_changeDepth is per thread).
-    if (g_detect.load(std::memory_order_relaxed)) record(self, oldV, newV, notify, t_changeDepth > 0);
+    if (g_detect.load(std::memory_order_relaxed) || joinCapture.load()) record(self, oldV, newV, notify, t_changeDepth > 0);
     ++t_changeDepth;
     g_origChanged(self, oldV, newV, notify);
     --t_changeDepth;
@@ -1089,17 +1102,7 @@ void research_watch() {
 // ---------------------------------------------------------------------------
 // The queue to the agent.
 // ---------------------------------------------------------------------------
-void emit(const Rec& r) {
-    if (g_logAll.load() || g_send_on.load()) {
-        char cl[24] = "";
-        if (r.flags & kFClosure) _snprintf_s(cl, sizeof cl, _TRUNCATE, " closure=%08X", r.closure);
-        logf("WO137-CHANGE seq=%u %s %s -> %d%s (from %d) type=%s%s%s%s%s%s tid=%u", r.seq, r.path, r.port[0] ? r.port : "-",
-             r.newI, (r.flags & kFNewOk) ? "" : "?", r.oldI, r.type, (r.flags & kFMirror) ? " MIRROR" : "",
-             (r.flags & kFCascade) ? " cascade" : " root", (r.flags & kFNotify) ? "" : " silent",
-             (r.flags & kFWorker) ? " worker" : "", cl, r.tid);
-    }
-    if (!g_send_on.load() || !g_send) return;
-    uint8_t b[1 + 4 + 4 + 4 + 1 + 64 + 1 + 48 + 2 + kMaxPath + 8 + 4];
+size_t encode_record(const Rec& r, uint8_t* b) {
     size_t o = 0;
     std::memcpy(b + o, &r.seq, 4); o += 4;
     b[o++] = r.flags;
@@ -1111,6 +1114,21 @@ void emit(const Rec& r) {
     std::memcpy(b + o, &ph, 2); o += 2; std::memcpy(b + o, r.path, ph); o += ph;
     std::memcpy(b + o, &r.questLen, 2); o += 2;
     if (r.flags & kFClosure) { std::memcpy(b + o, &r.closure, 4); o += 4; }   // WO-200: the closure's id (the agent reads it when flag 128 is set)
+    return o;
+}
+
+void emit(const Rec& r) {
+    if (g_logAll.load() || g_send_on.load()) {
+        char cl[24] = "";
+        if (r.flags & kFClosure) _snprintf_s(cl, sizeof cl, _TRUNCATE, " closure=%08X", r.closure);
+        logf("WO137-CHANGE seq=%u %s %s -> %d%s (from %d) type=%s%s%s%s%s%s tid=%u", r.seq, r.path, r.port[0] ? r.port : "-",
+             r.newI, (r.flags & kFNewOk) ? "" : "?", r.oldI, r.type, (r.flags & kFMirror) ? " MIRROR" : "",
+             (r.flags & kFCascade) ? " cascade" : " root", (r.flags & kFNotify) ? "" : " silent",
+             (r.flags & kFWorker) ? " worker" : "", cl, r.tid);
+    }
+    if (!g_send_on.load() || !g_send) return;
+    uint8_t b[600];
+    const size_t o = encode_record(r, b);
     g_send(b, static_cast<uint16_t>(o));
     c_sent.fetch_add(1);
 }
@@ -1362,6 +1380,7 @@ void on_disconnect() {
     g_detect = g_logAll.load();
     g_role = 0;
     std::lock_guard<std::mutex> lk(g_qm);
+    joinCapture = false; captureJoin = 0; joinRows.clear();
     g_queue.clear();
     main_thread::post([] { char why[160]; hud_on(false, why, sizeof why); });
 }
@@ -1371,6 +1390,37 @@ uint8_t handle(const uint8_t* req, size_t n, uint8_t* out, size_t cap, size_t* o
     if (n < 1) return kRBadRequest;
     const uint8_t op = req[0];
     switch (op) {
+    case kOpJoinScope:
+        return n == 9 && A.apply && A.read ? kROk : kRBadRequest;
+    case kOpJoinJournal: {
+        if (n != 10 || cap < 600 || !A.detector) return kRBadRequest;
+        uint32_t id, index;
+        std::memcpy(&id, req + 2, 4);
+        std::memcpy(&index, req + 6, 4);
+        if (!id) return kRBadRequest;
+        std::lock_guard<std::mutex> lock(g_qm);
+        if (req[1] != 3 && changesInFlight.load()) return kRFailed;
+        if (req[1] == 0) {
+            if (joinCapture) return kRFailed;
+            captureJoin = id; joinRows.clear(); captureStart = g_seq.load(); joinCapture = true;
+        }
+        if (!joinCapture || id != captureJoin) return kRFailed;
+        if (req[1] == 3) { joinCapture = false; captureJoin = 0; joinRows.clear(); return kROk; }
+        const uint32_t end = g_seq.load();
+        if (end < captureStart || end - captureStart != joinRows.size()) return kRFailed;
+        if (req[1] == 4) {
+            if (end != index) return kRFailed;
+            joinCapture = false; captureJoin = 0; joinRows.clear();
+            std::memcpy(out, &end, 4); *outN = 4; return kROk;
+        }
+        if (req[1] == 2) {
+            if (index >= joinRows.size()) return kRBadRequest;
+            *outN = encode_record(joinRows[index], out);
+        } else if (req[1] <= 1) {
+            std::memcpy(out, &end, 4); *outN = 4;
+        } else return kRBadRequest;
+        return kROk;
+    }
     case kOpConfig: {
         if (n < 3) return kRBadRequest;
         const bool on = req[1] != 0;
@@ -1399,6 +1449,7 @@ uint8_t handle(const uint8_t* req, size_t n, uint8_t* out, size_t cap, size_t* o
     }
     case kOpApply:
     case kOpApplyExpected:
+    case kOpJoinPort:
     case kOpCheckpointPort: {
         if (n < 1 + 4 + 2) return kRBadRequest;
         if (cap < 12 + 48) return kRFailed;
@@ -1411,16 +1462,16 @@ uint8_t handle(const uint8_t* req, size_t n, uint8_t* out, size_t cap, size_t* o
         char port[128]{}; std::memcpy(port, req + 8 + pl, portLen);
         if (std::strncmp(path, "Barbora.", 8) != 0) return kRBadRequest;   // quests only
         const size_t tail = 8u + pl + portLen;
-        const bool checkpoint = op == kOpCheckpointPort;
+        const bool checkpoint = op == kOpCheckpointPort || op == kOpJoinPort;
         const bool compare = op == kOpApplyExpected || checkpoint;
         ApplyExpectation expected{};
         if (compare) {
-            if (n != tail + 8 + (checkpoint ? 16 : 0)) return kRBadRequest;
+            if (n != tail + 8 + (checkpoint ? 16 : 0) + (op == kOpJoinPort ? 9 : 0)) return kRBadRequest;
             std::memcpy(&expected.old, req + tail, 4);
             std::memcpy(&expected.target, req + tail + 4, 4);
         }
         // WO-200: [flags:1] after the port -- the host's own conversation made this change: its talker-only rules hold while it applies
-        const uint8_t aflags = !compare && n > tail ? req[tail] : 0;
+        const uint8_t aflags = op == kOpJoinPort ? req[tail + 24] : !compare && n > tail ? req[tail] : 0;
         Val b{}, a{};
         if (aflags & kApplyMirrorTalker) wo200::set_mirror_talker(true);
         const Applied r = apply(path, port, &b, &a, compare ? &expected : nullptr, checkpoint ? req + tail + 8 : nullptr);

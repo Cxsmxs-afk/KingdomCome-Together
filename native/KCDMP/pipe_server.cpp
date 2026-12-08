@@ -641,6 +641,7 @@ LoadAccess load_access(uint8_t type, const uint8_t* body, size_t n) {
             return op == wo132::kOpEngage || op == wo132::kOpAvatarSwing || op == wo132::kOpHostThreat ||
                    op == wo132::kOpPlayerFight || op == wo132::kOpHandOver ? LoadAccess::Live : LoadAccess::Control;
         case kWo137:
+            if (op == wo137::kOpJoinPort || op == wo137::kOpJoinScope) return LoadAccess::Setup;
             return op == wo137::kOpApply || op == wo137::kOpSetValue || op == wo137::kOpApplyExpected ||
                    op == wo137::kOpCheckpointPort || op == wo137::kOpCheckpointSet ? LoadAccess::Live : LoadAccess::Control;
         case kWo138:
@@ -681,6 +682,8 @@ bool load_allows(uint8_t type, const uint8_t* body, size_t n, uint64_t stamp, Lo
     if (type == kWo163 && n && body[0] == wo178::kOpScopedSnapshot)
         return n == wo178::kScopedSnapshotBytes && body[25] <= 1 &&
             loadsequence::snapshot_allowed(stamp, loadsequence::read_le(body + 17, 8), body[25] == 1);
+    if (type == kWo137 && n && (body[0] == wo137::kOpJoinPort || body[0] == wo137::kOpJoinScope))
+        return n >= 9 && loadsequence::join_quest_allowed(stamp, loadsequence::read_le(body + n - 8, 8));
     if (!loadsequence::allows(stamp, access)) return false;
     // Off-main lifecycle control cannot be smuggled through Bulk/batches.
     if (type == kWo163 && n && body[0] == loadsequence::kOp) return false;

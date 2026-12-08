@@ -320,6 +320,9 @@ public class TcpBroadcastService
         uint senderTicks = 0)
     {
         why = "";
+        if (downType is Protocol.JoinStatusDown or Protocol.JoinerReadyDown &&
+            !Protocol.ValidJoinHandoffBody(downType, body.AsSpan(Protocol.JoinHeaderLen)))
+        { why = "join-handoff-format"; return null; }
         uint announcedWorld = 0;
         Guid announcedRun = Guid.Empty;
         if (downType == Protocol.W203Down && body.Length > Protocol.JoinHeaderLen)

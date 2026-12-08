@@ -259,7 +259,8 @@ public partial class GameBridge
             var peers = Wo134Peers();
             var (serial, series) = NextQuestSerial(scope);
             if (scope.World != 0) text = Wo137Rules.QuestOrderPrefix(scope.World, series) + text;
-            foreach (byte g in peers) await Wo137SendAsync(Protocol.QuestHostUp, g, Protocol.QuestHostChange, serial, text, scope);
+            foreach (byte g in peers)
+                if (SendOrdinaryQuestTo(g, scope, c.Seq)) await Wo137SendAsync(Protocol.QuestHostUp, g, Protocol.QuestHostChange, serial, text, scope);
             Wo148NoteQuestChange($"#{c.Seq} {c.Path} {c.Old}->{c.New}");   // WO-148 3.3: a quest reacting to a partner's carry is logged
             Console.WriteLine(FormattableString.Invariant(
                 $"MP-W137 host change #{c.Seq} {c.Path} {(c.Port.Length > 0 ? c.Port : "-")} {c.Old}->{c.New} ({c.Type}{(c.Cascade ? ", cascade" : ", root")}{(c.Worker ? ", worker" : "")}{(c.Mirror ? ", from a request" : "")}) -> {peers.Count} joiner(s)"));

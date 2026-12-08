@@ -112,6 +112,10 @@ public partial class GameBridge
         public long CalendarPipeRevision;
         public bool CalendarVerified;
         public bool ReadyHandoffStarted;
+        public byte[]? QuestReceipt;
+        public string? QuestWaitFailure;
+        public readonly CancellationTokenSource QuestStop = new();
+        public void Abandon() { QuestStop.Cancel(); Abandoned.TrySetResult(true); }
         public volatile string Phase = "preparing";
         public bool InWorld;                        // WO-125: an in-world rejoin (a host reload) or a join from the own world
         public bool Frozen;                         // WO-154 4.2: the load froze (busy, no CPU): the player is told to restart the game
@@ -371,7 +375,7 @@ public partial class GameBridge
         if (superseded is { } oldJoin)
         {
             oldJoin.LoadFailed?.TrySetResult(true);
-            oldJoin.Abandoned.TrySetResult(true);
+            oldJoin.Abandon();
             _ = AbortJoinerJoinAsync(oldJoin, Protocol.JoinAbortLoadFailed, "own-save", "The join was replaced by your own save.");
         }
     }
@@ -1125,13 +1129,35 @@ public partial class GameBridge
     private async Task PostLoadAsync(JoinerJoin j)
     {
         if (Wo124JoinGone(j, "before post-load") || j.Phase != "post-load") return;
+        string lease = $"{j.JoinId:x8}-{j.LoadGeneration:x16}";
+        try
+        {
+            if (await AskModAsync("KCD2MP_JoinQuestInput", 5000, $"\"{lease}\", true", j.QuestStop.Token) != "held")
+            {
+                await LeaveAfterFailedJoinAsync(j, Protocol.JoinAbortLoadFailed, "input-hold", "Could not hold input during world synchronization.");
+                return;
+            }
+            await PostLoadWithInputHeldAsync(j);
+        }
+        catch (OperationCanceledException) when (j.QuestStop.IsCancellationRequested) { }
+        finally
+        {
+            await TryJoinControlAsync(() => ExecLuaAsync($"if KCD2MP_JoinQuestInput then KCD2MP_JoinQuestInput(nil, \"{lease}\", false) end"), "join-input-release");
+        }
+    }
+
+    private async Task PostLoadWithInputHeldAsync(JoinerJoin j)
+    {
         // 0. WO-125: the world in memory is the file this join placed (the engine's own record of the last
         // load). The Henry check cannot tell two worlds apart when the Henry is the same (a "bring" restore
         // equals the player's own save's Henry), so it is asked here.
         string last = await AskModAsync("KCD2MP_Wo125LastLoaded", 6000);
         string lastBase = last.StartsWith("last=", StringComparison.Ordinal) ? last[5..] : "?";
         if (lastBase is "?" or "" or "nil" or "timeout" || last == "timeout")
-            Console.WriteLine($"MP-JOIN joiner: join 0x{j.JoinId:x8} step 0 loaded file: the engine's last-loaded save is not readable ({last}) -- not checked (inconclusive)");
+        {
+            await LeaveAfterFailedJoinAsync(j, Protocol.JoinAbortLoadFailed, "load-failed", "The loaded host save could not be identified.");
+            return;
+        }
         else if (!string.Equals(lastBase, j.Name, StringComparison.OrdinalIgnoreCase))
         {
             Console.WriteLine($"MP-JOIN joiner: join 0x{j.JoinId:x8} step 0 loaded file: the engine last loaded '{lastBase}', not {j.Name} -- this is not the host's world; leaving");
@@ -1202,9 +1228,16 @@ public partial class GameBridge
             await FailReadyIfCurrentAsync();
             return;
         }
+        SetJoinUi("synchronizing", "Applying your host's quest changes...");
+        if (!await ApplyJoinQuestManifestAsync(j, request))
+        {
+            if (JoinReadyCurrent(j, request))
+                await LeaveAfterFailedJoinAsync(j, Protocol.JoinAbortLoadFailed, "quest-sync", j.QuestWaitFailure ?? "The host quest revision could not be applied. The join was stopped.");
+            return;
+        }
         // Prepare ownership reception BEFORE Ready: the host may answer immediately.
         if (j.WorldTag is string wt0) Wo134AfterReady(wt0);
-        if (!await SendJoinerReadyAsync(j, request))
+        if (!await SendJoinerReadyAsync(j, request) || !await ConfirmJoinQuestAsync(j, request))
         {
             await FailReadyIfCurrentAsync();
             return;
@@ -1212,7 +1245,7 @@ public partial class GameBridge
         JoinerJoin[]? completed = null;
         lock (_joinGate)
         {
-            if (JoinReadyCurrent(j, request))
+            if (JoinReadyCurrent(j, request) && JoinBaselineStillCurrent(request))
             {
                 j.Phase = "in";
                 _joinReceivedId = 0;
@@ -1399,7 +1432,7 @@ public partial class GameBridge
             {
                 if (j.Phase == "aborting") return;
                 j.Phase = "aborting";
-                j.Abandoned.TrySetResult(true);
+                j.Abandon();
                 _retainedJoinWorlds.Cancel(j);
                 Volatile.Write(ref _blockedJoinRetry, j.RetryScope ?? new(_wo122Stream, j.Host, j.HostWorldEpoch, _peerTag, CurrentChoice()));
             }
@@ -1448,6 +1481,7 @@ public partial class GameBridge
     private async Task LeaveAfterFailedJoinAsync(JoinerJoin j, byte reason, string why, string message)
     {
         if (!ReferenceEquals(_jj, j)) return;
+        j.QuestStop.Cancel();
         bool abortSent = false;
         try
         {
@@ -1776,7 +1810,7 @@ public partial class GameBridge
         {
             if (!ReferenceEquals(_jj, join) || join.Phase is not ("loading" or "post-load")) return;
             join.Phase = "orphaned";
-            join.Abandoned.TrySetResult(true);
+            join.Abandon();
             _retainedJoinWorlds.Cancel(join);
         }
 
