@@ -75,22 +75,16 @@ int wo209_tests(int* passed) {
     WCHECK(wish_kind(kHerePlayer) == 1 && wish_kind(kHereEntity) == 2 && wish_kind(kHereNone) == 0, "the wo187 wish kinds");
     WCHECK(kMirrorTickS <= 0.1, "one stream tick");
     {
-        bool exactlyOne = true;
-        for (const bool enabled : {true, false}) for (const bool oldSwitch : {false, true}) {
-            // Fresh; expired; same id with a different entity; same entity in a new load.
-            for (unsigned state : {1u, 0u, 2u, 3u}) for (const bool checkedWish : {false, true}) {
-                const auto writer = target_writer(enabled, checkedWish, state == 1 ? kMirrorStaleS : 0.1, state < 2);
-                const bool host = enabled && state == 0 && target_wish_owned(writer, true, false);
-                const bool fallback = checkedWish && target_wish_owned(writer, false, true);
-                const bool direct = legacy_target_may_write(writer);
-                if (host + fallback + direct != 1) {
-                    std::printf("owner=%d fallback_switch=%d stream=%u scoped_wish=%d writers=%d\n",
-                                enabled, oldSwitch, state, checkedWish, host + fallback + direct);
-                    exactlyOne = false;
-                }
+        for (bool enabled : {false, true}) for (bool accepted : {false, true}) {
+            for (bool sameScope : {false, true}) for (double age : {-1.0, 0.1, kMirrorStaleS}) {
+                const auto writer = target_writer(enabled, accepted, age, sameScope);
+                const bool fresh = sameScope && age >= 0 && age < kMirrorStaleS;
+                WCHECK(legacy_target_may_write(writer) == !enabled, "only disabled arbitration permits direct targeting");
+                WCHECK(target_wish_owned(writer, true, false) == (enabled && fresh), "only current host wish");
+                WCHECK(target_wish_owned(writer, false, true) == (enabled && !fresh && accepted), "only scoped fallback");
+                WCHECK((writer == TargetWriter::NoWrite) == (enabled && !fresh && !accepted), "missing authority preserves target");
             }
         }
-        WCHECK(exactlyOne, "a current host or scoped wish writes; otherwise exactly one legacy path remains eligible");
     }
 
     // ---- A.4's sample

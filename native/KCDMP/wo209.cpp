@@ -499,14 +499,15 @@ TargetWriter target_writer(uint32_t copy, bool proposedWish, const char** reason
     const bool current = it != g_mirror.end() && timely && live && target_scope(it->second, engine::entity_by_id(copy), load);
     const bool scoped = !current && live && (proposedWish || wo187::scoped_target_wish(copy, now));
     const TargetWriter writer = wo209rules::target_writer(configured, scoped, age, current);
-    const char* why = current ? "fresh" : !live || timely ? "scope" : "stale";
+    const char* why = !live ? "scope" : it == g_mirror.end() ? "no-sample" :
+        it->second.load != load || age < 0 ? "scope" : !timely ? "stale" : current ? "fresh" : "scope";
     if (reason) *reason = why;
-    if (writer == TargetWriter::Legacy) {
+    if (writer == TargetWriter::NoWrite) {
         static double nextLog = 0;
         if (now >= nextLog) {
             nextLog = now + 1.0;
             deferred_log::Scope defer;
-            logf("MP-FIX TGT owner=legacy reason=%s eid=0x%X", why, copy);
+            logf("MP-FIX TGT owner=none reason=%s eid=0x%X", why, copy);
         }
     }
     return writer;

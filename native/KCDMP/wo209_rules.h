@@ -85,11 +85,11 @@ inline bool opp_send_due(bool changed, double sinceSentS, uint8_t kind) { return
 // The joiner: a copy the stream has not spoken of for this long is let go (its wish clears; WO-187's agent word may take it again).
 constexpr double kMirrorStaleS = 4.0;
 
-enum class TargetWriter : uint8_t { Legacy, Host, Fallback };
+enum class TargetWriter : uint8_t { Legacy, Host, Fallback, NoWrite };
 inline TargetWriter target_writer(bool configured, bool scopedWish, double age, bool currentScope) {
     if (!configured) return TargetWriter::Legacy;
     if (currentScope && age >= 0 && age < kMirrorStaleS) return TargetWriter::Host;
-    return scopedWish ? TargetWriter::Fallback : TargetWriter::Legacy;
+    return scopedWish ? TargetWriter::Fallback : TargetWriter::NoWrite;
 }
 
 inline bool legacy_target_may_write(TargetWriter writer) { return writer == TargetWriter::Legacy; }

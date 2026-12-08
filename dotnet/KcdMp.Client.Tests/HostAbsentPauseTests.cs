@@ -46,7 +46,10 @@ public sealed class HostAbsentPauseTests
             Guid run = Guid.ParseExact("452560e1066a4794a05071e8c539ecf4", "N");
             Assert.True(epochs.LearnWorld(142, 2));
             bridge.HostAbsentOnEpoch(142, run);
+            var pendingTarget = bridge.NpcTargetWritePermit();
+            Assert.True(pendingTarget());
             bridge.EnterHostAbsentPause("host-left");
+            Assert.False(pendingTarget());
             Assert.True(bridge.HostAbsentPause);
             Assert.Contains("host-absent", bridge.JoinStatusJson());
             Assert.Equal(Convert.ToHexString(SHA256.HashData(original)), Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))));
@@ -59,6 +62,8 @@ public sealed class HostAbsentPauseTests
             Assert.True(bridge.HostAbsentPause);
             Assert.True(bridge.CompleteHostAbsentResume(142, run));
             Assert.False(bridge.HostAbsentPause);
+            Assert.False(pendingTarget());
+            Assert.True(bridge.NpcTargetWritePermit()());
             Assert.Equal(Convert.ToHexString(SHA256.HashData(original)), Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))));
         }
         finally { File.Delete(path); }

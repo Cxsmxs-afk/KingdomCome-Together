@@ -130,10 +130,26 @@ public partial class GameBridge
 
     // ---------------------------------------------------------------- A, the joiner
 
+    // The relay pause is published before the native hold arrives. Recheck at the pipe write
+    // as well: a request queued before a hold cannot survive that hold and resume.
+    private long _npcTargetPauseRevision;
+
+    internal Func<bool> NpcTargetWritePermit()
+    {
+        long pause = Interlocked.Read(ref _npcTargetPauseRevision);
+        long serial = Interlocked.Read(ref _w211HoldSerial);
+        var world = _worldLoad.Current;
+        uint epoch = _w206.World;
+        return () => !HostAbsentPause && !LinkHeld && !_leaveInProgress &&
+            pause == Interlocked.Read(ref _npcTargetPauseRevision) && serial == Interlocked.Read(ref _w211HoldSerial) && epoch == _w206.World &&
+            world.Generation == _worldLoad.Current.Generation;
+    }
+
     /// <summary>The joiner: the host's opponents (0x7D) to this DLL's mirror, in this world's entities.</summary>
     private async Task Wo209OnNpcOppAsync(byte src, byte[] body)
     {
-        if (!W137Joiner) return;
+        var current = NpcTargetWritePermit();
+        if (!W137Joiner || !current()) return;
         Interlocked.Increment(ref _w209OppFramesIn);
         long nowMs = Environment.TickCount64;
         foreach (var (n, k) in Wo209Rules.WireKinds(body)) _w209OppLast[n] = (k, nowMs);
@@ -150,7 +166,7 @@ public partial class GameBridge
         Interlocked.Add(ref _w209OppUnknown, unknown);
         if (known == 0) return;
         Wo207Trace.Kind.Value = Protocol.NpcOppDown;   // a frame's pipe call: before the background polls at the gate
-        await _combat.Wo163Async(Protocol.Wo209OpOppIn, op);
+        await _combat.Wo163Async(Protocol.Wo209OpOppIn, op, beforeWrite: current);
     }
 
     /// <summary>A ("adds only"): does the mirror's stream still say this copy's host NPC fights someone?</summary>

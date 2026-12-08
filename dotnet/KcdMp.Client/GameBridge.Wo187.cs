@@ -186,6 +186,8 @@ public partial class GameBridge
 
     private async Task Wo187SendOppAsync(string name, uint eid, byte kind, uint target, byte why, bool changed)
     {
+        var current = NpcTargetWritePermit();
+        if (!current()) return;
         var a = new byte[10];
         BinaryPrimitives.WriteUInt32LittleEndian(a, eid);
         a[4] = kind;
@@ -193,7 +195,7 @@ public partial class GameBridge
         a[9] = why;
         try
         {
-            var r = await _combat.Wo163Async(Protocol.Wo187OpOpponent, a);
+            var r = await _combat.Wo163Async(Protocol.Wo187OpOpponent, a, beforeWrite: current);
             Interlocked.Increment(ref _w187OppSent);
             if (r is { Ok: true, Payload.Length: >= 1 } x && x.Payload[0] == 1) Interlocked.Increment(ref _w187OppApplied);
             if (changed)

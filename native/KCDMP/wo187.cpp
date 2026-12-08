@@ -821,7 +821,7 @@ uint8_t handle(uint8_t op, const uint8_t* body, size_t len, uint8_t* out, size_t
             const char* reason = nullptr;
             const auto owner = wo209::target_writer(copy, kind != 0, &reason);
             const bool fallback = owner == wo209rules::TargetWriter::Fallback;
-            if (owner == wo209rules::TargetWriter::Host) {
+            if (owner == wo209rules::TargetWriter::Host || owner == wo209rules::TargetWriter::NoWrite) {
                 c_mirrorSkipped.fetch_add(1);
                 out[0] = 0; *outLen = 1;
                 return wo163::kROk;

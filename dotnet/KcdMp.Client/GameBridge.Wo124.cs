@@ -1732,6 +1732,7 @@ public partial class GameBridge
         var last = Volatile.Read(ref _lastHostRun);
         var absent = last is not null && last.Epoch == world ? last : new HostRun(world, Guid.Empty);
         if (Interlocked.CompareExchange(ref _absentHostRun, absent, null) is not null) return;
+        Interlocked.Increment(ref _npcTargetPauseRevision);
         RetireQuestSnapshot();
         Interlocked.Exchange(ref _hostAbsentRefusalLogged, 0);
         const string message = "Your host left. This world is paused until the same host returns, or you leave.";
