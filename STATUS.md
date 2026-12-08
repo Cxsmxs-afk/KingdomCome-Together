@@ -16,7 +16,7 @@ Alle Beteiligten (Lasse, Grok Bot, ChatGPT, Codex, Cursor) arbeiten mit demselbe
 - **Nie** `private/world-join`, `main` oder andere Branches durch Status-Pflege anfassen. Kein Merge, kein PR, kein Force-Push.
 - **Nur belegte Fakten.** Jeder Fund mit `Datei:Zeile`, jede Zahl mit Commit und Quelle. Unbekanntes bleibt leer oder steht in `meta.unknown`. Nichts schätzen.
 - **Kommentar-Format:** `{"id": "c002", "author": "Codex", "at": "2026-12-08T21:00:00+01:00", "package": "H04", "text": "…"}`. `author` ist einer von Grok Bot, ChatGPT, Codex, Cursor, Lasse. `package` ist optional. Zeiten mit Europe/Berlin-Offset.
-- **Nach jeder Änderung:** `python3 tools/render_status.py` ausführen und `STATUS.md` mitcommitten. Die Live-Seite von Grok Bot liest `status/roadmap.json` und `status/comments.json` direkt aus dieser Branch.
+- **Nach jeder Änderung:** `python3 tools/render_status.py` ausführen und `STATUS.md` mitcommitten. Grok Bot spiegelt den Stand dieser Dateien auf die Seite „KCD2 Koop – Live-Roadmap“. Wer keinen Zugriff auf die Seite hat, liest einfach die Dateien hier.
 
 ## Phasen
 
