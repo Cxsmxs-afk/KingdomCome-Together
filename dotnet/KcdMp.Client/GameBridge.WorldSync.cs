@@ -304,10 +304,15 @@ public partial class GameBridge
             {
                 if (ghost.GhostId != permit.Request.Host || ghost.GhostId == _myGhostId || ghost.IsRiding ||
                     !WorldBaselinePose.Finite(ghost.X, ghost.Y, ghost.Z, ghost.RotZ)) return Refuse("unsupported-host-figure");
+                string scope = FormattableString.Invariant(
+                    $"{receiver.Scope.HostWorld:X8}-{permit.Snapshot:X8}-{Convert.ToHexString(permit.Digest)}");
                 string args = FormattableString.Invariant(
-                    $"{generationArg},\"{lease}\",\"{ghost.GhostId}\",{ghost.X:R},{ghost.Y:R},{ghost.Z:R},{ghost.RotZ:R}");
-                if (await AskModAsync("KCD2MP_JoinHostFigure", 2000, args, ct, requireActiveLog: true) != "bound" ||
-                    !JoinImageCurrent(receiver, permit)) return Refuse("host-figure-claim-refused");
+                    $"{generationArg},\"{lease}\",\"{ghost.GhostId}\",{ghost.X:R},{ghost.Y:R},{ghost.Z:R},{ghost.RotZ:R},\"{scope}\"");
+                string claim = await AskModAsync("KCD2MP_ClaimJoinHostFigure", 2000, args + ",true", ct, requireActiveLog: true);
+                if (claim == "timeout" && JoinImageCurrent(receiver, permit))
+                    claim = await AskModAsync("KCD2MP_ClaimJoinHostFigure", 1500, args + ",false", ct, requireActiveLog: true);
+                if (claim != "bound " + scope || !JoinImageCurrent(receiver, permit))
+                    return Refuse("host-figure-claim-unconfirmed");
                 bool visibleAtTarget = false;
                 for (int attempt = 0; attempt < 6 && JoinImageCurrent(receiver, permit); attempt++)
                 {

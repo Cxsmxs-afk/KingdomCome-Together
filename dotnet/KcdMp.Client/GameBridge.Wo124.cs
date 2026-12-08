@@ -1132,7 +1132,7 @@ public partial class GameBridge
         string lease = $"{j.JoinId:x8}-{j.LoadGeneration:x16}";
         try
         {
-            if (await AskModAsync("KCD2MP_JoinQuestInput", 5000, $"\"{lease}\", true", j.QuestStop.Token) != "held")
+            if (await AskModAsync("KCD2MP_JoinQuestInput", 5000, $"\"{lease}\", true, nil, \"{j.Host}\", \"{j.HostWorldEpoch:X8}\"", j.QuestStop.Token) != "held")
             {
                 await LeaveAfterFailedJoinAsync(j, Protocol.JoinAbortLoadFailed, "input-hold", "Could not hold input during world synchronization.");
                 return;

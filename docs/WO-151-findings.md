@@ -422,6 +422,10 @@ leaves gives his holds back (`mp_hold_freeze` off by default; on = WO-137's free
   prologue on an instruction boundary) records every blend the game runs. The host's agent
   sends a new one as the session's weather, and the WO-40 random pick stops at the first
   reading. On a joiner, the gate lets only the host's profile blend, and a load re-applies it.
+* **Join baseline readback.** The native gate records the requested profile before the engine runs
+  the blend. Its process-wide last name can survive a world change. The documented script surface
+  reads rain intensity only (WO-40). A profile row therefore still blocks guest Ready until an
+  active-profile observation for the loaded world is available.
 * Live L5: a blend through the game's own `EnvironmentModule.BlendTimeOfDay` → "[weather] the
   host's own game blended to 'semicloudy_clear_B' -- the session's weather (the first reading:
   the random pick stops)".

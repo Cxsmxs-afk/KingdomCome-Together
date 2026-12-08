@@ -7647,8 +7647,8 @@ function KCD2MP_S3ReadBody(tok, generation, kind, name, lease)
                 local g = KCD2MP.ghosts and KCD2MP.ghosts[name]
                 e = g and g.entity
                 if lease then
-                    local f = KCD2MP.joinFigure
-                    if not f or f.retired or f.identity ~= KCD2MP.ghostNames[name] or f.lease ~= lease or f.id ~= name or not KCD2MP_JoinFigureCurrent(f) then return end
+                    local f = KCD2MP_BoundJoinFigure(name, lease)
+                    if not f then return end
                     e = f.entity
                     local model = e:GetCharacterFileName(0)
                     if type(model) ~= "string" or model == "" then return end
@@ -7721,9 +7721,7 @@ end
 -- Resolve the registered body again inside this game-thread call before using its existing writer.
 function KCD2MP_JoinBaselineVitals(tok, generation, ghost, lease, health, stamina)
     local menu = KCD2MP.w154menu
-    local g = KCD2MP.ghosts[ghost]
-    local f = KCD2MP.joinFigure
-    if f and f.id == ghost and f.lease == lease and KCD2MP_JoinFigureCurrent(f) then g = f end
+    local g = KCD2MP_BoundJoinFigure(ghost, lease)
     local prior = KCD2MP.ghostHealth[ghost]
     if type(lease) == "string" and lease ~= "" and KCD2MP.s3ReadableWorld(generation, lease)
         and menu and menu.roleNow() == "joiner" and menu.sessionUp() and g and g.entityId and g.entity
@@ -11721,6 +11719,19 @@ function KCD2MP_JoinFigureCurrent(f)
     return ok and live == f.entity and live ~= player and live.id == f.entityId
 end
 
+function KCD2MP_BoundJoinFigure(id, lease)
+    local q = KCD2MP.t3Input and KCD2MP.t3Input.questJoin
+    local f = q and q.requiredFigure
+    if not f or q.host ~= id or q.lease ~= lease or not f.scope or f.scope ~= q.figureScope or f.id ~= id
+        or f.lease ~= lease or f.retired or f.identity ~= KCD2MP.ghostNames[id] or not KCD2MP_JoinFigureCurrent(f) then return end
+    local registered = KCD2MP.ghosts[id]
+    if f.registration then
+        if not KCD2MP.joinFigure and registered == f.registration and registered.joinBirth == f
+            and registered.entity == f.entity and registered.entityId == f.entityId and registered.outfitBirth == f.birth
+            and f.origin == q.origin then return f end
+    elseif KCD2MP.joinFigure == f and not registered then return f end
+end
+
 function KCD2MP_RetireJoinFigure()
     local f = KCD2MP.joinFigure
     if not f then return end
@@ -11873,12 +11884,26 @@ function KCD2MP_SpawnGhost(id, x, y, z, rotZ, lease)
         or entity:GetName() ~= name) then return nil end
     local noSave = mp_set_no_save(entity)
     if not noSave then mp_log("NO-SAVE flag FAILED on ghost body " .. tostring(name)) end
+    local load = KCD2MP.w136.loadSequence
+    local q = KCD2MP.t3Input and KCD2MP.t3Input.questJoin
+    local birth
+    if noSave and load and q and q.host == id and identity and KCD2MP.s3ReadableWorld(load.generation, q.lease)
+        and entity ~= player and entity.class == ghostClass and entity.id and System.GetEntity(entity.id) == entity then
+        birth = { id = id, identity = identity, entity = entity, entityId = entity.id, lease = q.lease,
+            session = load.session, generation = load.generation, origin = q.origin }
+    end
     local function finish()
-        return KCD2MP.finishGhostSpawn(id, x, y, z, rotZ, entity, name, identity, faceKey, facePick, ghostClass)
+        local result = KCD2MP.finishGhostSpawn(id, x, y, z, rotZ, entity, name, identity, faceKey, facePick, ghostClass)
+        local registered = KCD2MP.ghosts[id]
+        if birth and registered and result == entity and registered.entity == entity and registered.outfitBirth then
+            birth.registration, birth.birth = registered, registered.outfitBirth
+            registered.joinBirth = birth
+        end
+        return result
     end
     if not lease then return finish() end
     local w = KCD2MP.w136.loadSequence
-    local body = { id = id, identity = identity, lease = lease, session = w.session, generation = w.generation,
+    local body = { id = id, identity = identity, lease = lease, scope = KCD2MP.t3Input.questJoin.figureScope, session = w.session, generation = w.generation,
         entity = entity, entityId = entity.id, finish = finish }
     if not KCD2MP_JoinFigureCurrent(body) then return nil end
     KCD2MP.joinFigure = body
@@ -12196,15 +12221,29 @@ function KCD2MP.finishGhostSpawn(id, x, y, z, rotZ, entity, name, identity, face
     return entity
 end
 
-function KCD2MP_JoinHostFigure(tok, generation, lease, id, x, y, z, yaw)
+-- The claim belongs to the held join. A lost console receipt may be queried again;
+-- the read-only query cannot allocate, adopt a same-name actor, or replace a missing body.
+function KCD2MP_ClaimJoinHostFigure(tok, generation, lease, id, x, y, z, yaw, scope, mayCreate)
     local status = "refused"
-    if lease and KCD2MP.s3ReadableWorld(generation, lease) then
-        local f = KCD2MP.joinFigure
-        if not f and not KCD2MP.ghosts[id] then
-            KCD2MP_SpawnGhost(id, x, y, z, yaw, lease)
-            f = KCD2MP.joinFigure
+    if lease and type(scope) == "string" and #scope == 82 and
+        string.match(scope, "^%x%x%x%x%x%x%x%x%-%x%x%x%x%x%x%x%x%-%x+$") and KCD2MP.s3ReadableWorld(generation, lease) then
+        local q = KCD2MP.t3Input.questJoin
+        if q.host == id and q.world == scope:sub(1, 8) and not q.figureScope and mayCreate == true then
+            q.figureScope = scope
+            local registered = KCD2MP.ghosts[id]
+            local birth = registered and registered.joinBirth
+            if not q.requiredFigure and not KCD2MP.joinFigure then
+                if registered then
+                    if birth and birth.origin == q.origin and birth.registration == registered and not birth.scope then
+                        birth.scope, q.requiredFigure = scope, birth
+                    end
+                else KCD2MP_SpawnGhost(id, x, y, z, yaw, lease) end
+            end
+        elseif mayCreate == false and not q.figureScope then
+            q.figureScope = "expired" -- an overtaken initial command can no longer create a body
         end
-        if f and not f.retired and f.id == id and f.lease == lease and KCD2MP_JoinFigureCurrent(f) then status = "bound" end
+        local f = KCD2MP_BoundJoinFigure(id, lease)
+        if f and f.scope == scope then status = "bound " .. scope end
     end
     KCD2MP_EmitEvent("wo124_reply", tok .. " " .. status)
 end
@@ -40122,21 +40161,21 @@ do
         return unpackValues(results, 2, results.n)
     end
     -- The existing map owner arbitrates the guest's post-load input hold.
-    function KCD2MP_JoinQuestInput(tok, lease, acquire, accepted)
+    function KCD2MP_JoinQuestInput(tok, lease, acquire, accepted, host, world)
         syncWorld()
         local status = "refused"
         if acquire == "verify" then
             local row = I.rows.no_input
             local f = KCD2MP.joinFigure
-            if I.questJoin and I.questJoin.requiredFigure ~= f then row = nil end
-            if f and (f.retired or f.lease ~= lease or f.identity ~= KCD2MP.ghostNames[f.id] or not KCD2MP_JoinFigureCurrent(f)) then row = nil end
+            local required = I.questJoin and I.questJoin.requiredFigure
+            if (f and required ~= f) or (required and not KCD2MP_BoundJoinFigure(required.id, lease)) then row = nil end
             if I.questJoin and I.questJoin.gen == I.generation and I.questJoin.lease == lease and
                 os.clock() < I.questJoin.untilAt and row and row.owner == "quest-join" and row.lease == lease then status = "held" end
         elseif acquire and player and I.loading == false and not I.rows.no_input then
             local ok, accepted = pcall(KCD2MP_T3InputWrite, "quest-join", lease, "no_input", true)
             local row = I.rows.no_input
             if ok and accepted ~= false and row and row.owner == "quest-join" and row.lease == lease then
-                I.questJoin = { lease = lease, gen = I.generation, untilAt = os.clock() + 180 }
+                I.questJoin = { lease = lease, gen = I.generation, untilAt = os.clock() + 180, host = host, world = world, origin = {} }
                 status = "held"
                 pcall(KCD2MP_ShowInteractionMsg, "Synchronizing the host world and quests...")
             end
