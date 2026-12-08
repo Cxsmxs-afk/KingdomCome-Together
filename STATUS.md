@@ -1,8 +1,8 @@
 # KCD2 Koop · Status und Roadmap
 
-Stand: 2026-12-08T19:55:02+01:00 (Europe/Berlin) · aktualisiert von Grok Bot
+Stand: 2026-12-08T21:21:30+01:00 (Europe/Berlin) · aktualisiert von Grok Bot
 
-**Beobachteter Branch:** `private/world-join` · **HEAD:** `daad803c` (daad803ce8a2998fbc2e63c60c7b7cfc6a8c4589) „M02: exercise paired action routing and refusals offline“, 2026-12-08T19:48:30+01:00
+**Beobachteter Branch:** `private/world-join` · **HEAD:** `183313dc` (183313dc26920e0f1fe7f987a3e8063db5bf4af1) „Test: pin the pre-role-write boundary for abandoned frame retries“, 2026-12-08T21:15:44+01:00
 HEAD geprüft: nein. Letzter von Cursor geprüfter Stand ist ed51d327 (H01 und H03). Alles danach ist ungeprüft.
 
 Maschinenlesbar: [`status/roadmap.json`](status/roadmap.json) · Kommentare: [`status/comments.json`](status/comments.json)
@@ -22,8 +22,8 @@ Alle Beteiligten (Lasse, Grok Bot, ChatGPT, Codex, Cursor) arbeiten mit demselbe
 
 | Phase | Pakete | Stand |
 | --- | --- | --- |
-| Meilenstein 1 · Interne Zweier-Version | 🟢 H01 🟣 H02 🟠 H03 🔵 H04 🟣 H05 ⏸️ H06 ⚪ B01a ⚪ B01b 🟣 M01 🟣 M02 ⚪ M03 | 1 von 11 OK |
-| NPC-Besitz und Übergabe (Vorbild NightCoop) | ⚪ H07 | 0 von 1 OK |
+| Meilenstein 1 · Interne Zweier-Version | 🟣 H01 🟣 H02 🟣 H03 🔵 H04 🟣 H05 ⏸️ H06 ⚪ B01a ⚪ B01b 🟣 M01 🟣 M02 ⚪ M03 | 0 von 11 OK |
+| NPC-Besitz und Übergabe (Vorbild NightCoop) | 🟣 H07 | 0 von 1 OK |
 | Pferde | — | noch keine Pakete definiert |
 | Spielbare Beta | — | noch keine Pakete definiert |
 
@@ -33,13 +33,13 @@ Legende: ⚪ geplant · 🔵 in Arbeit · 🟣 wartet auf Review · 🟢 OK · �
 
 | ID | Lane | Titel | Status | Urteil | Commit |
 | --- | --- | --- | --- | --- | --- |
-| H01 | Long Task | Synth-Host und Trainingsgast kompatibel machen | 🟢 OK | OK | ed51d327 |
+| H01 | Long Task | Synth-Host und Trainingsgast kompatibel machen | 🟣 wartet auf Review | OK | 9ea0f85d |
 | H02 | Long Task | NoWrite darf einem aktiven NPC keinen neuen lokalen Gegner erlauben | 🟣 wartet auf Review | — | 14a55147 |
-| H03 | Long Task | !live im Zieltrace als stale ausweisen | 🟠 FIX nötig | FIX | e648a061 |
+| H03 | Long Task | !live im Zieltrace als stale ausweisen | 🟣 wartet auf Review | FIX | ecf34099 |
 | H04 | Long Task | JoinStateRefused nach ersetzter Verbindung | 🔵 in Arbeit | — | — |
 | H05 | Long Task | actor_reused und tatsächliche Frame-Kosten | 🟣 wartet auf Review | — | 6afab476 |
 | H06 | Long Task | Publisher-Quittung | ⏸️ zurückgestellt | — | — |
-| H07 | Long Task | NPC-Handoff nach messbarem Interest | ⚪ geplant | — | — |
+| H07 | Long Task | NPC-Handoff nach messbarem Interest | 🟣 wartet auf Review | — | 48ab1117 |
 | B01a | Bogen | Fire-Duplikate richtig erkennen, echte Folgeschüsse nicht verlieren | ⚪ geplant | — | — |
 | B01b | Bogen | Aim/Hold/Cancel und Spuren nur dort absichern, wo der Pfad offen ist | ⚪ geplant | — | — |
 | M01 | Nahkampf | Besitzprüfung über submit_combat_action, nicht nur über ein Prädikat | 🟣 wartet auf Review | — | 81ed5f10 |
@@ -51,22 +51,22 @@ Legende: ⚪ geplant · 🔵 in Arbeit · 🟣 wartet auf Review · 🟢 OK · �
 | Paket | Stufe | Stelle | Fund |
 | --- | --- | --- | --- |
 | H01 | Niedrig | `dotnet/KcdMp.Relay.Tests/T4BotRelayTests.cs:41` | Der neue Test prüft weder Exitcode, Epoche 1, fehlendes WorldOffer noch einen zweiten Peer. |
-| H03 | Mittel | `docs/TEST-2PC-FEATURES.md:29` | Die Zeile erwartet noch owner=fallback bzw. owner=legacy. Sie nennt weder owner=none reason=stale noch no-sample. Muss nachgezogen werden, bevor ein Zwei-PC-Lauf sie als Soll liest. Auf HEAD daad803c erneut geprüft: unverändert. |
-| H03 | Niedrig | `native/tests/wo209_tests.cpp:19, native/KCDMP/wo209.cpp:503` | Die gealterte Probe (timely=false) und der echte Aufrufausdruck (sameScope) sind nicht getestet. |
+| H03 | Mittel | `docs/TEST-2PC-FEATURES.md:29` | Die Zeile erwartete owner=fallback bzw. owner=legacy und nannte weder owner=none reason=stale noch no-sample. Commit ecf34099 ändert docs/TEST-2PC-FEATURES.md:29. Ergänzt ist: Fehlen sowohl eine aktuelle Hostprobe als auch ein gültiger Wunsch, meldet der gebundene Spiegel gedrosselt MP-FIX TGT owner=none: reason=stale bei gealterter Probe, reason=no-sample ohne Probe oder reason=scope bei unpassender Bindung. In derselben Zeile steht weiterhin owner=fallback reason=stale. owner=legacy steht in dieser Zeile auf HEAD 183313dc nicht mehr. Ob der Fund damit erledigt ist, ist ungeprüft. |
+| H03 | Niedrig | `native/tests/wo209_tests.cpp:19, native/KCDMP/wo209.cpp:503` | Die gealterte Probe (timely=false) und der echte Aufrufausdruck (sameScope) sind nicht getestet. Commit ecf34099 ergänzt in native/tests/wo209_tests.cpp:23 den Aufruf target_reason(true, true, true, false, false) mit der Meldung „aged sample in the current scope“ (live=true, sample=true, sameScope=true, timely=false). native/KCDMP/wo209.cpp ist in diesem Commit unverändert. Ob der Fund damit erledigt ist, ist ungeprüft. |
 | H04 | Mittel | `dotnet/KcdMp.Client/GameBridge.Wo123.cs:803-808` | JoinStateRefused nach einer ersetzten Pipe (Medium-Fund aus dem Review von 9398001). Details und Ursache stehen im Prüfbericht, hier nicht übernommen. |
 
 ## Pakete im Detail
 
 ### H01 · Synth-Host und Trainingsgast kompatibel machen
-Lane: Long Task · Status: 🟢 OK · Urteil: OK · Commit: `ed51d327`
+Lane: Long Task · Status: 🟣 wartet auf Review · Urteil: OK · Commit: `9ea0f85d`
 
-Startoption --test-separate-training, nur zusammen mit --test-bot und KCDMP_TEST_BOT=1. shared=false wird einmal vor dem ersten Announce gesetzt (Host125.cs:252/383). Kein neues Verb, keine neue Netz-Nachricht, Join wird vor dem WorldOffer abgelehnt.
+Startoption --test-separate-training, nur zusammen mit --test-bot und KCDMP_TEST_BOT=1. shared=false wird einmal vor dem ersten Announce gesetzt (Host125.cs:252/383). Kein neues Verb, keine neue Netz-Nachricht, Join wird vor dem WorldOffer abgelehnt. Neuer Commit 9ea0f85d „H01: verify training wire replies, exit status, and pair isolation“ ist gepusht und ungeprüft. Das Urteil OK stammt aus dem Cursor-Review von ed51d327.
 
 Tests: C#-Tests nicht gelaufen (dotnet fehlt in Cursors Umgebung). Native-Suite auf ed51d32: 1059/0.
 
 Lean: 5 Dateien, +42/−4, netto +38. Kein gelöschter Pfad. Ein Flag, eine Zuweisung.
 
-Hinweis: Entscheidung Lasse: Bot-Training läuft gegen den Synth-Host.
+Hinweis: Entscheidung Lasse: Bot-Training läuft gegen den Synth-Host. 9ea0f85d ändert nur dotnet/KcdMp.Relay.Tests/T4BotRelayTests.cs (1 Datei, +57/−1): ergänzt Assert.Equal(1, result.ExitCode) und die Tests Synth_host_replies_to_an_actual_world_request sowie Training_guest_refuses_a_session_with_another_guest. Codex-Commitnachricht: „Focused offline checks passed; integrated release acceptance remains open.“ Ob der offene Fund H01-1 damit erledigt ist, ist ungeprüft.
 
 ### H02 · NoWrite darf einem aktiven NPC keinen neuen lokalen Gegner erlauben
 Lane: Long Task · Status: 🟣 wartet auf Review · Commit: `14a55147`
@@ -80,9 +80,9 @@ Lean: 5 Dateien, +132/−21, netto +111. Diffstat laut git, nicht von Cursor bew
 Hinweis: Möglicherweise gehört auch 0ff21595 (Retire NPC target permits across relay and pipe replacement) dazu. Nicht bestätigt.
 
 ### H03 · !live im Zieltrace als stale ausweisen
-Lane: Long Task · Status: 🟠 FIX nötig · Urteil: FIX · Commit: `e648a061`
+Lane: Long Task · Status: 🟣 wartet auf Review · Urteil: FIX · Commit: `ecf34099`
 
-Logik stimmt: wo209_rules.h:96-100 und Aufruf wo209.cpp:503. Der Writer bleibt bei geschlossenem Gate NoWrite, es gibt keine zweite Log-Kadenz. Offen ist nur die Nachführung der Doku und zwei Testlücken.
+Logik stimmt: wo209_rules.h:96-100 und Aufruf wo209.cpp:503. Der Writer bleibt bei geschlossenem Gate NoWrite, es gibt keine zweite Log-Kadenz. Offen ist nur die Nachführung der Doku und zwei Testlücken. Neuer Commit ecf34099 „H03: align NPC no-write documentation and aged-sample test“ ist gepusht und ungeprüft. Das Urteil FIX stammt aus dem Cursor-Review von ed51d327.
 
 Tests: Native auf ed51d32: 1059/0, wo209 163 auf 167 Fälle. Getestet wird der Klassifizierer direkt, nicht wo209.cpp.
 
@@ -114,11 +114,15 @@ Zurückgestellt. Low-Fund: Die Quittung bleibt absichtlich nur geloggt (tools/ri
 Hinweis: Entscheidung Lasse, 2026-12-08.
 
 ### H07 · NPC-Handoff nach messbarem Interest
-Lane: Long Task · Status: ⚪ geplant
+Lane: Long Task · Status: 🟣 wartet auf Review · Commit: `48ab1117`
 
-Kampf-Owner-Übergabe hinter einem Schalter, der bis zur Messung aus bleibt. Host-Autorität bleibt (kdcmp.lua:4631), der Gast claimt nie (:9809). Etappen: (a) Identität und Spec, (b) bestätigte Übergabe, (c) Freigabe erst nach Messung.
+Kampf-Owner-Übergabe hinter einem Schalter, der bis zur Messung aus bleibt. Host-Autorität bleibt (kdcmp.lua:4631), der Gast claimt nie (:9809). Etappen: (a) Identität und Spec, (b) bestätigte Übergabe, (c) Freigabe erst nach Messung. Codex hat 48ab1117 „H07: retire NPC claims atomically with their relay connection“ gepusht, ungeprüft.
 
-Hinweis: Noch kein Commit gefunden.
+Tests: Codex-Commitnachricht: „Focused offline checks passed; integrated release acceptance remains open.“ Ohne Zahlen. Von uns nicht nachgeprüft.
+
+Lean: 3 Dateien, +80/−31, netto +49. Diffstat laut git für 48ab1117, nicht von Cursor bewertet
+
+Hinweis: Commit 48ab1117 ändert dotnet/KcdMp.Server/Features/ClientHandling/ClientHandler.cs und ClientSessionRunner.cs und legt dotnet/KcdMp.Relay.Tests/NpcClaimLifetimeTests.cs an (3 Dateien, +80/−31).
 
 ### B01a · Fire-Duplikate richtig erkennen, echte Folgeschüsse nicht verlieren
 Lane: Bogen · Status: ⚪ geplant
@@ -160,6 +164,7 @@ Paaraktion, Eskorte oder neue Reaktionen erst anfassen, wenn M01 und M02 belegt 
 | Basis 9398001 | 1055/0 | — | — | nicht gelaufen | Cursor |
 | ed51d32 (H01 + H03) | 1059/0 | 12/12 | 123 grün | nicht gelaufen (dotnet fehlt in Cursors Umgebung) | Cursor |
 | HEAD daad803c | unbekannt | — | — | — | — |
+| HEAD 183313dc | unbekannt | — | — | — | — |
 
 Keine. Spielpause, Windows-Gameplay und Zwei-PC-Lauf sind nicht abgenommen.
 
@@ -180,14 +185,19 @@ Keine. Spielpause, Windows-Gameplay und Zwei-PC-Lauf sind nicht abgenommen.
 ## Unbekannt
 
 - Ob ee2a7b21 und 0ff21595 zu H04 bzw. H02 gehören (Commit-Nachrichten nennen kein Paket).
-- Teststände auf HEAD daad803c: nur Codex-Angabe „locally tested“, keine Zahlen.
+- Teststände auf HEAD 183313dc: Codex-Commitnachrichten nennen „Focused offline checks passed“ (48ab1117, ecf34099, 9ea0f85d) bzw. „Focused offline suites: 22 passed“ (183313dc). Keine Gesamtzahlen, von uns nicht nachgeprüft.
 - Ob Lane 1 (Bogen B01a/B01b) schon läuft: kein Commit im Verlauf.
 - Jeglicher Spieltest und Zwei-PC-Lauf: nicht durchgeführt, Spielpause gilt.
+- Zu welchem Paket 183313dc („Test: pin the pre-role-write boundary for abandoned frame retries“) gehört: der Betreff nennt kein Paket.
 
 ## Commit-Verlauf seit fe987ac
 
 | Commit | Zeit | Paket | Prüfung | Betreff |
 | --- | --- | --- | --- | --- |
+| `183313dc` | 2026-12-08T21:15:44+01:00 | unbekannt | ungeprüft | Test: pin the pre-role-write boundary for abandoned frame retries |
+| `9ea0f85d` | 2026-12-08T21:06:03+01:00 | H01 | ungeprüft | H01: verify training wire replies, exit status, and pair isolation |
+| `ecf34099` | 2026-12-08T21:05:49+01:00 | H03 | ungeprüft | H03: align NPC no-write documentation and aged-sample test |
+| `48ab1117` | 2026-12-08T21:05:29+01:00 | H07 | ungeprüft | H07: retire NPC claims atomically with their relay connection |
 | `daad803c` | 2026-12-08T19:48:30+01:00 | M02 | ungeprüft | M02: exercise paired action routing and refusals offline |
 | `81ed5f10` | 2026-12-08T19:48:11+01:00 | M01 | ungeprüft | M01: exercise native submit and reference ledger offline |
 | `14a55147` | 2026-12-08T19:47:37+01:00 | H02 (abgeleitet) | ungeprüft | Preserve pending NPC release and confirm owned target pin removal |

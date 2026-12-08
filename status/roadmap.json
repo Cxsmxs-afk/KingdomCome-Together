@@ -1,17 +1,17 @@
 {
   "schema_version": 1,
   "meta": {
-    "updated_at": "2026-12-08T19:55:02+01:00",
+    "updated_at": "2026-12-08T21:21:30+01:00",
     "updated_by": "Grok Bot",
     "timezone": "Europe/Berlin",
     "repo": "Cxsmxs-afk/KingdomCome-Together",
     "status_branch": "status",
     "tracked_branch": "private/world-join",
     "head": {
-      "sha": "daad803ce8a2998fbc2e63c60c7b7cfc6a8c4589",
-      "short": "daad803c",
-      "subject": "M02: exercise paired action routing and refusals offline",
-      "committed_at": "2026-12-08T19:48:30+01:00",
+      "sha": "183313dc26920e0f1fe7f987a3e8063db5bf4af1",
+      "short": "183313dc",
+      "subject": "Test: pin the pre-role-write boundary for abandoned frame retries",
+      "committed_at": "2026-12-08T21:15:44+01:00",
       "reviewed": false,
       "note": "Letzter von Cursor geprüfter Stand ist ed51d327 (H01 und H03). Alles danach ist ungeprüft."
     },
@@ -31,9 +31,10 @@
     ],
     "unknown": [
       "Ob ee2a7b21 und 0ff21595 zu H04 bzw. H02 gehören (Commit-Nachrichten nennen kein Paket).",
-      "Teststände auf HEAD daad803c: nur Codex-Angabe „locally tested“, keine Zahlen.",
+      "Teststände auf HEAD 183313dc: Codex-Commitnachrichten nennen „Focused offline checks passed“ (48ab1117, ecf34099, 9ea0f85d) bzw. „Focused offline suites: 22 passed“ (183313dc). Keine Gesamtzahlen, von uns nicht nachgeprüft.",
       "Ob Lane 1 (Bogen B01a/B01b) schon läuft: kein Commit im Verlauf.",
-      "Jeglicher Spieltest und Zwei-PC-Lauf: nicht durchgeführt, Spielpause gilt."
+      "Jeglicher Spieltest und Zwei-PC-Lauf: nicht durchgeführt, Spielpause gilt.",
+      "Zu welchem Paket 183313dc („Test: pin the pre-role-write boundary for abandoned frame retries“) gehört: der Betreff nennt kein Paket."
     ]
   },
   "phases": [
@@ -81,11 +82,11 @@
       "id": "H01",
       "title": "Synth-Host und Trainingsgast kompatibel machen",
       "lane": "Long Task",
-      "status": "ok",
-      "commit": "ed51d327fae1dee3a1ad3cfd237cd1ee5d67708b",
-      "commit_subject": "Announce separate worlds for explicit SynthPeer training",
+      "status": "review",
+      "commit": "9ea0f85dcbe97895fcde00e59c88ff514e8529f8",
+      "commit_subject": "H01: verify training wire replies, exit status, and pair isolation",
       "verdict": "OK",
-      "summary": "Startoption --test-separate-training, nur zusammen mit --test-bot und KCDMP_TEST_BOT=1. shared=false wird einmal vor dem ersten Announce gesetzt (Host125.cs:252/383). Kein neues Verb, keine neue Netz-Nachricht, Join wird vor dem WorldOffer abgelehnt.",
+      "summary": "Startoption --test-separate-training, nur zusammen mit --test-bot und KCDMP_TEST_BOT=1. shared=false wird einmal vor dem ersten Announce gesetzt (Host125.cs:252/383). Kein neues Verb, keine neue Netz-Nachricht, Join wird vor dem WorldOffer abgelehnt. Neuer Commit 9ea0f85d „H01: verify training wire replies, exit status, and pair isolation“ ist gepusht und ungeprüft. Das Urteil OK stammt aus dem Cursor-Review von ed51d327.",
       "findings": [
         {
           "id": "H01-1",
@@ -108,7 +109,7 @@
         "net": 38,
         "note": "Kein gelöschter Pfad. Ein Flag, eine Zuweisung."
       },
-      "notes": "Entscheidung Lasse: Bot-Training läuft gegen den Synth-Host."
+      "notes": "Entscheidung Lasse: Bot-Training läuft gegen den Synth-Host. 9ea0f85d ändert nur dotnet/KcdMp.Relay.Tests/T4BotRelayTests.cs (1 Datei, +57/−1): ergänzt Assert.Equal(1, result.ExitCode) und die Tests Synth_host_replies_to_an_actual_world_request sowie Training_guest_refuses_a_session_with_another_guest. Codex-Commitnachricht: „Focused offline checks passed; integrated release acceptance remains open.“ Ob der offene Fund H01-1 damit erledigt ist, ist ungeprüft."
     },
     {
       "id": "H02",
@@ -138,17 +139,17 @@
       "id": "H03",
       "title": "!live im Zieltrace als stale ausweisen",
       "lane": "Long Task",
-      "status": "fix",
-      "commit": "e648a061049c4808cfe08e6deb28a7ea31842451",
-      "commit_subject": "Report a closed live gate as stale in NPC target diagnostics",
+      "status": "review",
+      "commit": "ecf340996b5d281ca9e877b96a8c2aec4bcfcec7",
+      "commit_subject": "H03: align NPC no-write documentation and aged-sample test",
       "verdict": "FIX",
-      "summary": "Logik stimmt: wo209_rules.h:96-100 und Aufruf wo209.cpp:503. Der Writer bleibt bei geschlossenem Gate NoWrite, es gibt keine zweite Log-Kadenz. Offen ist nur die Nachführung der Doku und zwei Testlücken.",
+      "summary": "Logik stimmt: wo209_rules.h:96-100 und Aufruf wo209.cpp:503. Der Writer bleibt bei geschlossenem Gate NoWrite, es gibt keine zweite Log-Kadenz. Offen ist nur die Nachführung der Doku und zwei Testlücken. Neuer Commit ecf34099 „H03: align NPC no-write documentation and aged-sample test“ ist gepusht und ungeprüft. Das Urteil FIX stammt aus dem Cursor-Review von ed51d327.",
       "findings": [
         {
           "id": "H03-1",
           "severity": "Mittel",
           "file_line": "docs/TEST-2PC-FEATURES.md:29",
-          "text": "Die Zeile erwartet noch owner=fallback bzw. owner=legacy. Sie nennt weder owner=none reason=stale noch no-sample. Muss nachgezogen werden, bevor ein Zwei-PC-Lauf sie als Soll liest. Auf HEAD daad803c erneut geprüft: unverändert.",
+          "text": "Die Zeile erwartete owner=fallback bzw. owner=legacy und nannte weder owner=none reason=stale noch no-sample. Commit ecf34099 ändert docs/TEST-2PC-FEATURES.md:29. Ergänzt ist: Fehlen sowohl eine aktuelle Hostprobe als auch ein gültiger Wunsch, meldet der gebundene Spiegel gedrosselt MP-FIX TGT owner=none: reason=stale bei gealterter Probe, reason=no-sample ohne Probe oder reason=scope bei unpassender Bindung. In derselben Zeile steht weiterhin owner=fallback reason=stale. owner=legacy steht in dieser Zeile auf HEAD 183313dc nicht mehr. Ob der Fund damit erledigt ist, ist ungeprüft.",
           "state": "open",
           "source": "Cursor-Review ed51d32, auf daad803c bestätigt"
         },
@@ -156,7 +157,7 @@
           "id": "H03-2",
           "severity": "Niedrig",
           "file_line": "native/tests/wo209_tests.cpp:19, native/KCDMP/wo209.cpp:503",
-          "text": "Die gealterte Probe (timely=false) und der echte Aufrufausdruck (sameScope) sind nicht getestet.",
+          "text": "Die gealterte Probe (timely=false) und der echte Aufrufausdruck (sameScope) sind nicht getestet. Commit ecf34099 ergänzt in native/tests/wo209_tests.cpp:23 den Aufruf target_reason(true, true, true, false, false) mit der Meldung „aged sample in the current scope“ (live=true, sample=true, sameScope=true, timely=false). native/KCDMP/wo209.cpp ist in diesem Commit unverändert. Ob der Fund damit erledigt ist, ist ungeprüft.",
           "state": "open",
           "source": "Cursor-Review ed51d32"
         }
@@ -248,19 +249,25 @@
       "id": "H07",
       "title": "NPC-Handoff nach messbarem Interest",
       "lane": "Long Task",
-      "status": "planned",
-      "commit": "",
-      "commit_subject": "",
+      "status": "review",
+      "commit": "48ab11173148ea5f284b273bc8f13988c3fa02f9",
+      "commit_subject": "H07: retire NPC claims atomically with their relay connection",
       "verdict": "",
-      "summary": "Kampf-Owner-Übergabe hinter einem Schalter, der bis zur Messung aus bleibt. Host-Autorität bleibt (kdcmp.lua:4631), der Gast claimt nie (:9809). Etappen: (a) Identität und Spec, (b) bestätigte Übergabe, (c) Freigabe erst nach Messung.",
+      "summary": "Kampf-Owner-Übergabe hinter einem Schalter, der bis zur Messung aus bleibt. Host-Autorität bleibt (kdcmp.lua:4631), der Gast claimt nie (:9809). Etappen: (a) Identität und Spec, (b) bestätigte Übergabe, (c) Freigabe erst nach Messung. Codex hat 48ab1117 „H07: retire NPC claims atomically with their relay connection“ gepusht, ungeprüft.",
       "findings": [],
       "tests": {
-        "summary": "",
+        "summary": "Codex-Commitnachricht: „Focused offline checks passed; integrated release acceptance remains open.“ Ohne Zahlen. Von uns nicht nachgeprüft.",
         "reviewed_by": "",
         "commit_tested": ""
       },
-      "lean": null,
-      "notes": "Noch kein Commit gefunden."
+      "lean": {
+        "files": 3,
+        "added": 80,
+        "deleted": 31,
+        "net": 49,
+        "note": "Diffstat laut git für 48ab1117, nicht von Cursor bewertet"
+      },
+      "notes": "Commit 48ab1117 ändert dotnet/KcdMp.Server/Features/ClientHandling/ClientHandler.cs und ClientSessionRunner.cs und legt dotnet/KcdMp.Relay.Tests/NpcClaimLifetimeTests.cs an (3 Dateien, +80/−31)."
     },
     {
       "id": "B01a",
@@ -399,6 +406,17 @@
         "dotnet": null,
         "measured_by": "",
         "note": "Unbekannt. Codex meldet pro Commit „locally tested“ ohne Zahlen."
+      },
+      {
+        "commit": "183313dc26920e0f1fe7f987a3e8063db5bf4af1",
+        "label": "HEAD 183313dc",
+        "native_pass": null,
+        "native_fail": null,
+        "ff_replays": null,
+        "rig_python": null,
+        "dotnet": null,
+        "measured_by": "",
+        "note": "Unbekannt. Codex-Commitnachricht zu 183313dc: „Focused offline suites: 22 passed. No production changes.“ Zu 48ab1117, ecf34099 und 9ea0f85d: „Focused offline checks passed; integrated release acceptance remains open.“ Keine Gesamtzahlen."
       }
     ],
     "game_tests": "Keine. Spielpause, Windows-Gameplay und Zwei-PC-Lauf sind nicht abgenommen."
@@ -440,6 +458,38 @@
     "Zweitmeinung des Cursor-Projects zu den Codex-Prompts läuft als einmalige Ausnahme, Ergebnis steht aus."
   ],
   "commits": [
+    {
+      "sha": "183313dc26920e0f1fe7f987a3e8063db5bf4af1",
+      "short": "183313dc",
+      "at": "2026-12-08T21:15:44+01:00",
+      "subject": "Test: pin the pre-role-write boundary for abandoned frame retries",
+      "package": "unbekannt",
+      "review": "ungeprüft"
+    },
+    {
+      "sha": "9ea0f85dcbe97895fcde00e59c88ff514e8529f8",
+      "short": "9ea0f85d",
+      "at": "2026-12-08T21:06:03+01:00",
+      "subject": "H01: verify training wire replies, exit status, and pair isolation",
+      "package": "H01",
+      "review": "ungeprüft"
+    },
+    {
+      "sha": "ecf340996b5d281ca9e877b96a8c2aec4bcfcec7",
+      "short": "ecf34099",
+      "at": "2026-12-08T21:05:49+01:00",
+      "subject": "H03: align NPC no-write documentation and aged-sample test",
+      "package": "H03",
+      "review": "ungeprüft"
+    },
+    {
+      "sha": "48ab11173148ea5f284b273bc8f13988c3fa02f9",
+      "short": "48ab1117",
+      "at": "2026-12-08T21:05:29+01:00",
+      "subject": "H07: retire NPC claims atomically with their relay connection",
+      "package": "H07",
+      "review": "ungeprüft"
+    },
     {
       "sha": "daad803ce8a2998fbc2e63c60c7b7cfc6a8c4589",
       "short": "daad803c",
