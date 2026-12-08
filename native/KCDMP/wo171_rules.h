@@ -16,6 +16,20 @@
 
 namespace kcdmp::wo171rules {
 
+struct PinStyle {
+    int type;
+    unsigned picture;
+};
+
+inline bool refresh_mark(PinStyle installed, PinStyle resolved, const char* installedLabel, const char* label) {
+    return installed.type != resolved.type || installed.picture != resolved.picture || std::strcmp(installedLabel, label) != 0;
+}
+
+inline bool pin_moved(float dx, float dy) {
+    constexpr float distance = 2.0f;
+    return dx * dx + dy * dy > distance * distance;
+}
+
 constexpr int kColours = 4;     // red, purple, blue, green (players 1-4)
 constexpr int kFrames = 8;      // the art's rotation frames
 constexpr int kPictures = kColours * kFrames;   // 32 pictures per revision

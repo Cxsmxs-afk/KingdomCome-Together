@@ -863,14 +863,13 @@ struct Pin {
     MarkRef mark{};
     float     x = 0, y = 0, z = 0;
     unsigned  wantPic = 0;   // WO-171 M: the picture code the agent asked for (0 = the game's own icon)
-    unsigned  pic = 0;       // ... and the one this pin's mark was made with
+    wo171rules::PinStyle markStyle{}; // type and picture used for the successful add
     char      label[wo171rules::kSlotBuf]{};   // the partner's name: the mark's hover title
     char      markLabel[wo171rules::kSlotBuf]{};   // ... the one this pin's mark was made with
 };
 std::vector<Pin> g_pins;
 constexpr const char* kPinPrefix = "kcdmp_partner_";
 constexpr float kPinDepthM = 30.0f;
-constexpr float kPinMoveM = 2.0f;   // WO-171: the agent's own gate is 2 m (and once a second)
 std::atomic<uint32_t> c_pinSpawned{0}, c_pinMoved{0}, c_pinMarked{0}, c_pinRemoved{0};
 
 bool                g_graveArmed = false;
@@ -1520,7 +1519,7 @@ void marks_guard() {
             unsigned pic = pn.wantPic;
             const int type = pin_mark_type(&pic);
             if (e && mark_add_typed(e, &pn.mark, type, pic, pn.label)) {
-                pn.pic = pic;
+                pn.markStyle = {type, pic};
                 std::memcpy(pn.markLabel, pn.label, sizeof pn.markLabel);
                 c_pinMarked.fetch_add(1, std::memory_order_relaxed);
                 logf("WO164-MAPMARK pin owner=%u added (type 0x%X, picture %u, title \"%s\") at (%.1f, %.1f)", static_cast<unsigned>(pn.owner), static_cast<unsigned>(type), pic, pn.label, pn.x, pn.y);
@@ -1585,9 +1584,11 @@ bool partner_pin(uint8_t owner, float x, float y, float z, unsigned pic) {
     if (!pn) { g_pins.push_back(Pin{}); pn = &g_pins.back(); pn->owner = owner; }
     // WO-171 M: another picture = a new mark (the map reads a mark's name when it is made): the old one comes off first
     pn->wantPic = pic;
-    if (pn->mark.ctrl && (pn->pic != pic || std::strcmp(pn->markLabel, pn->label) != 0)) {
+    unsigned usePic = pn->wantPic;
+    const int type = pin_mark_type(&usePic);
+    if (pn->mark.ctrl && wo171rules::refresh_mark(pn->markStyle, {type, usePic}, pn->markLabel, pn->label)) {
         if(!mark_remove(&pn->mark))return false;
-        logf("WO171-MARK pin owner=%u picture %u -> %u (the mark is made again)", static_cast<unsigned>(owner), pn->pic, pic);
+        logf("WO171-MARK pin owner=%u picture %u -> %u (the mark is made again)", static_cast<unsigned>(owner), pn->markStyle.picture, usePic);
     }
     // WO-192 4a: a move is a new pin entity at the new place. The map and the compass draw a mark from the entity's AI linkable, which keeps
     // the place it had when the entity was spawned: moving the entity (0.60.9: 573 moves) never moved the marker, and a mark made again on the
@@ -1596,7 +1597,7 @@ bool partner_pin(uint8_t owner, float x, float y, float z, unsigned pic) {
     bool moved = false;
     if (pn->eid) {
         const float dx = x - pn->x, dy = y - pn->y;
-        if (dx * dx + dy * dy > kPinMoveM * kPinMoveM) {
+        if (wo171rules::pin_moved(dx, dy)) {
             if(!mark_remove(&pn->mark)||!p5::may_delete_source(pn->entity))return false;
             if (pin_alive(*pn)) engine::remove(pn->eid);
             pn->eid = 0;
@@ -1622,10 +1623,8 @@ bool partner_pin(uint8_t owner, float x, float y, float z, unsigned pic) {
     }
     if (!pn->mark.ctrl) {
         void* e = engine::entity_by_id(pn->eid);
-        unsigned usePic = pic;
-        const int type = pin_mark_type(&usePic);
         if (e && mark_add_typed(e, &pn->mark, type, usePic, pn->label)) {
-            pn->pic = usePic;
+            pn->markStyle = {type, usePic};
             std::memcpy(pn->markLabel, pn->label, sizeof pn->markLabel);
             c_pinMarked.fetch_add(1, std::memory_order_relaxed);
             if (!moved)

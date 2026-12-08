@@ -27,6 +27,15 @@ const uint8_t kStubUnused[13]     = {0x48, 0x8D, 0x05, 0x0D, 0x0E, 0x40, 0x00, 0
 
 int wo171_tests(int* passed) {
     g_fail = g_pass = 0;
+    {
+        const PinStyle fallback{0x09, 0}, custom{0x3C, 1};
+        DCHECK(!refresh_mark(fallback, fallback, "Guest", "Guest"), "stable fallback keeps its mark");
+        DCHECK(refresh_mark(fallback, custom, "Guest", "Guest"), "available custom category replaces fallback");
+        DCHECK(!refresh_mark(custom, custom, "Guest", "Guest"), "installed custom style survives refresh");
+        DCHECK(refresh_mark(fallback, {0x07, 0}, "Guest", "Guest"), "changed fallback category replaces mark");
+        DCHECK(refresh_mark(custom, custom, "Guest", "Partner"), "changed title replaces mark");
+        DCHECK(!pin_moved(2, 0) && pin_moved(2, 1), "entity replacement keeps its horizontal movement threshold");
+    }
     // the names: 4 revisions x 4 colours x 8 frames, colour letter + frame digit + revision suffix, all unique
     {
         static char seen[kPictures * kRevisions][9];
