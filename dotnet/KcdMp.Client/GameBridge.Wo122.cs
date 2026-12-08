@@ -53,7 +53,28 @@ public partial class GameBridge
     private uint _worldSavedSeq;
     private int _worldSaveBusy;
     private readonly object _saveWaitGate = new();
-    private (DateTime Since, TaskCompletionSource<ObservedSave> Tcs)? _saveWaiter;
+    private sealed class WorldSaveRequest(HostJoin? join, string why, CancellationToken stop)
+    {
+        public readonly HostJoin? Join = join;
+        public readonly string Phase = why == "join" ? "saving" : "deferred";
+        public readonly string? Ticket = join == null ? null : "j1:" + Guid.NewGuid().ToString("N");
+        public readonly CancellationToken Stop = stop;
+        public readonly TaskCompletionSource<ObservedSave> File = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public SaveDispatch? Dispatch;
+    }
+
+    private sealed class SaveDispatch
+    {
+        public readonly TaskCompletionSource<bool> Accepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private WorldSaveRequest? _saveWaiter;
+
+    private bool JoinSaveCurrent(WorldSaveRequest request) =>
+        ReferenceEquals(Volatile.Read(ref _saveWaiter), request) && request.Join is { } join &&
+        ReferenceEquals(_hostJoin, join) && join.Phase == request.Phase && join.CancelReason == null &&
+        !request.Stop.IsCancellationRequested && Wo137ActionCurrent(join.QuestScope);
+
 
     private FileSystemWatcher? _savesWatcher;
     private string? _savesDir;
@@ -265,7 +286,7 @@ public partial class GameBridge
     private async Task<string?> RequestWorldSaveAsync(string why) => (await RequestWorldSaveCoreAsync(why))?.Display;
 
     /// <summary>The request itself; WO-123's join takes the file (path, md5, WorldSaved seq) from here.</summary>
-    private async Task<ObservedSave?> RequestWorldSaveCoreAsync(string why, uint? joinId = null)
+    private async Task<ObservedSave?> RequestWorldSaveCoreAsync(string why, HostJoin? join = null, CancellationToken ct = default)
     {
         if (!_sharedWorld || !_combatRoleApplied || !_isDamageAuthority)
         {
@@ -280,21 +301,30 @@ public partial class GameBridge
             return null;
         }
         var t0 = DateTime.UtcNow;
-        var tcs = new TaskCompletionSource<ObservedSave>(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (_saveWaitGate) _saveWaiter = (t0.AddSeconds(-1), tcs);
+        using var stop = join == null ? null : CancellationTokenSource.CreateLinkedTokenSource(
+            ct, join.Cts.Token, join.QuestScope.LoadStop, join.QuestScope.RelayStop);
+        var token = stop?.Token ?? ct;
+        var request = new WorldSaveRequest(join, why, token);
+        lock (_saveWaitGate) Volatile.Write(ref _saveWaiter, request);
         try
         {
             Wo122EnsureWatcher();
             for (int attempt = 1; attempt <= 12; attempt++)
             {
-                await ExecLuaAsync($"if KCD2MP_HostWorldSave then KCD2MP_HostWorldSave(\"{why}\", {attempt}, \"{joinId:x8}\") end");
+                token.ThrowIfCancellationRequested();
+                if (join != null && !JoinSaveCurrent(request)) return null;
+                string call = join == null
+                    ? $"if KCD2MP_HostWorldSave then KCD2MP_HostWorldSave(\"{why}\", {attempt}, \"\") end"
+                    : $"if KCD2MP_JoinWorldSaveV1 then KCD2MP_JoinWorldSaveV1(\"{why}\", {attempt}, \"{join.JoinId:x8}\", \"{request.Ticket}\", \"{join.QuestScope.LoadGeneration}\") end";
+                await ExecLuaAsync(call, token);
                 ObservedSave s;
-                try { s = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+                try { s = await request.File.Task.WaitAsync(TimeSpan.FromSeconds(5), token); }
                 catch (TimeoutException)
                 {
                     Console.WriteLine($"MP-WORLDSAVE why={why} attempt={attempt}: no verified file 5 s after the request -- asking again (the engine may be unable to save right now)");
                     continue;
                 }
+                if (join != null && !JoinSaveCurrent(request)) return null;
                 double ms = (s.AtUtc - t0).TotalMilliseconds;
                 Console.WriteLine(FormattableString.Invariant(
                     $"MP-WORLDSAVE done why={why} file={s.Display} attempts={attempt} request_to_verified_ms={ms:F0} bytes={s.Bytes} md5={Convert.ToHexString(s.Md5).ToLowerInvariant()} verify=ok"));
@@ -397,11 +427,14 @@ public partial class GameBridge
     {
         if (WorldSaved.ParsePath(path) is null) return;   // not an engine-named save (e.g. a transient mpworld file)
         _saveEventAt[path] = WorldSaveSettleNowMs();
-        if (_saveSettling.TryAdd(path, 0)) _ = SettleSaveAsync(path);
+        var request = Volatile.Read(ref _saveWaiter);
+        var dispatch = request == null ? null : Volatile.Read(ref request.Dispatch);
+        if (request?.Join != null && dispatch == null) request = null;
+        if (_saveSettling.TryAdd(path, 0)) _ = SettleSaveAsync(path, request, dispatch);
     }
 
     /// <summary>Wait for the writer to finish (no event for 600 ms), then verify; the game writes a save in well under a second.</summary>
-    private async Task SettleSaveAsync(string path)
+    private async Task SettleSaveAsync(string path, WorldSaveRequest? request, SaveDispatch? dispatch)
     {
         try
         {
@@ -436,13 +469,13 @@ public partial class GameBridge
             _lastObservedMd5 = last.Md5;
             int bytes = (int)new FileInfo(path).Length;
             var obs = new ObservedSave(display, id.Kind, id.Playline, id.Idx, md5, bytes, DateTime.UtcNow, path);
-            await OnWorldSaveObservedAsync(obs);
+            await OnWorldSaveObservedAsync(obs, request, dispatch);
         }
         catch (Exception ex) { Console.WriteLine($"MP-WORLDSAVE settle failed for {SaveDisplay(path)}: {ex.Message}"); }
         finally { _saveSettling.TryRemove(path, out _); }
     }
 
-    private async Task OnWorldSaveObservedAsync(ObservedSave s)
+    private async Task OnWorldSaveObservedAsync(ObservedSave s, WorldSaveRequest? request, SaveDispatch? dispatch)
     {
         string kind = Protocol.SaveKindName(s.Kind);
         // WO-211 A.2: the final snapshot of a leave after a dropped link is written AFTER the session ended (the field: its quicksave came
@@ -479,17 +512,23 @@ public partial class GameBridge
         pkt[0] = Protocol.WorldSavedUp;
         System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(pkt.AsSpan(1), (ushort)body.Length);
         body.CopyTo(pkt, 3);
+        bool announced = false;
         try
         {
             await WritePacketAsync(stream, pkt, _wo122Ct);
+            announced = true;
             int gen = (_transport as LogTailGameTransport)?.LastSaveGenerationMs ?? 0;
             Console.WriteLine($"MP-WORLDSAVE saved {s.Display} ({kind}, {s.Bytes} B, verify ok, engine generation_ms={gen}) -> WorldSaved seq={ws.Seq} md5={Convert.ToHexString(s.Md5)[..8].ToLowerInvariant()}");
         }
         catch (Exception ex) { Console.WriteLine($"MP-WORLDSAVE WorldSaved not sent for {s.Display}: {ex.Message}"); }
         Wo125HostIdentify(s.FullPath, loaded: false, "saved");   // WO-125: the world's identity and the branch, before a join takes the file
+        if (request?.Join != null && (dispatch == null || !JoinSaveCurrent(request) ||
+            !await dispatch.Accepted.Task.WaitAsync(request.Stop))) return;
         lock (_saveWaitGate)
         {
-            if (_saveWaiter is { } w && s.AtUtc >= w.Since) w.Tcs.TrySetResult(s with { Seq = ws.Seq });
+            if (request != null && ReferenceEquals(_saveWaiter, request) &&
+                (request.Join == null || announced && ReferenceEquals(Volatile.Read(ref request.Dispatch), dispatch) && JoinSaveCurrent(request)))
+                request.File.TrySetResult(s with { Seq = ws.Seq });
         }
     }
 

@@ -173,6 +173,13 @@ public partial class GameBridge
 
     private async Task Wo178SaveAsync(string why)
     {
+        WorldSaveRequest? request = null;
+        if (why.StartsWith("j1:", StringComparison.Ordinal))
+        {
+            request = Volatile.Read(ref _saveWaiter);
+            if (request == null || request.Ticket != why || !JoinSaveCurrent(request)) return;
+        }
+        else if (why == "world:join") return; // A join save needs its originating request.
         if (Interlocked.CompareExchange(ref _w178SaveBusy, 1, 0) != 0)
         {
             Console.WriteLine($"MP-W178 save why={why} result=busy -- a save is already waiting for its file");
@@ -189,8 +196,17 @@ public partial class GameBridge
             a[0] = (byte)w.Length;
             w.CopyTo(a, 1);
             (bool Ok, byte Reason, byte[] Payload)? r = null;
-            try { r = await _combat.Wo163Async(Protocol.Wo178OpSaveManual, a); } catch (Exception ex) { Console.WriteLine($"MP-W178 save why={why} not asked ({ex.GetType().Name})"); }
+            var dispatch = request == null ? null : new SaveDispatch();
+            bool Admit()
+            {
+                if (request == null || !JoinSaveCurrent(request)) return false;
+                Volatile.Write(ref request.Dispatch, dispatch);
+                return true;
+            }
+            try { r = await _combat.Wo163Async(Protocol.Wo178OpSaveManual, a,
+                request?.Stop ?? default, request == null ? null : Admit); } catch (Exception ex) { Console.WriteLine($"MP-W178 save why={why} not asked ({ex.GetType().Name})"); }
             byte res = r is { Ok: true, Payload.Length: >= 1 } x ? x.Payload[0] : (byte)255;
+            dispatch?.Accepted.TrySetResult(res == 1);
             string word = Wo178Rules.SaveWord(res);
             Console.WriteLine($"MP-W178 save why={why} result={word} (the engine's ManualSave, no item used)");
             if (res != 1)

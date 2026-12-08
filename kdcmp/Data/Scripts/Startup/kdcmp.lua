@@ -4224,11 +4224,20 @@ function KCD2MP_HostOnlyLock(want, why)
 end
 
 -- Phase 3/4. The agent asks; the engine writes the save when it can.
-function KCD2MP_HostWorldSave(why, attempt, joinId)
+function KCD2MP_HostWorldSave(why, attempt, joinId, ticket, generation)
     local w = KCD2MP.w122
     local hold = KCD2MP.w123
     local joinSave = why == "join" and joinId and joinId ~= ""
     if joinSave and (not hold or not hold.paused or hold.joinId ~= joinId or hold.phase ~= "saving") then return false end
+    if ticket then
+        local load = KCD2MP.w136 and KCD2MP.w136.loadSequence
+        if not hold or not load or load.generation ~= generation or (hold.closedJoins and hold.closedJoins[joinId]) then return false end
+        if why == "identify" then
+            if hold.paused or hold.identifyJoin ~= joinId then return false end
+            local ok, riding = pcall(function() return player.human:IsMounted() end)
+            if not ok or riding ~= false then return false end
+        end
+    end
     if joinSave then hold.saveWaitReason = nil end
     if KCD2MP_W175SaveAllowed then
         local allowed, reason = KCD2MP_W175SaveAllowed("world-save:" .. tostring(why))
@@ -4246,13 +4255,15 @@ function KCD2MP_HostWorldSave(why, attempt, joinId)
     end
     -- WO-178 Part 0: the schnapps save (the engine's ManualSave through the DLL, no item used), never Game.SaveGameViaResting
     -- (WO-177 A2: a resting save written before the meadow fight carried the weapon lock in its file)
-    local ok = KCD2MP_W178RequestSave and KCD2MP_W178RequestSave("world:" .. tostring(why)) or false
+    local ok = KCD2MP_W178RequestSave and KCD2MP_W178RequestSave(ticket or ("world:" .. tostring(why))) or false
     w.saveReqN = w.saveReqN + 1
     mp_log(string.format("MP-WORLDSAVE request why=%s attempt=%s asked=%s -- the schnapps save: the engine writes it when it can save",
         tostring(why), tostring(attempt), tostring(ok)))
     if ok and tonumber(attempt) == 1 then KCD2MP_Wo122HitchArm(8.0) end
     return ok
 end
+
+KCD2MP_JoinWorldSaveV1 = KCD2MP_HostWorldSave
 
 -- The hitch: the longest frame gap in the window after a request (the save
 -- itself lands inside it). A per-frame timer for a few seconds, then one line.
@@ -5661,7 +5672,12 @@ function KCD2MP_JoinTry(joinId, partner, timeoutS, generation, identifyOnly)
         KCD2MP_EmitEvent("join_try", joinId .. " busy " .. busy)
         return false
     end
-    if identifyOnly then KCD2MP_EmitEvent("join_try", joinId .. " identify"); return true end
+    if identifyOnly then
+        w.identifyJoin = joinId
+        KCD2MP_EmitEvent("join_try", joinId .. " identify")
+        return true
+    end
+    w.identifyJoin = nil
     local t0 = os.clock()
     w.saveWaitReason = nil
     w.joinId, w.partner, w.paused, w.pausedAt = joinId, tostring(partner or "your partner"), true, os.clock()

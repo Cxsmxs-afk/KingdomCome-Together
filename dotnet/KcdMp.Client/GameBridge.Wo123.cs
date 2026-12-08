@@ -531,7 +531,7 @@ public partial class GameBridge
                 CheckAttempt();
                 if (identify && reply is { Kind: "identify" })
                 {
-                    if (await RequestWorldSaveCoreAsync("identify").WaitAsync(ct) == null || _hostWorldHenry == null)
+                    if (await RequestWorldSaveCoreAsync("identify", j, ct) == null || _hostWorldHenry == null)
                         throw new InvalidDataException("Could not identify the host world before joining.");
                     continue; // The host could have mounted during identification. Read again before pausing.
                 }
@@ -572,12 +572,8 @@ public partial class GameBridge
             // ---- 2. the world save (WO-122 Phase 4), with the world frozen
             while (Volatile.Read(ref _worldSaveBusy) != 0) await Task.Delay(250, dct);   // a scheduled save in flight: wait it out
             var t0 = DateTime.UtcNow;
-            // Raced against the deadline and every cancel: a joiner who leaves while
-            // the engine is still writing must not keep the host frozen for the
-            // request's own 60 s. The request runs on and clears its own busy flag.
             j.QuestStart = await JoinQuestCutAsync(j, 0, dct);
-            var saveTask = RequestWorldSaveCoreAsync("join", j.JoinId);
-            var save = await saveTask.WaitAsync(dct);
+            var save = await RequestWorldSaveCoreAsync("join", j, dct);
             dct.ThrowIfCancellationRequested();
             if (save is null) { abortReason = Protocol.JoinAbortSaveFailed; resumeReason = "failed"; Console.WriteLine($"MP-JOIN host: join 0x{j.JoinId:x8}: no world save -- abort"); return; }
             if (await JoinQuestCutAsync(j, 1, dct) != j.QuestStart)
