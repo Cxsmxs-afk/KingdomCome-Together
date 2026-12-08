@@ -5868,7 +5868,13 @@ end
 -- the agent; on a joiner, the agent aborts its transfer.
 function KCD2MP_JoinCancel()
     local w = KCD2MP.w123
-    if w.paused then KCD2MP_JoinResume(w.joinId, "cancel") end
+    if w.paused then
+        local id = w.joinId
+        -- Success already emits join_resumed with this ID. If restoring the
+        -- clock fails, ask the agent to finish cancellation for the same hold.
+        if not KCD2MP_JoinResume(id, "cancel") then KCD2MP_EmitEvent("join_cancel", id) end
+        return true
+    end
     KCD2MP_EmitEvent("join_cancel", "")
     return true
 end

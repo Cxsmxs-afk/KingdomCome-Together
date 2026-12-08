@@ -272,6 +272,12 @@ public partial class GameBridge
                     check.Reply.TrySetResult(p[2] == "running");
                 return;
             case "join_cancel":     // mp_join_cancel, on either machine
+                if (p.Length != 0)
+                {
+                    if (p.Length == 1 && id != 0 && _hostJoin is { } held && held.JoinId == id)
+                        held.Cancel("cancel");
+                    return;
+                }
                 if (_hostJoin is { } j3) { Console.WriteLine("MP-JOIN host: mp_join_cancel"); j3.Cancel("cancel"); }
                 else _ = CancelOutgoingJoinAsync();
                 return;
