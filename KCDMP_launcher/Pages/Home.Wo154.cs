@@ -258,7 +258,7 @@ namespace KCDMP_launcher.Pages
         private CancellationTokenSource? connectGateCts;
 
         /// <summary>The CONNECT button's state: always on with the ConnectGate setting off.</summary>
-        private bool ConnectEnabled => !roleSwitchBusy && (!settings.ConnectGate || connectGateOpen);
+        private bool ConnectEnabled => pendingPlan != null && !roleSwitchBusy && (!settings.ConnectGate || connectGateOpen);
 
         /// <summary>From LaunchGame, once the game is up: the gate for this launch.</summary>
         private void StartConnectGate(SessionLaunchPlan plan, MenuGameScope scope)

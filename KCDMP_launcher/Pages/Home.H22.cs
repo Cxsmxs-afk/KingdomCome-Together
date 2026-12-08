@@ -37,6 +37,9 @@ public partial class Home
             : new(Path.Combine(installRoot, "kcd.log"), started, KcdLogFollower.SessionStartSlack);
         private KcdLogFollower? activeLog;
 
+        public string HostReceipt { get; set; } = "";
+        public bool ChoosingHost { get; set; }
+        public SavedHostMenu? Hosts { get; set; }
         public Process Game { get; } = game;
         public DateTime Started { get; } = started;
         public Stopwatch Clock { get; } = Stopwatch.StartNew();
@@ -180,6 +183,10 @@ public partial class Home
     private void SetSessionPlan(MenuGameScope scope, SessionLaunchPlan plan, string source, long menuSeq = 0)
     {
         if (diagnosticMessageRevision == messageRevision || directRoleTarget is not null) DismissMessage();
+        scope.HostReceipt = "";
+        scope.RoleAck = menuSeq;
+        scope.ChoosingHost = false;
+        scope.Hosts = null;
         pendingPlan = plan;
         if (!plan.Hosting) sessionRoles.RememberJoinTarget(plan.Server);
         w159JoinChoice = "";

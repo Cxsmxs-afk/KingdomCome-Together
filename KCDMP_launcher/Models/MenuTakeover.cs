@@ -43,6 +43,9 @@ namespace KCDMP_launcher.Models
             {
                 case "newadv" when p.Length >= 5 && Styles.Contains(p[3]) && p[4] is "skip" or "watch":
                     return new(seq, "newadv", Style: p[3], Watch: p[4] == "watch");
+                case "savedhost" when p.Length == 5 && seq > 0 && Guid.TryParseExact(p[3], "N", out _) &&
+                    p[4].Length == 1 && p[4][0] is >= '0' and <= '4':
+                    return new(seq, "savedhost", p[4][0] - '0', p[3]);
                 case "role" when p.Length == 4 && seq > 0 && p[3] is "host" or "join": return new(seq, "role", Name: p[3]);
                 case "cancel": return new(seq, "cancel");
                 case "join" when p.Length >= 5 && p[3] == "fresh" && Styles.Contains(p[4]): return new(seq, "join", Join: "fresh", Style: p[4]);
@@ -105,7 +108,7 @@ namespace KCDMP_launcher.Models
         /// </summary>
         public static string ModelCall(bool hosting, IReadOnlyList<WorldEntry> worlds, string hidden, WorldEntry? newAdv, string newWhy,
                                        string joinState, bool bring, string bringMsg, IReadOnlyCollection<string>? styles = null, string joinStatus = "",
-                                       string roleStatus = "", long roleAck = 0)
+                                       string roleStatus = "", long roleAck = 0, string receipt = "")
         {
             string model = Render(compact: false);
             return Uri.EscapeDataString("#" + model).Length <= MaxEncoded ? model : Render(compact: true);
@@ -114,6 +117,7 @@ namespace KCDMP_launcher.Models
             {
                 var b = new StringBuilder();
                 b.Append("role=").Append(Lua(hosting ? "host" : "join"));
+                if (receipt.Length > 0) b.Append(",receipt=").Append(Lua(receipt));
                 if (roleAck > 0) b.Append(",roleAck=").Append(roleAck.ToString(CultureInfo.InvariantCulture));
                 if (roleStatus.Length > 0) b.Append(",roleStatus=").Append(Lua(compact ? "Check the launcher to change roles." : Clip(roleStatus, 120)));
                 b.Append(",saves={");

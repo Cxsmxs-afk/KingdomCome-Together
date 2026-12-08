@@ -30938,7 +30938,15 @@ function KCD2MP_W159Model(t)
         w.sig = sig
         if type(t.join) == "table" and t.join.state then w.joinState = tostring(t.join.state) end
         local request = w.roleRequest
-        if request and tonumber(t.roleAck) == request.seq then
+        if request and request.ticket then
+            if t.receipt == request.ticket and tonumber(t.roleAck) == request.seq then
+                w.roleRequest = nil
+                w.roleStatus = t.roleStatus
+                w.page = t.role == "join" and (t.roleStatus or "") == "" and "join" or "root"
+            elseif t.ticket ~= request.ticket then
+                w.roleRequest, w.roleStatus, w.page = nil, nil, "root"
+            end
+        elseif request and tonumber(t.roleAck) == request.seq then
             w.roleRequest = nil
             local status = tostring(t.roleStatus or "")
             if t.role == request.target and status == "" then
@@ -30974,6 +30982,21 @@ function KCD2MP_W159Page(w)
     local role = m.role == "join" and "join" or "host"
     local b = {}
     local function add(id, text, tip, off, cont) b[#b + 1] = { id = id, text = text, tip = tip or "", off = off == true, cont = cont or 0 } end
+    if m.role == "neutral" then
+        local pending = w.roleRequest ~= nil
+        local ticket = m.ticket
+        if ticket then
+            for n, label in ipairs(m.targets or {}) do
+                if n > 4 then break end
+                add("MP_Saved_" .. ticket .. "_" .. n, tostring(label), "", pending)
+            end
+            add("MP_Saved_" .. ticket .. "_0", "@ui_back", "", pending, 1)
+        end
+        if pending then add("MP_RoleStatus", "Waiting for the launcher...", "", true)
+        elseif m.roleStatus and m.roleStatus ~= "" then add("MP_RoleStatus", m.roleStatus, "", true) end
+        if not ticket then add("Exit", "@ui_Exit", "", false, 1) end
+        return b, "Choose a saved host", ticket and ("MP_Saved_" .. ticket .. (#(m.targets or {}) > 0 and "_1" or "_0")) or "Exit"
+    end
     if w.page == "host" then
         local n = 0
         for _, s in ipairs(type(m.saves) == "table" and m.saves or {}) do
@@ -31089,6 +31112,15 @@ function KCD2MP.w159.OnMenu(self, el, inst, ev, args)
         return
     end
     if ev ~= "OnButton" then return end
+    local model = w.model or {}
+    if model.role == "neutral" and model.ticket and w.depth == 0 then
+        if w.dirty or w.roleRequest then return end
+        local slot = id == "Back" and "0" or id:match("^MP_Saved_" .. model.ticket .. "_([0-4])$")
+        if not slot or (id ~= "Back" and not (w.enabledButtons and w.enabledButtons[id])) then return end
+        w.roleRequest = { ticket = model.ticket, seq = KCD2MP_W159Emit("savedhost " .. model.ticket .. " " .. slot) }
+        KCD2MP_W159Build()
+        return
+    end
     if id == "Back" then
         -- the game's own Back: from one of its pages (one level up), or Esc on ours (our root again)
         if w.depth > 0 then w.depth = w.depth - 1 end

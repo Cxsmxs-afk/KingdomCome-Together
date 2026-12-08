@@ -431,7 +431,7 @@ namespace KCDMP_launcher.Pages
         /// The game must be the Modding Tools build. That is checked here
         /// rather than left to fail confusingly later — see AppSettings.GamePath.
         /// </summary>
-        private async Task LaunchGame(SessionLaunchPlan plan)
+        private async Task LaunchGame(SessionLaunchPlan? plan)
         {
             if (launchPreparationBusy || roleSwitchBusy || roleGame is not null)
             {
@@ -444,12 +444,16 @@ namespace KCDMP_launcher.Pages
             finally { launchPreparationBusy = false; }
         }
 
-        private async Task LaunchGameCoreAsync(SessionLaunchPlan plan)
+        private async Task LaunchGameCoreAsync(SessionLaunchPlan? plan)
         {
             if (O4BlocksSession()) return;
             if (!await EnsureSetupReadyAsync()) return;   // WO-150: Host and Join unlock at Ready!
             lastLaunchPlan = plan;   // WO-157: LAUNCH ANYWAY repeats the selected role and destination
-            ServerInfo server = plan.Server;
+            if (plan == null && !settings.MenuTakeover)
+            {
+                UiService.ShowError("Enable the in-game co-op menu first.");
+                return;
+            }
 
             if (launchStage != LaunchStage.Idle && launchStage != LaunchStage.Failed)
             {
@@ -475,7 +479,7 @@ namespace KCDMP_launcher.Pages
             // WO-127: a Steam host has no address to probe (the agent dials the code).
             // An unreachable address says why, in plain words, from the same test
             // the TEST CONNECTION button runs.
-            if (server.SteamCode is null && !await IsServerReachableAsync(server))
+            if (plan?.Server is { SteamCode: null } server && !await IsServerReachableAsync(server))
             {
                 await ShowConnectionTestAsync(server, launching: true);
                 return;
@@ -540,7 +544,8 @@ namespace KCDMP_launcher.Pages
                 var menuScope = roleGame = new MenuGameScope(gameProcess, gameStartLocal, gameStartInfo.WorkingDirectory,
                     GameLocator.InstallRootOf(gameStartInfo.FileName) ?? gameStartInfo.WorkingDirectory);
                 pendingGameProcess = gameProcess;
-                SetSessionPlan(menuScope, plan, "launcher");
+                if (plan == null) menuScope.ChoosingHost = true;
+                else SetSessionPlan(menuScope, plan, "launcher");
                 Wo159StartDriver(menuScope, menuPreparationStarted);
                 StateHasChanged();
 
@@ -559,7 +564,7 @@ namespace KCDMP_launcher.Pages
                 pendingGameExe = settings.GamePath;   // WO-157: the load checks it is this game
                 // WO-140: the joiner's flow is the main menu (a joiner who loads his own save plays alone,
                 // in a separate world -- the field trap); only the host loads a save first.
-                launchStatusMessage = RoleLaunchStatus(plan.Hosting);
+                launchStatusMessage = plan == null ? "Choose a saved host in the game menu." : RoleLaunchStatus(plan.Hosting);
                 StateHasChanged();
             }
             catch (LaunchBlockedException lb)

@@ -90,12 +90,15 @@ namespace KCDMP_launcher.Pages
 
         private string Wo159Model(MenuGameScope scope, bool hosting)
         {
+            if (pendingPlan == null)
+                return scope.Hosts?.Model(scope.RoleAck, scope.HostReceipt, scope.RoleStatus)
+                    ?? $"if KCD2MP_W159Model then KCD2MP_W159Model({{role='neutral',sig='inactive-{scope.RoleAck}',roleAck={scope.RoleAck},receipt={MenuTakeoverRule.Lua(scope.HostReceipt)},roleStatus={MenuTakeoverRule.Lua(scope.RoleStatus)},targets={{}}}}) end";
             var s = w159Saves;
             var worlds = (s?.Usable ?? new()).Select(w => new MenuTakeoverRule.WorldEntry(w.Pl, w.Name, w.Label)).ToList();
             const string why = "A normal new game must use a verified empty slot. No slot is authorized for this menu.";
             var (bring, msg) = MenuTakeoverRule.JoinChoice(s?.Usable.Count ?? 0, s?.HiddenRegular ?? 0, s?.HiddenCopies ?? 0);
             return MenuTakeoverRule.ModelCall(hosting, worlds, s?.Hidden ?? "", null, why, w159JoinState, bring, msg, s?.LocalStyles,
-                w159JoinState == "joining" ? joinStatusMessage ?? "" : "", scope.RoleStatus, scope.RoleAck);
+                w159JoinState == "joining" ? joinStatusMessage ?? "" : "", scope.RoleStatus, scope.RoleAck, scope.HostReceipt);
         }
 
         private async Task Wo159DriverAsync(MenuGameScope scope, bool takeoverPrepared)
@@ -137,15 +140,55 @@ namespace KCDMP_launcher.Pages
                     bool hosting = driverPlan?.Hosting == true;
                     if (stage == GameStage.Menu && seen.MenuRevision != menuRevision)
                     {
+                        scope.Hosts = null;
                         menuRevision = seen.MenuRevision;
                         scope.LoadIssued = false;
                         pushed = "";
                     }
 
-                    while (scope.Choices.TryDequeue(out var c))
+                    if (scope.ChoosingHost && (stage != GameStage.Menu || pendingDllPath == null)) scope.Hosts = null;
+                    if (scope.ChoosingHost && stage == GameStage.Menu && pendingDllPath != null)
+                        scope.Hosts ??= new SavedHostMenu(customServers);
+                    while (!roleSwitchBusy && scope.Choices.TryDequeue(out var c))
                     {
                         if (c.Seq <= lastSeq) continue;
                         lastSeq = c.Seq;
+                        if (c.Kind == "savedhost")
+                        {
+                            var hosts = scope.Hosts;
+                            if (roleSwitchBusy || !scope.ChoosingHost || hosts == null) continue;
+                            roleSwitchBusy = true;
+                            try
+                            {
+                                var current = await scope.ObserveAsync();
+                                if (!ReferenceEquals(hosts, scope.Hosts) || !scope.ChoosingHost || pendingPlan != null ||
+                                    current.MenuRevision != menuRevision || !RoleSessionCurrent(scope) || current.Stage != GameStage.Menu ||
+                                    !hosts.TryTake(c, out var picked)) continue;
+                                scope.Hosts = null;
+                                if (picked == null)
+                                {
+                                    scope.ChoosingHost = false;
+                                    scope.RoleStatus = "Selection cancelled. Choose a role in the launcher.";
+                                }
+                                else if (!RoleSwitchAllowed(scope, current.Stage)) scope.RoleStatus = RoleBusyText;
+                                else if (customServers.Any(s => s.SteamCode == null && s.Port == picked.Port &&
+                                    string.Equals(s.Ip, picked.Ip, StringComparison.OrdinalIgnoreCase)) &&
+                                    NetService.ValidateServerAddress(picked.Ip, showError: false))
+                                {
+                                    SetSessionPlan(scope, sessionRoles.Select(SessionRole.Join, picked)!, "saved-host-menu", c.Seq);
+                                    driverPlan = pendingPlan;
+                                    hosting = false;
+                                    launchStatusMessage = RoleLaunchStatus(false);
+                                }
+                                else scope.RoleStatus = "That saved host is no longer available.";
+                                scope.RoleAck = c.Seq;
+                                scope.HostReceipt = c.Name;
+                                StateHasChanged();
+                            }
+                            finally { roleSwitchBusy = false; }
+                            continue;
+                        }
+                        if (pendingPlan == null) continue;
                         if (c.Kind == "role")
                         {
                             await HandleMenuRoleAsync(scope, c);
@@ -259,7 +302,8 @@ namespace KCDMP_launcher.Pages
 
                     if (w159Takeover && stage == GameStage.Menu && !scope.LoadIssued)
                     {
-                        string model = Wo159Model(scope, hosting);
+                        if (!RoleSessionCurrent(scope)) break;
+                        string model = Wo159Model(scope, pendingPlan?.Hosting == true);
                         if (model != pushed && await console.LuaAsync(model)) pushed = model;
                         if (await console.LuaAsync(MenuTakeoverRule.TickCall) && !armedLogged)
                         {

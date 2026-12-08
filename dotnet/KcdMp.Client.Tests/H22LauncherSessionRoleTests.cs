@@ -12,6 +12,38 @@ namespace KcdMp.Client.Tests;
 
 public sealed class H22LauncherSessionRoleTests
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void Saved_host_click_uses_one_local_ticket_and_waits_for_its_receipt(int slot)
+    {
+        var folder = Directory.CreateTempSubdirectory("saved-host-menu-");
+        try
+        {
+            var servers = Enumerable.Range(1, 5).Select(i => new ServerInfo { Ip = $"host{i}.local", Port = 7778 }).ToArray();
+            var saved = new SavedHostMenu(servers);
+            string model = saved.Model();
+            Assert.DoesNotContain("host5.local", model);
+            string ticket = System.Text.RegularExpressions.Regex.Match(model, "ticket=\"([0-9a-f]{32})\"").Groups[1].Value;
+            string path = Path.Combine(folder.FullName, "kcd.log");
+            var menu = new MenuLua(path);
+            menu.Render(model);
+            menu.Click($"MP_Saved_{ticket}_{slot}");
+            var choice = Assert.Single(File.ReadLines(path).Select(MenuTakeoverRule.Parse).OfType<Choice>());
+            Assert.False(new SavedHostMenu(servers).TryTake(choice, out _));
+            Assert.True(saved.TryTake(choice, out var target));
+            Assert.Equal(slot == 0 ? null : "host2.local", target?.Ip);
+            Assert.False(saved.TryTake(choice, out _));
+            if (slot != 0)
+            {
+                string success = MenuTakeoverRule.ModelCall(false, [], "", null, "", "idle", true, "", roleAck: choice.Seq, receipt: ticket);
+                menu.Render(success);
+                menu.Click("MP_JoinBring");
+            }
+        }
+        finally { folder.Delete(true); }
+    }
+
     [Fact]
     public async Task Direct_diagnostic_allows_host_load_and_remote_join_with_the_same_launcher_settings()
     {

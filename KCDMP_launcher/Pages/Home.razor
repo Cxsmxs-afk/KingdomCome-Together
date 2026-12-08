@@ -34,6 +34,11 @@
         <button class="btn btn-primary" disabled="@agentReconnectBusy" @onclick="ReconnectAgentAsync">@AgentReconnectLabel</button>
     }
 
+    @if (settings.MenuTakeover && launchStage == LaunchStage.Idle && customServers.Count > 0)
+    {
+        <button class="btn btn-primary" disabled="@launchPreparationBusy" @onclick="() => LaunchGame(null)">Choose saved host in game</button>
+    }
+
     @if (O4Requested)
     {
         <button class="btn btn-primary" disabled="@launchPreparationBusy" @onclick="StartO4LocalProfileAsync">Prepare the local prologue</button>
