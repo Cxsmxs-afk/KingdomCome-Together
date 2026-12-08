@@ -155,7 +155,7 @@ public static partial class Protocol
         (PresentationClockUp, "presentation-clock", PresentationClock.QueryLength, PresentationClock.ConfirmLength),
         (PresentationCombatUp, "presentation-combat", PresentationTimeWire.SubjectStampLength + PlayerStateUpPayloadLen,
             PresentationTimeWire.SubjectStampLength + JoinHeaderLen + LootFixedLen + W164WireTextMax),
-        (WorldSyncUp, "world-sync", WorldSyncWire.SyncBytes, WorldSyncWire.SyncBytes),
+        (WorldSyncUp, "world-sync", WorldSyncWire.SyncBytes, WorldSyncWire.SyncBytes + 32),
         (WorldRepairUp, "world-repair", WorldRecoveryWire.RequestBytes, WorldRecoveryWire.RequestBytes),
         (ActionUp,          "action",            ActionUpHeaderLen, ActionUpHeaderLen + ActionPayloadMaxLen),   // and the len byte agrees
         (PlayerRespawnedUp, "player-respawned",  PlayerRespawnedUpPayloadLen, PlayerRespawnedUpPayloadLen),

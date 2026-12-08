@@ -125,7 +125,7 @@ public partial class GameBridge
         var load = LoadSequenceCapture();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(join.QuestStop.Token, load.Token, pipe.Stop, _wo122Ct);
         stop.CancelAfter(TimeSpan.FromSeconds(40));
-        bool Current() => !stop.IsCancellationRequested && !request.ConflictingQuestManifest && JoinReadyCurrent(join, request) && W137JoinerSession &&
+        bool Current() => !stop.IsCancellationRequested && (request.JoinBaseline == null || JoinBaselineStillCurrent(request)) && !request.ConflictingQuestManifest && JoinReadyCurrent(join, request) && W137JoinerSession &&
             LoadSequenceEnabled && join.LoadGeneration != 0 && load.Generation == join.LoadGeneration &&
             !HostAbsentPause && !_leaveInProgress && !QuestRelayFailed(request.Link) && pipe.Revision == _combat.EdgeConnectionRevision;
         try
@@ -164,14 +164,22 @@ public partial class GameBridge
                 join.QuestWaitFailure = "The host world baseline was not confirmed before the synchronization deadline.";
                 await AskModAsync("KCD2MP_JoinQuestWaiting", 3000,
                     $"\"{join.JoinId:x8}-{join.LoadGeneration:x16}\"", stop.Token);
+                byte[] digest = SHA256.HashData(body);
+                WorldSyncReceiver? bound = null;
                 while (Current())
                 {
                     var receiver = Volatile.Read(ref _worldReceiver);
                     if (receiver != null && ReferenceEquals(receiver.Stream, request.Link) &&
                         receiver.Scope == new WorldSyncScope(join.HostWorldEpoch, join.LoadGeneration) && WorldSyncCurrent(receiver))
                     {
-                        if (receiver.Failed) return false;
-                        if (receiver.Installed && receiver.Snapshot != 0) { request.JoinBaseline = receiver; break; }
+                        if (receiver.Failed || bound != null && !ReferenceEquals(bound, receiver)) return false;
+                        if (bound == null && receiver.Snapshot != 0)
+                        {
+                            var permit = new JoinImagePermit(join, request, receiver.Snapshot, digest);
+                            if (receiver.Installed || Interlocked.CompareExchange(ref receiver.Permit, permit, null) != null) return false;
+                            bound = receiver;
+                        }
+                        if (ReferenceEquals(receiver, bound) && receiver.Installed && ReferenceEquals(receiver.Permit?.Request, request)) { request.JoinBaseline = receiver; break; }
                     }
                     await Task.Delay(200, stop.Token);
                 }
@@ -220,7 +228,7 @@ public partial class GameBridge
     private bool JoinBaselineStillCurrent(JoinCalendarRequest request) =>
         !request.ConflictingQuestManifest &&
         (request.RequiresRelayBaseline || WorldSyncEffective
-            ? request.JoinBaseline is { Installed: true, Failed: false } receiver && WorldSyncCurrent(receiver)
+            ? request.JoinBaseline is { Installed: true, Failed: false } receiver && ReferenceEquals(receiver.Permit?.Request, request) && WorldSyncCurrent(receiver)
             : true);
 
     private async Task<bool> ConfirmJoinQuestAsync(JoinerJoin join, JoinCalendarRequest request)

@@ -7625,9 +7625,20 @@ end
 
 -- One receipt from the engine entity, never from the incoming samples or the
 -- Lua shadow. Missing methods, a hidden entity and an old world stay unconfirmed.
-function KCD2MP_S3ReadBody(tok, generation, kind, name)
+function KCD2MP.s3ReadableWorld(generation, lease)
+    if lease == nil then return s3BaselineWorld(generation) end
+    local w = KCD2MP.w136 and KCD2MP.w136.loadSequence
+    local i = KCD2MP.t3Input
+    local q, row = i and i.questJoin, i and i.rows.no_input
+    return w and w.enabled and w.phase == 3 and w.flags == 0 and w.generation == generation
+        and q and q.gen == i.generation and os.clock() < q.untilAt and q.lease == lease
+        and row and row.owner == "quest-join" and row.lease == lease
+        and KCD2MP_Wo124WhereNow and KCD2MP_Wo124WhereNow() == "world"
+end
+
+function KCD2MP_S3ReadBody(tok, generation, kind, name, lease)
     local reply = "unavailable"
-    if s3BaselineWorld(generation) then
+    if KCD2MP.s3ReadableWorld(generation, lease) then
         pcall(function()
             local e
             if kind == "ghost" then
@@ -7658,9 +7669,9 @@ function KCD2MP_S3ReadBody(tok, generation, kind, name)
     KCD2MP_EmitEvent("wo124_reply", tok .. " " .. reply)
 end
 
-function KCD2MP_S3ReadRain(tok, generation)
+function KCD2MP_S3ReadRain(tok, generation, lease)
     local reply = "unavailable"
-    if s3BaselineWorld(generation) then
+    if KCD2MP.s3ReadableWorld(generation, lease) then
         pcall(function()
             local rain = EnvironmentModule.GetRainIntensity()
             if type(rain) == "number" then reply = string.format("%.3f", rain) end

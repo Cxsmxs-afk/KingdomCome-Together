@@ -401,6 +401,10 @@ public class TcpBroadcastService
             source.ObserveWorldSyncEpoch(source.Id, announcedWorld);
             dest.ObserveWorldSyncEpoch(source.Id, announcedWorld);
         }
+        if (fromHost && downType == Protocol.JoinStatusDown && body.Length >= Protocol.JoinHeaderLen + 46 &&
+            body[Protocol.JoinHeaderLen] == Protocol.JoinQuestManifest)
+            dest.CaptureJoinImage(source.Id, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(1)),
+                body.AsSpan(Protocol.JoinHeaderLen));
         dest.EnqueueSenderFact(downType, source.Id, body, HostStamp(source, senderTicks));
         return dest;
     }

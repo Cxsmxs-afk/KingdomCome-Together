@@ -10,6 +10,7 @@ namespace KcdMp.Client;
 public partial class GameBridge
 {
     private const int WorldSyncRows = 4096, WorldSyncBytes = 4 * 1024 * 1024;
+    private sealed record JoinImagePermit(JoinerJoin Join, JoinCalendarRequest Request, uint Snapshot, byte[] Digest);
     private sealed class WorldSyncReceiver(Stream stream, WorldSyncScope scope, CancellationToken link, CancellationToken generation)
     {
         public readonly Stream Stream = stream;
@@ -22,7 +23,8 @@ public partial class GameBridge
         public WorldEventReceiveWindow? Events;
         public Task? Work;
         public uint Snapshot;
-        public int Rows, Bytes;
+        public JoinImagePermit? Permit;
+        public int Rows, Bytes, JoinRequests;
         public long BaselineAt, LastChunkAt, NextControlAt;
         public volatile bool Installed, ServerInstalled, Installing, Failed;
     }
@@ -33,7 +35,8 @@ public partial class GameBridge
         (_w213Caps & Protocol.LinkCapWorldSync) != 0 && _combatRoleApplied &&
         (_isDamageAuthority ? _sharedWorld : JoinerSharedEffective);
     private bool WorldSyncReady => _worldBaselineApplying.Value || !WorldSyncEffective ||
-        Volatile.Read(ref _worldReceiver) is { Installed: true } receiver && WorldSyncCurrent(receiver);
+        Volatile.Read(ref _worldReceiver) is { Installed: true } receiver && WorldSyncCurrent(receiver) &&
+        (receiver.Permit == null || LoadSequenceWritable);
 
     private bool WorldSyncCurrent(WorldSyncReceiver receiver)
     {
@@ -112,7 +115,14 @@ public partial class GameBridge
             Volatile.Write(ref active.NextControlAt, now + 500);
             WorldSyncSend(active, WorldSyncOperation.Open);
         }
-        else if (LoadSequenceWritable && !active.Installing && now - Volatile.Read(ref active.LastChunkAt) >= 1500)
+        else if (Volatile.Read(ref active.Permit) is { } permit && JoinImageCurrent(active, permit))
+        {
+            if (active.Installing || now - Volatile.Read(ref active.LastChunkAt) < 1500) return;
+            if (++active.JoinRequests > 12) { WorldSyncRejectBaseline(active, "join-image-retry-limit"); return; }
+            Volatile.Write(ref active.NextControlAt, now + 2000);
+            WorldSyncSend(active, WorldSyncOperation.JoinImageV1);
+        }
+        else if (active.Permit == null && LoadSequenceWritable && !active.Installing && now - Volatile.Read(ref active.LastChunkAt) >= 1500)
         {
             Volatile.Write(ref active.NextControlAt, now + 1500);
             WorldSyncSend(active, WorldSyncOperation.Ready);
@@ -140,10 +150,20 @@ public partial class GameBridge
         if (_w213Writer is not { } writer || !ReferenceEquals(_w213Stream, receiver.Stream)) return;
         uint snapshot = operation is WorldSyncOperation.Open or WorldSyncOperation.Ready or WorldSyncOperation.Close ? 0 : receiver.Snapshot;
         if (requireScope && !WorldSyncCurrent(receiver)) return;
-        var packet = WorldSyncWire.BuildSync(new(operation, receiver.Scope, snapshot, channel, id));
+        var permit = Volatile.Read(ref receiver.Permit);
+        bool Allowed() => WorldSyncCurrent(receiver) && (operation switch
+        {
+            WorldSyncOperation.JoinImageV1 => permit != null && JoinImageCurrent(receiver, permit),
+            WorldSyncOperation.Ready => receiver.Permit == null && LoadSequenceWritable,
+            WorldSyncOperation.BaselineApplied when permit != null => LoadSequenceWritable,
+            _ => true
+        });
+        if (requireScope && !Allowed()) return;
+        var packet = WorldSyncWire.BuildSync(new(operation, receiver.Scope, snapshot, channel, id,
+            operation == WorldSyncOperation.JoinImageV1 ? permit!.Digest : null));
         try
         {
-            writer.Enqueue(packet, requireScope ? () => WorldSyncCurrent(receiver) : null,
+            writer.Enqueue(packet, requireScope ? Allowed : null,
                 acknowledged is { } item ? () => WorldSyncEventLine(item, "ack-written") : null);
         }
         catch (IOException) { } // the link monitor is responsible for the close
@@ -159,14 +179,18 @@ public partial class GameBridge
                 if (!WorldSyncCurrent(receiver) || receiver.Failed) return;
                 if (type is Protocol.WorldDigestDown or Protocol.WorldRepairDown)
                 {
-                    if (WorldRecoveryWireEffective && receiver.Installed)
+                    if (WorldRecoveryWireEffective && receiver.Installed && LoadSequenceWritable)
                         await ReceiveWorldRecoveryAsync(receiver, type, body, ct);
                 }
                 else if (type == Protocol.WorldSyncStatusDown)
                 {
                     if (WorldSyncStatusWire.TryRead(body, out var status) && status.Scope == receiver.Scope &&
                         status.Recipient == _myGhostId && WorldSyncSnapshot(receiver, status.SnapshotId))
+                    {
                         WorldSyncRelayStats(receiver, status);
+                        if (status.Counts.Dropped != 0 && receiver.Permit != null && !LoadSequenceWritable)
+                            WorldSyncRejectBaseline(receiver, "relay-event-gap");
+                    }
                 }
                 else if (type == Protocol.WorldBaselineDown)
                 {
@@ -175,7 +199,7 @@ public partial class GameBridge
                         await ReceiveWorldBaselineAsync(receiver, chunk, ct);
                 }
                 else if (WorldSyncWire.TryReadEvent(body, out var item) && item.Scope == receiver.Scope &&
-                    receiver.Snapshot == item.SnapshotId && receiver.Installed)
+                    receiver.Snapshot == item.SnapshotId && receiver.Installed && LoadSequenceWritable)
                 {
                     receiver.ServerInstalled = true;
                     await ReceiveWorldEventAsync(receiver, item, ct);
@@ -207,6 +231,12 @@ public partial class GameBridge
             WorldSyncSend(receiver, WorldSyncOperation.BaselineApplied);
             return;
         }
+        var permit = Volatile.Read(ref receiver.Permit);
+        if (permit != null)
+        {
+            if (chunk.Version != 2 || !permit.Digest.AsSpan().SequenceEqual(chunk.JoinDigest) || !JoinImageCurrent(receiver, permit)) return;
+        }
+        else if (chunk.Version != 1 || !LoadSequenceWritable) return;
         Volatile.Write(ref receiver.LastChunkAt, Environment.TickCount64);
         if (receiver.BaselineAt == 0) receiver.BaselineAt = Stopwatch.GetTimestamp();
         if (!receiver.Sections.TryGetValue(chunk.Section, out var rows))
@@ -240,8 +270,74 @@ public partial class GameBridge
         WorldSyncSend(receiver, WorldSyncOperation.BaselineApplied);
     }
 
+    private bool JoinImageCurrent(WorldSyncReceiver receiver, JoinImagePermit permit) =>
+        WorldSyncCurrent(receiver) && !receiver.Failed && ReferenceEquals(receiver.Permit, permit) &&
+        ReferenceEquals(receiver.Stream, permit.Request.Link) && receiver.Snapshot == permit.Snapshot &&
+        !permit.Join.QuestStop.IsCancellationRequested && !permit.Request.ConflictingQuestManifest &&
+        !HostAbsentPause && !_leaveInProgress && JoinReadyCurrent(permit.Join, permit.Request);
+
+    private async Task<bool> ConfirmJoinImageAsync(WorldSyncReceiver receiver, JoinImagePermit permit,
+        WorldBaselineChunk[] chunks, CancellationToken ct)
+    {
+        foreach (var chunk in chunks)
+        {
+            if (!JoinImageCurrent(receiver, permit) || chunk.Version != 2 ||
+                !permit.Digest.AsSpan().SequenceEqual(chunk.JoinDigest)) return false;
+            if (chunk.Payload.Length == 0) continue;
+            byte type = chunk.Payload[0];
+            byte[] data = chunk.Payload[1..];
+            if (!WorldSyncCatalog.TryBaseline(type, data, permit.Request.Host, out var section, out _) ||
+                section != chunk.Section) return false;
+            string lease = $"{permit.Join.JoinId:x8}-{receiver.Scope.Generation:x16}";
+            string generationArg = FormattableString.Invariant($"\"{receiver.Scope.Generation}\"");
+            async Task<string> Pose(string kind, string name) => await AskModAsync("KCD2MP_S3ReadBody", 800,
+                $"{generationArg},\"{kind}\",\"{EscapeLua(name)}\",\"{lease}\"", ct);
+            if (section == WorldBaselineSection.Body && type == Protocol.Ghost &&
+                PositionCodec.TryDecodeGhost(data, out var ghost) && !ghost.IsStale)
+            {
+                if (!WorldBaselinePose.Confirms(await Pose("ghost", ghost.GhostId.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                    ghost.X, ghost.Y, ghost.Z, ghost.RotZ, null, null, null)) return false;
+                continue;
+            }
+            if (section == WorldBaselineSection.Npc && type == Protocol.NpcStateDown &&
+                NpcCompact.TryReadDown(data, out _, out string name, out var npc) && NpcNamePattern.IsMatch(name))
+            {
+                if (!WorldBaselinePose.Confirms(await Pose("npc", name), npc.X, npc.Y, npc.Z, npc.Rot,
+                    (npc.Flags & Protocol.NpcStateFlagDead) != 0, (npc.Flags & Protocol.NpcStateFlagUnconscious) != 0,
+                    npc.Hp >= 0 ? npc.Hp : null)) return false;
+                continue;
+            }
+            if (!T3SideChannelFrame.TryDecode(type, data, WeatherBlendSeconds, out var row) ||
+                row.Source != permit.Request.Host) return false;
+            if (section == WorldBaselineSection.Clock && row.Kind == Protocol.W164Clock &&
+                TryParseHostCalendar(row.Text, out var clock) && clock.Ratio1000 == 0 &&
+                (clock.JoinId == 0 || clock.JoinId == permit.Join.JoinId))
+            {
+                if (await _combat.CalendarSnapshotAsync(ct) is not { } read ||
+                    Math.Abs((double)read.WorldMs - clock.WorldMs) > 2000 || Math.Abs(read.Ratio) > 0.025) return false;
+            }
+            else if (section == WorldBaselineSection.Weather && row.Kind == Protocol.W164Weather &&
+                config.WeatherSyncEnabled && (row.Profile != null || row.Rain.HasValue))
+            {
+                if (row.Profile is { } profile && (!WeatherNamePattern.IsMatch(profile) ||
+                    await _combat.Wo151WeatherReadAsync(ct) is not { Count: > 0 } weather || weather.Name != profile)) return false;
+                if (row.Rain is float expected)
+                {
+                    string result = await AskModAsync("KCD2MP_S3ReadRain", 800, $"{generationArg},\"{lease}\"", ct);
+                    if (!float.IsFinite(expected) || expected is < 0 or > 1 ||
+                        !float.TryParse(result, System.Globalization.CultureInfo.InvariantCulture, out float rain) ||
+                        !float.IsFinite(rain) || Math.Abs(rain - expected) > 0.12) return false;
+                }
+            }
+            else return false;
+        }
+        return JoinImageCurrent(receiver, permit);
+    }
+
     private void WorldSyncRejectBaseline(WorldSyncReceiver receiver, string reason)
     {
+        if (receiver.Permit is { } permit && JoinImageCurrent(receiver, permit))
+            permit.Join.QuestWaitFailure = $"The host world baseline could not be confirmed ({reason}).";
         receiver.Failed = true;
         Console.WriteLine($"MP-WORLD-BASELINE role={LoadSequenceRole} world={receiver.Scope.HostWorld} gen={receiver.Scope.Generation} snapshot={receiver.Snapshot} result=unconfirmed reason={reason}");
     }
@@ -255,6 +351,8 @@ public partial class GameBridge
 
     private async Task<bool> InstallWorldBaselineAsync(WorldSyncReceiver receiver, WorldBaselineChunk[] all, CancellationToken ct, bool recovery = false)
     {
+        if (!recovery && receiver.Permit is { } permit)
+            return await ConfirmJoinImageAsync(receiver, permit, all, ct);
         byte authority = _isDamageAuthority ? _myGhostId : _hostModeFrom;
         foreach (var chunk in all)
         {

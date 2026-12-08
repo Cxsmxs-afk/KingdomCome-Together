@@ -28,6 +28,27 @@ public partial class ClientSession
     private WorldEventSendWindow? _worldEvents;
     private long _worldSent, _worldAcked, _worldRetx, _worldDropped, _worldImageArrival;
 
+    // One immutable host cut per recipient. Cached row arrays are replaced, never mutated.
+    private sealed record JoinCut(byte[] Digest, (WorldBaselineSection Section, byte[] Payload)[] Rows);
+    private JoinCut? _joinCut;
+    private byte[]? _servingCut;
+
+    internal void CaptureJoinImage(byte host, uint joinId, ReadOnlySpan<byte> manifest)
+    {
+        lock (_worldSyncGate)
+        {
+            if (!_linkWorldSync || manifest.Length < 46 || host != _worldImageAuthority ||
+                System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(manifest[2..]) != joinId ||
+                System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(manifest[6..]) != _worldImageEpoch) return;
+            var digest = System.Security.Cryptography.SHA256.HashData(manifest);
+            if (_joinCut != null && digest.AsSpan().SequenceEqual(_joinCut.Digest)) return;
+            _joinCut = null;
+            if (!_worldSyncFull && _worldImage.Count(p => p.Key.Section == WorldBaselineSection.Loot) == _worldLedgerParts)
+                _joinCut = new(digest, _worldImage.OrderBy(p => p.Key.Key, StringComparer.Ordinal)
+                    .Select(p => (p.Key.Section, p.Value.Payload)).ToArray());
+        }
+    }
+
     internal void ObserveWorldSyncEpoch(byte authority, uint world)
     {
         if (world == 0) return;
@@ -36,6 +57,7 @@ public partial class ClientSession
             if (_worldImageAuthority == authority && _worldImageEpoch == world) return;
             _worldImageAuthority = authority;
             _worldImageEpoch = world;
+            _joinCut = null;
             _worldImage.Clear();
             _worldImageBytes = _worldLedgerParts = 0;
             _worldImageArrival = 0;
@@ -56,6 +78,7 @@ public partial class ClientSession
         _worldSyncScope = default;
         _worldSnapshot = 0;
         _worldBaseline = [];
+        _servingCut = null;
         _worldBaselineNext = 0;
         _worldBaselineApplied = false;
         _worldEvents = null;
@@ -173,6 +196,19 @@ public partial class ClientSession
             }
             if (command.Scope != _worldSyncScope || _worldSnapshot == 0 ||
                 (command.SnapshotId != _worldSnapshot && command.Operation is not (WorldSyncOperation.Close or WorldSyncOperation.Ready))) return false;
+            if (command.Operation == WorldSyncOperation.JoinImageV1)
+            {
+                if (_joinCut is not { } cut || !cut.Digest.AsSpan().SequenceEqual(command.JoinDigest) ||
+                    _worldBaselineApplied || _worldSyncFull || _worldDropped != 0) return false;
+                if (_worldBaseline.Length == 0)
+                {
+                    _worldBaseline = BuildWorldBaselineLocked(cut);
+                    _servingCut = cut.Digest;
+                }
+                else if (!cut.Digest.AsSpan().SequenceEqual(_servingCut)) return false;
+                else if (_worldBaselineNext == _worldBaseline.Length) _worldBaselineNext = 0;
+                return true;
+            }
             if (command.Operation == WorldSyncOperation.Ready)
             {
                 if (!_worldBaselineApplied && _worldBaseline.Length == 0 && !_worldSyncFull &&
@@ -207,21 +243,21 @@ public partial class ClientSession
         }
     }
 
-    private byte[][] BuildWorldBaselineLocked()
+    private byte[][] BuildWorldBaselineLocked(JoinCut? cut = null)
     {
         if (_worldSyncFull) { _worldDropped++; return []; }
         var packets = new List<byte[]>();
         foreach (var section in Enum.GetValues<WorldBaselineSection>())
         {
-            var rows = _worldImage.Where(p => p.Key.Section == section).OrderBy(p => p.Key.Key, StringComparer.Ordinal)
+            var rows = cut != null ? cut.Rows.Where(p => p.Section == section).Select(p => p.Payload).ToArray() : _worldImage.Where(p => p.Key.Section == section).OrderBy(p => p.Key.Key, StringComparer.Ordinal)
                 .Select(p => p.Value.Payload).ToArray();
-            if (section == WorldBaselineSection.Loot && rows.Length != _worldLedgerParts)
+            if (cut == null && section == WorldBaselineSection.Loot && rows.Length != _worldLedgerParts)
                 rows = [];
             if (rows.Length == 0) rows = [[]];
             AnchorWorldRecoveryLocked(section, rows);
             for (ushort index = 0; index < rows.Length; index++)
-                packets.Add(WorldSyncWire.BuildBaseline(new(_worldSyncScope, _worldSnapshot, 1, section,
-                    index, checked((ushort)rows.Length), rows[index])));
+                packets.Add(WorldSyncWire.BuildBaseline(new(_worldSyncScope, _worldSnapshot, (ushort)(cut == null ? 1 : 2), section,
+                    index, checked((ushort)rows.Length), rows[index], cut?.Digest)));
         }
         return packets.ToArray();
     }

@@ -16,16 +16,16 @@ public readonly record struct WorldSyncScope(uint HostWorld, ulong Generation)
 
 public enum WorldBaselineSection : byte { Body = 1, Npc, Corpse, Loot, Clock, Weather }
 public enum WorldEventChannel : byte { Body = 1, Npc, Corpse, Loot, Clock, Weather, Dialog }
-public enum WorldSyncOperation : byte { Open = 1, BaselineApplied, EventApplied, Close, Ready }
+public enum WorldSyncOperation : byte { Open = 1, BaselineApplied, EventApplied, Close, Ready, JoinImageV1 }
 
 public readonly record struct WorldBaselineChunk(WorldSyncScope Scope, uint SnapshotId, ushort Version,
-    WorldBaselineSection Section, ushort Index, ushort Count, byte[] Payload);
+    WorldBaselineSection Section, ushort Index, ushort Count, byte[] Payload, byte[]? JoinDigest = null);
 
 public readonly record struct WorldEventFrame(WorldSyncScope Scope, uint SnapshotId, WorldEventChannel Channel,
     ulong Id, byte Type, byte[] Payload);
 
 public readonly record struct WorldSyncCommand(WorldSyncOperation Operation, WorldSyncScope Scope, uint SnapshotId,
-    WorldEventChannel Channel = 0, ulong EventId = 0);
+    WorldEventChannel Channel = 0, ulong EventId = 0, byte[]? JoinDigest = null);
 
 public static class WorldSyncWire
 {
@@ -42,9 +42,9 @@ public static class WorldSyncWire
 
     public static byte[] BuildBaseline(WorldBaselineChunk chunk)
     {
-        if (!chunk.Scope.IsValid || chunk.SnapshotId == 0 || chunk.Version != BaselineVersion || !IsSection(chunk.Section) || chunk.Payload is null ||
+        if (!chunk.Scope.IsValid || chunk.SnapshotId == 0 || !(chunk.Version == 1 && chunk.JoinDigest == null || chunk.Version == 2 && chunk.JoinDigest?.Length == 32) || !IsSection(chunk.Section) || chunk.Payload is null ||
             !ValidChunk(chunk.Index, chunk.Count, chunk.Payload.Length)) throw new ArgumentException("Invalid baseline chunk.", nameof(chunk));
-        byte[] frame = PresentationTimeWire.Frame(Protocol.WorldBaselineDown, BaselineHeaderBytes + chunk.Payload.Length);
+        byte[] frame = PresentationTimeWire.Frame(Protocol.WorldBaselineDown, BaselineHeaderBytes + (chunk.JoinDigest?.Length ?? 0) + chunk.Payload.Length);
         var body = frame.AsSpan(3);
         WriteScope(body, chunk.Scope);
         BinaryPrimitives.WriteUInt32LittleEndian(body[12..], chunk.SnapshotId);
@@ -52,7 +52,8 @@ public static class WorldSyncWire
         body[18] = (byte)chunk.Section;
         BinaryPrimitives.WriteUInt16LittleEndian(body[19..], chunk.Index);
         BinaryPrimitives.WriteUInt16LittleEndian(body[21..], chunk.Count);
-        chunk.Payload.CopyTo(body[BaselineHeaderBytes..]);
+        chunk.JoinDigest?.CopyTo(body[BaselineHeaderBytes..]);
+        chunk.Payload.CopyTo(body[(BaselineHeaderBytes + (chunk.JoinDigest?.Length ?? 0))..]);
         return frame;
     }
 
@@ -66,9 +67,11 @@ public static class WorldSyncWire
         var section = (WorldBaselineSection)body[18];
         ushort index = BinaryPrimitives.ReadUInt16LittleEndian(body[19..]);
         ushort count = BinaryPrimitives.ReadUInt16LittleEndian(body[21..]);
-        var payload = body[BaselineHeaderBytes..];
-        if (!scope.IsValid || snapshot == 0 || version != BaselineVersion || !IsSection(section) || !ValidChunk(index, count, payload.Length)) return false;
-        chunk = new(scope, snapshot, version, section, index, count, payload.ToArray());
+        int header = BaselineHeaderBytes + (version == 2 ? 32 : 0);
+        if (body.Length < header) return false;
+        var payload = body[header..];
+        if (!scope.IsValid || snapshot == 0 || version is not (1 or 2) || !IsSection(section) || !ValidChunk(index, count, payload.Length)) return false;
+        chunk = new(scope, snapshot, version, section, index, count, payload.ToArray(), version == 2 ? body[BaselineHeaderBytes..header].ToArray() : null);
         return true;
     }
 
@@ -111,8 +114,9 @@ public static class WorldSyncWire
     public static byte[] BuildSync(WorldSyncCommand command)
     {
         if (!ValidCommand(command)) throw new ArgumentException("Invalid world sync command.", nameof(command));
-        byte[] frame = PresentationTimeWire.Frame(Protocol.WorldSyncUp, SyncBytes);
+        byte[] frame = PresentationTimeWire.Frame(Protocol.WorldSyncUp, SyncBytes + (command.JoinDigest?.Length ?? 0));
         var body = frame.AsSpan(3);
+        command.JoinDigest?.CopyTo(body[SyncBytes..]);
         body[0] = (byte)command.Operation;
         WriteScope(body[1..], command.Scope);
         BinaryPrimitives.WriteUInt32LittleEndian(body[13..], command.SnapshotId);
@@ -124,10 +128,10 @@ public static class WorldSyncWire
     public static bool TryReadSync(ReadOnlySpan<byte> body, out WorldSyncCommand command)
     {
         command = default;
-        if (body.Length != SyncBytes) return false;
+        if (body.Length != SyncBytes && body.Length != SyncBytes + 32) return false;
         var candidate = new WorldSyncCommand((WorldSyncOperation)body[0], ReadScope(body[1..]),
             BinaryPrimitives.ReadUInt32LittleEndian(body[13..]), (WorldEventChannel)body[17],
-            BinaryPrimitives.ReadUInt64LittleEndian(body[18..]));
+            BinaryPrimitives.ReadUInt64LittleEndian(body[18..]), body.Length > SyncBytes ? body[SyncBytes..].ToArray() : null);
         if (!ValidCommand(candidate)) return false;
         command = candidate;
         return true;
@@ -136,6 +140,9 @@ public static class WorldSyncWire
     private static bool ValidCommand(WorldSyncCommand command)
     {
         if (!command.Scope.IsValid) return false;
+        if (command.Operation == WorldSyncOperation.JoinImageV1)
+            return command.JoinDigest?.Length == 32 && command.SnapshotId != 0 && command.Channel == 0 && command.EventId == 0;
+        if (command.JoinDigest != null) return false;
         if (command.Operation == WorldSyncOperation.EventApplied)
             return command.SnapshotId != 0 && IsChannel(command.Channel) && command.EventId != 0;
         if (command.Channel != 0 || command.EventId != 0) return false;
