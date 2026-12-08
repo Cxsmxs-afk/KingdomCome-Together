@@ -141,6 +141,7 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
     [InlineData("visible-action-right", 13f)]
     [InlineData("solo-training", 7f)]
     [InlineData("solo-training", 7f, true)]
+    [InlineData("solo-training-long", 7f, true)]
     public async Task Visible_action_joins_walks_holds_clears_and_leaves(string scene, float laneX, bool endLife = false)
     {
         await WaitForAsync(() => Clients.ReadyClientCount == 0, "Prior test session did not close");
@@ -150,7 +151,10 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
         string bindLog = fixture.Write("native.log", "");
         await using var bot = T4BotTools.Start("AvatarPeer", true, "--test-bot", "--bind-log", bindLog, "--scenario", scene,
             "--host", "127.0.0.1", "--port", Port, "--duration", "45");
-        bool training = scene == "solo-training";
+        bool training = VisibleAction.IsTraining(scene);
+        bool extended = scene == VisibleAction.LongTraining;
+        Assert.Equal(extended ? 195 : 15, VisibleAction.EndSeconds(scene));
+        Stopwatch? neutral = null;
         byte id;
         if (training)
         {
@@ -186,6 +190,12 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
             }
             if (start && row.Y > 21.95f) outbound = true;
             if (outbound && row.Y < 20.05f) inbound = true;
+            if (extended && neutral is not null && neutral.Elapsed >= TimeSpan.FromSeconds(3))
+            {
+                Assert.InRange(row.Y, 19.99f, 20.01f);
+                await host.SendRawAsync([Protocol.PlayerDeathUp, 0, 0]);
+                neutral = null;
+            }
             if (row.State2 is not { } body) continue;
             bool holding = training ? body.Bits.HasFlag(BodyState2Bits.BlockHeld) : body.Bits.HasFlag(BodyState2Bits.Crouched);
             if (training && holding) Assert.Equal(WireGuardStance.Right, body.GuardStance);
@@ -195,13 +205,14 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
                 if (!held)
                 {
                     ++holds;
-                    if (endLife) await host.SendRawAsync([Protocol.PlayerDeathUp, 0, 0]);
+                    if (endLife && !extended) await host.SendRawAsync([Protocol.PlayerDeathUp, 0, 0]);
                 }
                 held = true;
             } else if (held && !cleared) {
                 Assert.Equal(0, body.SpeedCm);
                 cleared = true;
                 ++clears;
+                if (extended) neutral = Stopwatch.StartNew();
             }
         }
         var result = await bot.WaitAsync();

@@ -142,7 +142,7 @@ static partial class P
         string release = bot?.WireVersion ?? File.ReadAllText(FindUp("VERSION")).Trim();
         var steps = new List<Step>(); double endT = 60;
         int lane = VisibleAction.Lane(bot?.Scenario);
-        bool training = bot?.Scenario == "solo-training";
+        bool training = VisibleAction.IsTraining(bot?.Scenario);
         var visible = lane == 0 ? null : new VisibleAction(training);
         bool created = false;
         using var lease = visible is null ? null : new Mutex(false, $"kcdmp-t4-visible-{port}-{lane}", out created);
@@ -191,7 +191,7 @@ static partial class P
             }
             bool needsOrigin = visible != null || bot.Scenario is null && !bot.Origin.HasValue;
             botContext = training ? await PrepareTrainingAsync(st, myId, hard) : await PrepareBotAsync(st, myId, needsOrigin, hard, offsetX: lane == 0 ? 3 : lane * 3);
-            if (visible != null) endT = VisibleAction.Duration;
+            if (visible != null) endT = VisibleAction.EndSeconds(bot.Scenario);
             else {
                 if (needsOrigin) plan = DefaultBotPlan(botContext.Origin!.Value);
                 steps = plan!.Steps.ToList();
@@ -894,7 +894,7 @@ static partial class P
                     Console.WriteLine($"BOT-T4 scene={bot!.Scenario} peer={myId} phase={edge.Phase} scene_ms={(long)(t*1000)} source_ms={stamp} utc_ms={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
             }
             if (t - lastPing > 2) { lastPing = t; var ping = new byte[11]; ping[0] = Protocol.Ping; BinaryPrimitives.WriteUInt16LittleEndian(ping.AsSpan(1), 8); await Emit(ping); }
-            await Task.Delay(5, hard);
+            await Task.Delay(bot?.Scenario == VisibleAction.LongTraining && visible is { Cleared: true } ? 100 : 5, hard);
         }
         cts.Cancel();
         if (bot is not null)

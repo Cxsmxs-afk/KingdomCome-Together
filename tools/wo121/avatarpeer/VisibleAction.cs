@@ -6,8 +6,12 @@ using System.Text.RegularExpressions;
 internal sealed class VisibleAction(bool training = false)
 {
     public const int Duration = 15;
+    public const string LongTraining = "solo-training-long";
+    public static bool IsTraining(string? scene) => scene is "solo-training" or LongTraining;
+    public static int EndSeconds(string? scene) => Duration + (scene == LongTraining ? 180 : 0);
+
     public static int Lane(string? scene) => scene switch {
-        "solo-training" or "visible-action-left" => -1, "visible-action-right" => 1, _ => 0
+        "solo-training" or LongTraining or "visible-action-left" => -1, "visible-action-right" => 1, _ => 0
     };
 
     private double elapsed;

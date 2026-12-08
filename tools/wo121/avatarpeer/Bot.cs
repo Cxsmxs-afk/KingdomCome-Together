@@ -84,8 +84,9 @@ static partial class P
         string name = fields.GetValueOrDefault("--name", visible ? scene! : "t4-bot-joiner");
         if (name.Length is < 1 or > 32 || !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
             throw new FormatException("Bot name requires 1–32 ASCII letters, digits, hyphens or underscores.");
-        double duration = Time(fields.GetValueOrDefault("--duration", visible ? "60" : "300"));
-        if (visible && duration > 90) throw new FormatException("Visible action has a 90-second hard limit.");
+        double duration = Time(fields.GetValueOrDefault("--duration", scene == VisibleAction.LongTraining ? "255" : visible ? "60" : "300"));
+        int visibleLimit = scene == VisibleAction.LongTraining ? 285 : 90;
+        if (visible && duration > visibleLimit) throw new FormatException($"Visible action has a {visibleLimit}-second hard limit.");
         if (duration is < 1 or > 900) throw new FormatException("Duration must be 1–900 seconds.");
 
         (float X, float Y, float Z)? origin = null;

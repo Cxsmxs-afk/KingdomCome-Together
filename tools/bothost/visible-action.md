@@ -40,3 +40,8 @@ von 100 ms außerhalb von Phasenwechseln. Der Log zählt geschriebene Positions-
 Aktionspakete. Ein bestätigter NPC-Bind belegt die Zuordnung des Proxys. Sichtbare Schritte,
 Deckung und Gegnerkontakt brauchen eigene Spielbeobachtung. Beim Abbruch schließt der
 Test seinen Relay-Peer; dessen regulärer Disconnect räumt den zugehörigen Proxy auf.
+
+Für Schlagtraining verwende im selben Aufruf `--scenario solo-training-long`.
+Nach den regulären 15 Sekunden bleibt der Testavatar weitere 180 Sekunden neutral
+an seinem Endpunkt. Der Timer läuft ab Figurenbindung. Strg+C im Bot-Terminal
+beendet den Lauf früher. Das normale `solo-training` endet weiterhin nach 15 Sekunden.
