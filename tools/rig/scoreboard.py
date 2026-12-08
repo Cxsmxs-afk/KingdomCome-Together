@@ -36,12 +36,12 @@ flips   Per body-minute: those windows with a pull over 5 m in which the copy mo
 lanes   On the joiner: the frame processor's lag and the activity lane's age (MP-W207-Q lag_ms / act_lag_ms), p50 / p99; the position
         writer's play-out allowance (MP-NPCPULL jitter_allow_ms). lane99 = the larger p99 of the first two.
 cost    Our main-thread time a frame on both machines (the DLL's FRAME lines): the mean, and the 95th percentile (the mean of the
-        one-minute windows' own p95). cost95 = the host's. And the frame rate each game held.
+        one-minute windows' own p95). mean_window_p95_ms = the host's. And the frame rate each game held.
 works   Ten checks, yes / no / not run: the join; a talk to its choices; a trade screen; a forced dialogue; a loot take; a door use;
         a drop picked up by the other; a knockdown and get-up; a mount; a sleep vote.
 
     SCORE place=<% within 0.5 m> thing=<% the same activity> step=<joiner/host step period> slide=<% of body speed> pulls=<per
-          body-minute> flips=<per body-minute> lane99=<ms> cost95=<ms> works=<n>/10 [EXITED=<host|joiner>@<step>]
+          body-minute> flips=<per body-minute> lane99=<ms> mean_window_p95_ms=<ms> works=<n>/10 [EXITED=<host|joiner>@<step>]
 (EXITED is there only when a game exited during the run: the rig's step that found it gone.)
 """
 import bisect, collections, glob, json, math, os, re, sys, time
@@ -450,12 +450,13 @@ def cost(run, swins, capture_bounds=None):
         out['transitions'][role] = {'windows': len(crossing), **frame_extremes(crossing)}
         out['after_last_scene'][role] = {'windows': len(after), **frame_extremes(after)}
         if not fr: out[role] = None; continue
+        window_p95 = [d['ours_us_p95'] / 1000 for d in fr if 'ours_us_p95' in d]
         frames = sum(float(d['frames']) for d in fr)
         out[role] = {**frame_extremes(fr), 'windows': len(fr), 'fps': sum(float(d['fps']) * float(d['frames']) for d in fr) / frames,
                      'fps_min': min(float(d['fps']) for d in fr),
                      'ours_ms_mean': sum(float(d['ours_us_mean']) * float(d['frames']) for d in fr) / frames / 1000.0,
-                     'ours_ms_p95': (sum(float(d['ours_us_p95']) for d in fr if 'ours_us_p95' in d) / max(1, sum(1 for d in fr if 'ours_us_p95' in d))) / 1000.0,
-                     'ours_ms_p95_worst': max((float(d['ours_us_p95']) for d in fr if 'ours_us_p95' in d), default=0.0) / 1000.0,
+                     'mean_window_p95_ms': sum(window_p95) / len(fr) if len(window_p95) == len(fr) else None,
+                     'worst_window_p95_ms': max(window_p95) if len(window_p95) == len(fr) else None,
                      'faults': sum(int(float(d.get('faults', 0))) for d in fr)}
     return out
 
@@ -512,7 +513,7 @@ def score(run_dir, whole=False, host='A', works_dir=None):
     res['score'] = {'place': pt['within_05'] if pt else None, 'thing': pt['same_thing'] if pt else None,
                     'step': ss.get('step'), 'slide': 100.0 * ss['slide'] if ss.get('slide') is not None else None,
                     'pulls': pf.get('pulls'), 'flips': pf.get('flips'), 'lane99': ln.get('lane99'),
-                    'cost95': co['host']['ours_ms_p95'] if co.get('host') else None,
+                    'mean_window_p95_ms': co['host']['mean_window_p95_ms'] if co.get('host') else None,
                     'works': sum(1 for w in res['works'] if w['ok'] is True),
                     'exited': ('%s@%s' % ('+'.join('host' if c == host else 'joiner' for c in (res['exited']['copies'] or ['?'])), res['exited']['step'])) if res['exited'] else None}
     return res
@@ -523,9 +524,9 @@ def f(v, fmt='%.1f', none='-'):
 
 
 def score_line(s):
-    return 'SCORE place=%s thing=%s step=%s slide=%s pulls=%s flips=%s lane99=%s cost95=%s works=%d/10%s' % (
+    return 'SCORE place=%s thing=%s step=%s slide=%s pulls=%s flips=%s lane99=%s mean_window_p95_ms=%s works=%d/10%s' % (
         f(s['place']), f(s['thing']), f(s['step'], '%.2f'), f(s['slide'], '%.0f'), f(s['pulls'], '%.2f'), f(s['flips'], '%.3f'),
-        f(s['lane99'], '%.0f'), f(s['cost95'], '%.1f'), s['works'], (' EXITED=' + s['exited']) if s.get('exited') else '')
+        f(s['lane99'], '%.0f'), f(s['mean_window_p95_ms'], '%.1f'), s['works'], (' EXITED=' + s['exited']) if s.get('exited') else '')
 
 
 def table(res):
@@ -596,7 +597,7 @@ def table(res):
     for role in ('host', 'joiner'):
         c = co.get(role)
         if not c: o.append('| the %s | no FRAME line inside a scene | | | | |' % role); continue
-        o.append('| the %s | %.2f ms | %.2f ms | %.2f ms | %.0f fps (lowest minute %.0f) | %d |' % (role, c['ours_ms_mean'], c['ours_ms_p95'], c['ours_ms_p95_worst'], c['fps'], c['fps_min'], c['faults']))
+        o.append('| the %s | %.2f ms | %s | %s | %.0f fps (lowest minute %.0f) | %d |' % (role, c['ours_ms_mean'], f(c['mean_window_p95_ms'], '%.2f ms'), f(c['worst_window_p95_ms'], '%.2f ms'), c['fps'], c['fps_min'], c['faults']))
     o.append('')
     o.append('| native FRAME coverage | windows | worst frame (ms) | frames >50 ms | max mod cost (us) |')
     o.append('|---|---:|---:|---:|---:|')
@@ -632,8 +633,8 @@ def table(res):
 
 def spread(runs):
     rs = [score(r_) for r_ in runs]
-    keys = ('place', 'thing', 'step', 'slide', 'pulls', 'flips', 'lane99', 'cost95', 'works')
-    fm = {'place': '%.1f', 'thing': '%.1f', 'step': '%.2f', 'slide': '%.0f', 'pulls': '%.2f', 'flips': '%.3f', 'lane99': '%.0f', 'cost95': '%.1f', 'works': '%d'}
+    keys = ('place', 'thing', 'step', 'slide', 'pulls', 'flips', 'lane99', 'mean_window_p95_ms', 'works')
+    fm = {'place': '%.1f', 'thing': '%.1f', 'step': '%.2f', 'slide': '%.0f', 'pulls': '%.2f', 'flips': '%.3f', 'lane99': '%.0f', 'mean_window_p95_ms': '%.1f', 'works': '%d'}
     o = ['| | ' + ' | '.join(r_['run'] for r_ in rs) + ' | mean | spread (max - min) |', '|---|' + '---:|' * (len(rs) + 2)]
     out = {}
     for k in keys:

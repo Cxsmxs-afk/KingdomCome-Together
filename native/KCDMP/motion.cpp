@@ -2336,8 +2336,8 @@ void end_model_frame(double oursUs, unsigned throttled) {
     framemeter::record_cost(g_observationCost, oursUs);
     if (++g_observationFrames < 1024) return;
     deferred_log::Scope defer;
-    logf("MP-FIX PERF frame frames=%u reads=%u reused=%u actor_reused=%u overflow=%u throttled=%u us_p95=%.0f mean_us=%.0f",
-         g_observationFrames, g_observationWindow.reads, g_observationWindow.reused, g_observationWindow.reused,
+    logf("MP-FIX PERF frame frames=%u reads=%u reused=%u overflow=%u throttled=%u us_p95=%.0f mean_us=%.0f",
+         g_observationFrames, g_observationWindow.reads, g_observationWindow.reused,
          g_observationWindow.overflow, g_observationThrottled, framemeter::p95(g_observationCost), g_observationTotal / g_observationFrames);
     g_observationFrames = 0;
     g_observationWindow = {};

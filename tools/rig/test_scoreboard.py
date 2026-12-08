@@ -59,6 +59,23 @@ class ScoreboardBundleTests(unittest.TestCase):
         self.assertEqual(0, cost['after_last_scene']['joiner']['windows'])
         self.assertIsNone(cost['after_last_scene']['joiner']['frame_ms_worst'])
 
+    def test_window_p95_is_an_unweighted_role_local_mean(self):
+        host = Path(self.bundle('walk-A', 100))
+        guest = Path(self.bundle('walk-B', 101))
+        def frame(second, frames, value):
+            field = '' if value is None else f' ours_us_p95={value}'
+            return f'[00:01:{second:02d}.000] FRAME window_s=10 frames={frames} fps=50 ours_us_mean=90{field}\n'
+        (host / 'kcdmp-native.log').write_text(frame(10, 100, 100) + frame(20, 200, 500)
+                                               + frame(25, 100, 900) + frame(40, 100, 800))
+        (guest / 'kcdmp-native.log').write_text(frame(10, 100, 50) + frame(20, 100, None))
+        rows = scoreboard.cost({'host': host, 'joiner': guest}, [('walk', 60, 80)])
+        self.assertEqual(0.3, rows['host']['mean_window_p95_ms'])
+        self.assertEqual(0.5, rows['host']['worst_window_p95_ms'])
+        self.assertIsNone(rows['joiner']['mean_window_p95_ms'])
+        self.assertIsNone(rows['joiner']['worst_window_p95_ms'])
+        self.assertEqual([2, 1, 1], [rows['host']['windows'], rows['transitions']['host']['windows'],
+                                    rows['after_last_scene']['host']['windows']])
+
     def test_partial_collection_cannot_pair_with_other_tag(self):
         matched_a = self.bundle('walk-A', 100)
         matched_b = self.bundle('walk-B', 101)
