@@ -81,9 +81,18 @@ int p6_capture_flow_tests(int* passed){
     C6(life==11,"visual disable leaves independent contact lifecycle unchanged");
     reset();step(1);C6(poll(false,gen+1).code!=0,"stale generation disable changes no capture config");step(2);r=poll();C6(r.b[1]==2,"valid capture still runs after refused stale disable");
     reset();changeDuringHand=true;step(3);r=poll();C6(r.b[1]==0,"life change during engine hand read cannot publish stale capture");
+    changeDuringHand=false;step(3);r=poll();
+    C6(r.b[1]==0,"Fire first seen during retirement cannot be replayed by the new scope");
+    step(2);step(3);r=poll();C6(r.b[1]==2&&r.b[66]==3,"new scope can fire after its own aim");
+    reset();for(unsigned i=0;i<32;++i)step(uint8_t(i%2+1));
+    step(3);step(3);r=poll();C6(r.b[1]==0,"overflow on Fire cannot recapture the same held clip");
     reset();step(3);playable=false;r=poll();C6(r.code!=0,"no gameplay proof cannot drain old capture");
     on_pipe_closed();playable=true;tick();r=poll();C6(r.b[1]==0,"pipe close invalidates prior presentation queue");
     namespace aim = kcdmp::rangedaim;
+    reset();step(aim::Aiming);++life;
+    C6(!sampled_aim(&actorObject).observed,"body publication before next tick cannot export aim from the previous life");
+    step(aim::Aiming);
+    C6(sampled_aim(&actorObject).aim,"new life can establish its own aim on the same actor");
     reset();step(aim::Charging);step(aim::Unreadable);
     C6(sampled_aim(&actorObject).observed && sampled_aim(&actorObject).aim,
        "unreadable step on same body keeps the last draw");

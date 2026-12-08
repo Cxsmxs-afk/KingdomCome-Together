@@ -634,6 +634,17 @@ public sealed class P6RangedBridgeTests
         Assert.Equal(1, Count(r.Bridge, "ranged_bow_fire_recovered"));
         Assert.Equal(3, Count(r.Bridge, "ranged_duplicate"));
         Assert.Equal(2, Get<long>(r.Bridge, "_w201RangedDispatched"));
+
+        // 12 was an adjacent Fire and advanced the receive cursor. 13 is another duplicate;
+        // missing 14 can contain the intermediate phase of a new shot.
+        r.Link.Feed(TimedRanged(r.Peer, Step(seq: 13)), TimedRanged(r.Peer, Step(seq: 15)),
+            TimedRanged(r.Peer, Step(seq: 15)), Down(Protocol.W164RangedStep, "after-gap", r.Peer));
+        var next = await Read(r.Server);
+        AssertRangedFire(next.Type, next.Body, RangedWeaponKind.Bow, 3, Bow, fence);
+        await ReplyEdge(r.Server, next.Body, EdgeOutcome.Completed, 1, 0, 0);
+        await Until(() => Count(r.Bridge, "ranged_malformed") == 3);
+        Assert.Equal(5, Count(r.Bridge, "ranged_duplicate"));
+        Assert.Equal(3, Get<long>(r.Bridge, "_w201RangedDispatched"));
     }
 
     private static async Task<bool> ReadFrameHeaderAsync(Stream stream, byte[] header, CancellationToken ct)

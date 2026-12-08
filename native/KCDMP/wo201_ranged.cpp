@@ -19,6 +19,8 @@
 #include "npcstate.h"
 #include "wo216.h"
 #include "p6_missile.h"
+#include "p4.h"
+#include "p5_marker.h"
 #include "p6_rules.h"
 #include "wo163.h"
 #include "anchors.h"
@@ -71,6 +73,7 @@ std::atomic<bool> g_on{false};
 uint8_t g_last=0;bool g_haveLast=false;
 void* g_lastSoul=nullptr;void* g_lastActor=nullptr;
 rangedaim::Block g_aim{};
+uint64_t g_aimLife = 0, g_aimWorld = 0;
 bool g_waitForNonFiringPhase = false;
 uint64_t g_lastEpoch=0,g_streamEpoch=0,g_lastRead=0;
 constexpr uint64_t kViewRetryMs = 500;
@@ -86,7 +89,7 @@ void stream_reset(uint64_t gen,uint64_t scope,bool identity){
     if(++g_streamEpoch==0)++g_streamEpoch;
     // Poll and tick can both retire a scope. A Fire already seen before retirement
     // remains ambiguous until we read a different phase, even across repeated resets.
-    if (identity && g_haveLast && g_last == rangedaim::Firing) g_waitForNonFiringPhase = true;
+    if (g_haveLast && g_last == rangedaim::Firing) g_waitForNonFiringPhase = true;
     g_q.reset(gen,g_streamEpoch);g_haveLast=false;g_lastEpoch=scope;
     if(identity){g_lastSoul=nullptr;g_lastActor=nullptr;g_holderOk=false;g_aim={};}
 }
@@ -175,6 +178,8 @@ TestBackend g_test{};
 uint64_t now_ms(){return g_test.now();}
 uint64_t generation(){return g_test.generation();}
 uint64_t scope_epoch(){return g_test.epoch();}
+uint64_t life_edge(){return g_test.epoch();}
+uint64_t physical_world(){return g_test.generation();}
 bool gameplay(){return g_test.gameplay();}
 void* local_actor(uint32_t* eid){return g_test.actor(eid);}
 void* player_soul(){return g_test.soul();}
@@ -192,6 +197,8 @@ bool refresh_view() { return g_test.prepareView && g_test.prepareView(); }
 uint64_t now_ms(){return GetTickCount64();}
 uint64_t generation(){return wo216::lifecycle_generation();}
 uint64_t scope_epoch(){return p6::capture_epoch();}
+uint64_t life_edge(){return p4::life_edge_tick();}
+uint64_t physical_world(){return p5::physical_world();}
 bool gameplay(){return wo216::lifecycle_gameplay();}
 void* local_actor(uint32_t* eid){return motion::local_actor(eid);}
 void* player_soul(){return rttr::read_player_soul();}
@@ -242,6 +249,7 @@ void reset_for_tests(){std::lock_guard<std::mutex> lk(g_lock);g_on=false;g_reset
 rangedaim::Block sampled_aim(const void* actor) {
     if (!actor || actor != g_lastActor || g_q.generation != generation() ||
         !gameplay() || !g_on.load(std::memory_order_relaxed) || g_reset.load(std::memory_order_relaxed)) return {};
+    if (g_aim.observed && (life_edge() != g_aimLife || physical_world() != g_aimWorld)) return {};
     return g_aim;
 }
 
@@ -268,6 +276,7 @@ void tick() {
         g_lastActor = actor;
         g_lastSoul = ps;
     }
+    const auto life = life_edge(), world = physical_world();
     auto sample = step_of(actor);
     const uint8_t phase = sample.phase;
     c_reads.fetch_add(1);
@@ -298,8 +307,11 @@ void tick() {
     }
     uint32_t verifiedEid = 0;
     if(gen!=generation()||epoch!=scope_epoch()||actor!=local_actor(&verifiedEid)||eid!=verifiedEid||ps!=player_soul()){
+        if (phase == rangedaim::Firing) g_waitForNonFiringPhase = true;
         stream_reset(generation(),0,true);return;
     }
+    g_aimLife = life;
+    g_aimWorld = world;
     g_aim = draw;
     if (!newPhase) return;
     const uint8_t was=g_last;g_last=phase;g_haveLast=true;c_changes.fetch_add(1);
