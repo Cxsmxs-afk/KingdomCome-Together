@@ -252,11 +252,31 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
         Protocol.Wo216OpBrains when request.Length == 1 => [1, seq, request[0], 0, .. "decision_gate=armed story_gate=armed"u8],
         Protocol.Wo200OpConfig when request.Length == 7 => [1, seq, request[0], 0, request[1], request[2]],
         Protocol.Wo184OpSaveState when request.Length == 1 => [1, seq, request[0], 0, 1, 0, 0, (byte)(CanQuickSave ? 1 : 0)],
+        Protocol.Wo178OpSaveManual when request.Length == 20 && request[1] == 0xff && request[2] == 1 =>
+            ScopedManualSave(seq, request),
         Protocol.Wo178OpSaveManual when ManualSaveAdmitted is { } accept && request.Length >= 2 &&
             request.Length == 2 + request[1] => AcceptManualSave(seq, accept),
         Protocol.H21OpSnapshot when request.Length == 26 => ScopedSnapshot(seq, request[1..]),
         _ => [0, seq, request[0], (byte)PipeReason.UnknownCommand],
     };
+
+    private Guid? _saveAgent;
+    private byte[] ScopedManualSave(byte seq, ReadOnlySpan<byte> request)
+    {
+        var agent = new Guid(request[4..]);
+        byte result = 4;
+        if (agent != Guid.Empty && (_saveAgent == null || _saveAgent == agent))
+        {
+            if (request[3] == 0) result = 1;
+            if (request[3] == 1 && ManualSaveAdmitted is { } admit)
+            {
+                _saveAgent = agent;
+                admit();
+                result = 1;
+            }
+        }
+        return [1, seq, request[0], 0, 1, result];
+    }
 
     private static byte[] AcceptManualSave(byte seq, Action accept)
     {

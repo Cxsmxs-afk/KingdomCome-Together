@@ -511,6 +511,25 @@ public partial class GameBridge
             j.QuestScope = Wo137CaptureActionScope();
             if (!LoadSequenceEnabled || j.QuestScope.World == 0 || j.QuestScope.LoadGeneration == 0)
                 throw new InvalidDataException("Join requires a verified host world generation.");
+            // The engine probe may wait for Main. Keep the relay reader available for cancellation.
+            using (var proofDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct, j.QuestScope.RelayStop))
+            {
+                proofDeadline.CancelAfter(TimeSpan.FromSeconds(5));
+                try
+                {
+                    var probe = await _combat.Wo163Async(Protocol.Wo178OpSaveManual, JoinSaveAgentCommand(false), proofDeadline.Token,
+                        beforeWrite: () => ReferenceEquals(_hostJoin, j) && !ct.IsCancellationRequested && Wo137ActionCurrent(j.QuestScope));
+                    ct.ThrowIfCancellationRequested();
+                    if (!Wo137ActionCurrent(j.QuestScope) || probe is not { Ok: true, Payload: [1, 1] })
+                        throw new JoinSaveProofException(Wo137ActionCurrent(j.QuestScope) && probe is { Ok: true, Payload: [1, 4] }
+                            ? "previous-save-unresolved" : "save-proof-unconfirmed");
+                }
+                catch (Exception ex) when (ex is not JoinSaveProofException && !ct.IsCancellationRequested)
+                {
+                    Faults.ReportThrottled("join-save-agent-probe", ex);
+                    throw new JoinSaveProofException("save-proof-unconfirmed");
+                }
+            }
             byte[] selection = new byte[14];
             selection[0] = Protocol.JoinQuestSelected; selection[1] = Protocol.JoinQuestVersion;
             BinaryPrimitives.WriteUInt32LittleEndian(selection.AsSpan(2), j.QuestScope.World);
@@ -586,6 +605,8 @@ public partial class GameBridge
             j.QuestStart = await JoinQuestCutAsync(j, 0, dct);
             var save = await RequestWorldSaveCoreAsync("join", j, dct);
             dct.ThrowIfCancellationRequested();
+            if (j.QuestScope.PipeRevision != _combat.EdgeConnectionRevision)
+                throw new JoinSaveProofException("save-proof-unconfirmed");
             if (save is null) { abortReason = Protocol.JoinAbortSaveFailed; resumeReason = "failed"; Console.WriteLine($"MP-JOIN host: join 0x{j.JoinId:x8}: no world save -- abort"); return; }
             if (await JoinQuestCutAsync(j, 1, dct) != j.QuestStart)
                 throw new InvalidDataException("Quest changed during save; snapshot boundary is ambiguous.");
@@ -778,6 +799,14 @@ public partial class GameBridge
                 abortReason = Protocol.JoinAbortTimeout;
                 Console.WriteLine($"MP-JOIN host: join 0x{j.JoinId:x8}: safety timeout ({_joinTimeoutS} s paused) -- resuming");
             }
+        }
+        catch (JoinSaveProofException ex)
+        {
+            resumeReason = ex.Reason;
+            if (j.QuestScope.Relay is Stream relay && ReferenceEquals(_wo122Stream, relay) && !j.QuestScope.RelayStop.IsCancellationRequested)
+                await TryJoinControlAsync(() => WritePacketAsync(relay, JoinStatusCodec.Build(j.Joiner, j.JoinId,
+                    Protocol.JoinStateRefused, Protocol.JoinReasonId(resumeReason), 0), j.QuestScope.RelayStop), "join-save-refused");
+            Console.WriteLine($"MP-JOIN host: join 0x{j.JoinId:x8} refused: {resumeReason}");
         }
         catch (Exception ex)
         {
@@ -1151,11 +1180,12 @@ public partial class GameBridge
                 _joinOutId = 0;
                 SetJoinUi("refused", rs == "previous-save-unresolved"
                     ? "A previous host save could still finish. Restart the host game and agent before rejoining."
+                    : rs == "save-proof-unconfirmed" ? "The host could not confirm safe saving. Check that the host agent and game mod are the same build, then restart both."
                     : rs == "not-henry" ? "Your host is in a part of the story where you can't join yet." : $"Your host can't take a join right now ({rs}).");   // WO-125
                 break;
             case Protocol.JoinStateResumed:
                 // WO-124: a message this joiner already gave (no own save, a failed splice) stays.
-                if (rs != "ready" && _joinUiState is not ("no-save" or "failed" or "left")) SetJoinUi("aborted", $"The join ended ({rs}).");
+                if (rs != "ready" && _joinUiState is not ("no-save" or "failed" or "left" or "refused")) SetJoinUi("aborted", $"The join ended ({rs}).");
                 break;
         }
     }

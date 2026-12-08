@@ -7,6 +7,7 @@
 #include "wo178_rules.h"
 
 #include <windows.h>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -652,7 +653,10 @@ void trace_action(uint8_t cls, bool isPlayer, uint32_t npcEid) {
     if (g_traceActs.size() < 4096) g_traceActs.push_back(TraceAct{now_s(), cls, isPlayer, npcEid});
 }
 
-uint8_t save_manual(const char* why) {
+// WO-163 runs these two operations on Main. No release on Ready, pipe loss or idle.
+using JoinSaveAgent = std::array<uint8_t, 16>;
+static JoinSaveAgent joinSaveAgent{};
+static uint8_t request_manual(const char* why, const JoinSaveAgent* agent) {
     why = why && *why ? why : "?";
     if (!resolve_save()) {
         logf("WO178-SAVE result=not-armed why=%s reason=%s", why, g_saveWhy);
@@ -676,6 +680,8 @@ uint8_t save_manual(const char* why) {
         g_lastSave = std::string("refused:") + why;
         return 0;
     }
+    // Bind before crossing the asynchronous engine boundary, even if the reply is lost.
+    if (agent) joinSaveAgent = *agent;
     if (!fault::guarded(site, [&] { ok = g_initiate(mgr, kSaveTypeManual, -1, nullptr); })) {
         c_saveFault.fetch_add(1);
         logf("WO178-SAVE result=fault why=%s (InitiateSaveGame)", why);
@@ -695,6 +701,8 @@ uint8_t save_manual(const char* why) {
     g_lastSave = std::string("requested:") + why;
     return 1;
 }
+
+uint8_t save_manual(const char* why) { return request_manual(why, nullptr); }
 
 SaveState save_state() {
     SaveState s{false, false, false, false};
@@ -988,8 +996,23 @@ uint8_t handle(uint8_t op, const uint8_t* body, size_t len, uint8_t* out, size_t
             return wo163::kROk;
         }
         case kOpSaveManual: {
+            // Legacy reasons are at most 40 bytes. Extended frame: FF, version, verb, GUID.
+            if (len >= 2 && body[1] == 0xff) {
+                if (len != 20 || cap < 2 || body[2] != 1 || body[3] > 1) return wo163::kRBadRequest;
+                JoinSaveAgent agent{};
+                std::memcpy(agent.data(), body + 4, agent.size());
+                if (agent == JoinSaveAgent{}) return wo163::kRBadRequest;
+                out[0] = 1;
+                *outLen = 2;
+                if (joinSaveAgent != JoinSaveAgent{} && joinSaveAgent != agent) out[1] = 4;
+                else if (body[3] == 0) out[1] = 1; // admission query never binds
+                else out[1] = request_manual("world:scoped-join", &agent);
+                return wo163::kROk;
+            }
             if (len < 2 || len != static_cast<size_t>(2 + body[1]) || body[1] > 40 || cap < 2) return wo163::kRBadRequest;
             const std::string why(reinterpret_cast<const char*>(body + 2), body[1]);
+            if (why.rfind("j1:", 0) == 0 || why == "world:join")
+                return wo163::kRBadRequest;
             const uint8_t r = save_manual(why.c_str());
             out[0] = r;
             const int n = std::snprintf(reinterpret_cast<char*>(out + 1), cap - 1, "%s", r == 1 ? "requested" : r == 0 ? "refused" : r == 2 ? g_saveWhy : "fault");

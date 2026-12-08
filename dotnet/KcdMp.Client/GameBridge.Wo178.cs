@@ -171,13 +171,22 @@ public partial class GameBridge
 
     // ================================================================ Part 0: the schnapps save
 
+    // The bridge owns the in-memory abort fence, so replacing even that bridge must change identity.
+    private sealed class JoinSaveProofException(string reason) : IOException(reason)
+    {
+        public string Reason { get; } = reason;
+    }
+
+    private readonly Guid _joinSaveAgent = Guid.NewGuid();
+    private byte[] JoinSaveAgentCommand(bool save) => [0xff, 1, (byte)(save ? 1 : 0), .. _joinSaveAgent.ToByteArray()];
+
     private async Task Wo178SaveAsync(string why)
     {
         WorldSaveRequest? request = null;
         if (why.StartsWith("j1:", StringComparison.Ordinal))
         {
             request = Volatile.Read(ref _saveWaiter);
-            if (request == null || request.Ticket != why || !JoinSaveCurrent(request)) return;
+            if (request == null || request.Ticket != why || !JoinSaveCurrent(request) || Volatile.Read(ref request.Dispatch) != null) return;
         }
         else if (why == "world:join") return; // A join save needs its originating request.
         if (Interlocked.CompareExchange(ref _w178SaveBusy, 1, 0) != 0)
@@ -207,9 +216,19 @@ public partial class GameBridge
                     return true;
                 }
             }
-            try { r = await _combat.Wo163Async(Protocol.Wo178OpSaveManual, a,
+            try { r = await _combat.Wo163Async(Protocol.Wo178OpSaveManual, request == null ? a : JoinSaveAgentCommand(true),
                 request?.Stop ?? default, request == null ? null : Admit); } catch (Exception ex) { Console.WriteLine($"MP-W178 save why={why} not asked ({ex.GetType().Name})"); }
             byte res = r is { Ok: true, Payload.Length: >= 1 } x ? x.Payload[0] : (byte)255;
+            if (request != null)
+            {
+                res = r is { Ok: true, Payload: [1, var value] } ? value : (byte)255;
+                if (res is not (0 or 1 or 2))
+                {
+                    dispatch!.Accepted.TrySetResult(false);
+                    request.File.TrySetException(new JoinSaveProofException(res == 4 ? "previous-save-unresolved" : "save-proof-unconfirmed"));
+                    return;
+                }
+            }
             if (request?.Join is { } owner && res is 0 or 2)
             {
                 lock (_saveWaitGate)

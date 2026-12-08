@@ -212,7 +212,7 @@ public static partial class Protocol
         // WO-157
         "host-key",
         // WO-159: the host watches the prologue's cutscenes (arg = minutes left)
-        "prologue", "join-quest-version", "mounted", "mount-unreadable", "previous-save-unresolved",
+        "prologue", "join-quest-version", "mounted", "mount-unreadable", "previous-save-unresolved", "save-proof-unconfirmed",
     };
 
     public static byte JoinReasonId(string name)
