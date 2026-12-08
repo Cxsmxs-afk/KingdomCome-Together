@@ -83,3 +83,27 @@ Rejoin bleibt ein separates Paket mit neuer Sitzung, Bindung und leerer
 Befehlsliste. Für die spätere Story-Fixture auf einem eigenen Testsave einen
 regulären Dialog am Host beginnen und dessen angebotene Wahl über den
 vorhandenen Dialogpfad bestätigen. Host-Ergebnis und Gastanzeige getrennt erfassen.
+
+### Voraussetzung für die Steuerung über Standardpipes
+
+Der Rig-Aufruf in `tools/rig/scenarios.py` leitet die Ausgabe in das
+Szenariolog. Der Wrapper `tools/bothost/bot-joiner` vererbt die
+Standardstreams an AvatarPeer. Keiner dieser Aufrufe richtet für Companion
+ein eigenes Paar anonymer Steuerpipes mit Sitzungs- und Botlaufkennung ein.
+AvatarPeer weist umgeleitete Eingabe für Companion beim Start ausdrücklich
+ab. Eine umgeleitete Eingabe allein belegt keinen Start durch den Rig.
+
+Der Host-Adapter muss beim expliziten Testsitzungsstart beide Pipe-Enden
+dem einen Kindprozess zuordnen und Sitzung und Botlauf festlegen. Erst nach
+`VisibleAction.AwaitBind` und `companion.Begin(myId, entity)` kann das Kind
+die aktuelle Bindung für diesen Lauf zurückmelden. Jeder Auftrag referenziert
+Sitzung, Lauf, Bindung und eine innerhalb des Laufs steigende Befehls-ID.
+Zulässige Operationen sind Folgen, Ziel (lokal geprüfte Koordinate oder Here)
+und Halt. Die Bewegungsschleife prüft die Bindung vor Dispatch und ordnet die
+Quittung derselben Befehls-ID zu. Eine Positionssendung wird separat gemeldet.
+
+Der Host-Gate-Patch muss außerdem die Trennung von Protokollausgabe und
+normalen Konsolenlogs festlegen. Für EOF, verlorene Bindung, ersetzten Lauf
+und Überlast muss der Adapter ausstehende Bewegung verwerfen und neutral
+enden. Bis dieser Startvertrag vorliegt, bleibt die Terminalsteuerung der
+vorhandene Einstieg.
