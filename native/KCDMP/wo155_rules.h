@@ -18,6 +18,35 @@
 
 namespace kcdmp::wo155rules {
 
+// Main-thread diagnostic state. Each check is a stable literal returned by
+// capture_failure. Reconnects clear deduplication but retain the rolling budget.
+struct CaptureTraceBudget {
+    static constexpr size_t capacity = 16;
+    static constexpr uint64_t windowMs = 5000;
+    std::array<const char*, capacity> reasons{};
+    std::array<uint64_t, capacity> sentAt{};
+    size_t next = 0;
+    bool full = false;
+    uint64_t connection = 0;
+
+    bool admit(uint64_t now, uint64_t currentConnection, const char* reason) {
+        if (full && now - sentAt[next] < windowMs) return false;
+        if (connection != currentConnection) {
+            reasons.fill(nullptr);
+            connection = currentConnection;
+        }
+        for (size_t i = 0; i < capacity; ++i)
+            if (reasons[i] == reason && now - sentAt[i] < windowMs) return false;
+        reasons[next] = reason;
+        sentAt[next] = now;
+        if (++next == capacity) {
+            next = 0;
+            full = true;
+        }
+        return true;
+    }
+};
+
 // Native local-pipe notice 0x97. Times share the Windows boot clock with the
 // Agent. The native life and measurement identifier bind the observed event.
 struct Observation {

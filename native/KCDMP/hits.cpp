@@ -1334,11 +1334,10 @@ void tick() {
                     w.pvpRestoreIncomplete};
                 if (live && damage && !current) {
                     // Main-thread only. Keep the detailed line bounded during repeated drops.
-                    static uint64_t lastConnection = 0, nextReport = 0;
-                    if (scope.connection != lastConnection || measuredTick >= nextReport) {
-                        lastConnection = scope.connection;
-                        nextReport = measuredTick + 5000;
-                        trace.failedCheck = capture_failure(capture, w.eid, measuredTick, scope, load);
+                    static wo155rules::CaptureTraceBudget budget;
+                    const char* reason = capture_failure(capture, w.eid, measuredTick, scope, load);
+                    if (budget.admit(measuredTick, scope.connection, reason)) {
+                        trace.failedCheck = reason;
                         trace.captureProofSource = capture.source.proofSource;
                         trace.measuredProofSource = scope.proofSource;
                         trace.measuredProof = scope.proof != 0;

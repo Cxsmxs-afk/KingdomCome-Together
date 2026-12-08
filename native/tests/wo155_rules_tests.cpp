@@ -18,6 +18,24 @@ constexpr double kNever = -1e9;
 int wo155_rules_tests(int* passed) {
     HCHECK(kWindowS == 5.0, "the window is 5 s");
 
+    {
+        CaptureTraceBudget budget;
+        const char* proof = "local-proof-missing";
+        const char* life = "life-edge-changed";
+        HCHECK(budget.admit(100, 1, proof), "first reason is visible");
+        HCHECK(budget.admit(101, 1, life), "another reason is visible in the same window");
+        HCHECK(!budget.admit(5099, 1, proof), "same reason suppressed up to 4999 ms");
+        HCHECK(budget.admit(5100, 1, proof), "same reason allowed at exactly 5000 ms");
+        HCHECK(budget.admit(5100, 2, proof), "new connection can report the same reason");
+        HCHECK(!budget.admit(5100, 2, proof), "new connection deduplicates its own reason");
+
+        CaptureTraceBudget churn;
+        for (uint64_t connection = 1; connection <= 16; ++connection)
+            HCHECK(churn.admit(9000, connection, proof), "connection change within global budget");
+        HCHECK(!churn.admit(13999, 17, life), "even a new reason and connection cannot bypass the global cap");
+        HCHECK(churn.admit(14000, 17, life), "oldest global slot expires at exactly 5000 ms");
+    }
+
     const Observation capture{0x0807060504030201, 0x1817161514131211, 0x2827262524232221, 0x3837363534333231};
     const std::array<uint8_t, 46> expectedMelee{
         0xA1, 0xA2, 0xA3, 0xA4, 0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0x40, 0x00, 0x51,
