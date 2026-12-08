@@ -197,7 +197,11 @@ public class ClientHandler
 			_freeIds.Remove(client.Id);
 			_readyClients.Add(client);
 			client.AcceptHandshake(name, RosterMember(client.IdentityKey, name));
-			foreach (var old in superseded) old.MarkSuperseded();
+			foreach (var old in superseded)
+			{
+				old.MarkSuperseded();
+				ClearNpcClaimsLocked(old);
+			}
 			if (authority is { IsSuperseded: true })
 				DepartAuthority(authority, active - superseded.Count, "superseded");
 			foreach (var old in superseded)
@@ -224,7 +228,10 @@ public class ClientHandler
 			bool wasAuthority = _readyClients.Contains(client) && ReferenceEquals(PickAuthority(out _), client);
 			_clients.Remove(client);
 			if (_readyClients.Remove(client))
+			{
+				ClearNpcClaimsLocked(client);
 				_freeIds.Add(client.Id);
+			}
 			int remaining = _readyClients.Count(c => !c.IsSuperseded);
 			if (wasAuthority) DepartAuthority(client, remaining, "disconnect");
 			ForgetRetiredEarlyHost(client);
@@ -891,7 +898,7 @@ public class ClientHandler
 	// same shape as WO-66's rejection counters above. Interlocked for the
 	// same reason: read from the HTTP endpoint outside _lock. ContestedByNpc
 	// is the one per-NPC breakdown kept (guarded by _lock, not Interlocked --
-	// it is only ever touched from inside RouteNpcState/ClearNpcClaimsFor,
+	// it is only ever touched from inside RouteNpcState/ClearNpcClaimsLocked,
 	// which already hold it): grants/releases/reassignments happen routinely
 	// for any claim-using feature, but a contested claim is the rare, actually
 	// diagnostic event this WO exists to surface, so only it gets a per-NPC
@@ -964,6 +971,12 @@ public class ClientHandler
 	{
 		lock (_lock)
 		{
+			if (sender.IsSuperseded || !_readyClients.Contains(sender))
+			{
+				Interlocked.Increment(ref _rejectStaleOwner);
+				return NpcRoute.RejectStaleOwner;
+			}
+
 			// WO-90: names that are never shareable at all, checked FIRST so
 			// the packet mutates nothing -- no claim, no timestamp, no
 			// baseline (the WO-66 invariant). Deliberately ahead of the
@@ -1102,34 +1115,27 @@ public class ClientHandler
 		}
 	}
 
-	/// <summary>
-	/// Drops every claim <paramref name="client"/> holds -- called on
-	/// disconnect, so a dragger who vanishes mid-drag releases their bodies
-	/// immediately instead of wedging them until the timeout.
-	/// </summary>
-	public void ClearNpcClaimsFor(ClientSession client)
+	// Called under _lock before returning the wire ID to the pool.
+	private void ClearNpcClaimsLocked(ClientSession client)
 	{
-		lock (_lock)
+		var now = DateTime.UtcNow;
+		var mine = new List<string>();
+		foreach (var kv in _npcClaims)
+			if (kv.Value.OwnerId == client.Id) mine.Add(kv.Key);
+		foreach (var name in mine)
 		{
-			var now = DateTime.UtcNow;
-			var mine = new List<string>();
-			foreach (var kv in _npcClaims)
-				if (kv.Value.OwnerId == client.Id) mine.Add(kv.Key);
-			foreach (var name in mine)
-			{
-				var claim = _npcClaims[name];
-				_npcClaims.Remove(name);
-				_claimPackets.TryGetValue(name, out long pk);
-				_claimPackets.Remove(name);
-				_mutedLogged.Remove(name);
+			var claim = _npcClaims[name];
+			_npcClaims.Remove(name);
+			_claimPackets.TryGetValue(name, out long pk);
+			_claimPackets.Remove(name);
+			_mutedLogged.Remove(name);
 
-				if (_claimLifecycleLoggingEnabled)
-				{
-					_recentReleases[name] = (claim.OwnerId, claim.LastUtc);
-					Interlocked.Increment(ref _claimReleases);
-					_logger.Information("[CLAIM] released npc={Npc} owner={Owner} reason=disconnect heldForSec={HeldForSec:F1} packets={Packets}",
-						name, client.Id, (now - claim.GrantedUtc).TotalSeconds, pk);
-				}
+			if (_claimLifecycleLoggingEnabled)
+			{
+				_recentReleases[name] = (claim.OwnerId, claim.LastUtc);
+				Interlocked.Increment(ref _claimReleases);
+				_logger.Information("[CLAIM] released npc={Npc} owner={Owner} reason=disconnect heldForSec={HeldForSec:F1} packets={Packets}",
+					name, client.Id, (now - claim.GrantedUtc).TotalSeconds, pk);
 			}
 		}
 	}

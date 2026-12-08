@@ -85,10 +85,6 @@ public sealed class ClientSessionRunner
 			// session's one active-skip slot claimed until the timeout.
 			_clientHandler.ClearTimeSkipFor(client);
 
-			// WO-39: a dragger who vanishes mid-drag releases their
-			// claimed bodies now, not at the claim timeout.
-			_clientHandler.ClearNpcClaimsFor(client);
-
 			// WO-81: drop this session's cached position so a later
 			// reused byte Id cannot inherit a stale distance reading.
 			_clientHandler.ClearPlayerPositionFor(client);
