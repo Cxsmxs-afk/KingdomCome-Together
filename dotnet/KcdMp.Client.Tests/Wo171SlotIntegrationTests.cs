@@ -169,6 +169,7 @@ public class Wo171SlotIntegrationTests
             await (Task)Call(host, "Wo171SyncSlotsAsync")!;
             Assert.Equal(2, Slot(host, first.Id));
             Assert.Equal(3, Slot(host, second.Id));
+            Assert.True(((HashSet<byte>)Call(host, "W171LivePinOwners")!).SetEquals(new[] { first.Id, second.Id }));
 
             await using var returning = await ReplayPeer.ConnectAsync(relay.Port, "Henry", ct, otherAddress);
             Assert.NotEqual(second.Id, returning.Id);
@@ -177,6 +178,7 @@ public class Wo171SlotIntegrationTests
             await (Task)Call(host, "Wo171SyncSlotsAsync")!;
             Assert.Equal(2, Slot(host, first.Id));
             Assert.Equal(3, Slot(host, returning.Id));
+            Assert.True(((HashSet<byte>)Call(host, "W171LivePinOwners")!).SetEquals(new[] { first.Id, returning.Id }));
         }
         finally
         {

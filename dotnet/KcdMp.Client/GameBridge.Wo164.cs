@@ -728,8 +728,7 @@ public partial class GameBridge
         bool want = _w164PinOn && inSession;
         var fresh = new HashSet<byte>();
         // WO-166 M1: only a live peer has a pin, and one per partner (a crash-rejoin's old id is gone from the relay's set at once)
-        var keep = Wo166Rules.PinOwners(LivePartners(), _myGhostId, g => _ghostNames.TryGetValue(g, out var nm) ? nm : null,
-                                        g => _ghostLastPos.TryGetValue(g, out var gp) ? gp.AtUtc : DateTime.MinValue, DateTime.UtcNow);
+        var keep = W171LivePinOwners();
         if (want)
         {
             long nowMs = Environment.TickCount64;
@@ -750,6 +749,10 @@ public partial class GameBridge
             Console.WriteLine($"WO164-MAPMARK pin of player {g} removed ({(!_w164PinOn ? "mp_partner_marker off" : !inSession ? "not in a session" : !keep.Contains(g) ? "not a live partner (WO-166 M1)" : "no position for 10 s")})");
         }
     }
+
+    private HashSet<byte> W171LivePinOwners() =>
+        Wo166Rules.PinOwners(LivePartners(), _myGhostId, _peers.RosterMemberOf, g => _ghostNames.TryGetValue(g, out var nm) ? nm : null,
+                                        g => _ghostLastPos.TryGetValue(g, out var gp) ? gp.AtUtc : DateTime.MinValue);
 
     private long _w164TickN;
 

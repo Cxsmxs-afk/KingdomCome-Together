@@ -251,10 +251,10 @@ public class Wo166Tests
     {
         var names = new Dictionary<byte, string> { [1] = "Partner", [2] = "Partner", [3] = "Other" };
         var seen = new Dictionary<byte, DateTime> { [1] = new DateTime(2026, 1, 1, 0, 0, 0), [2] = new DateTime(2026, 1, 1, 0, 0, 5), [3] = new DateTime(2026, 1, 1) };
-        var keep = Wo166Rules.PinOwners(new byte[] { 0, 1, 2, 3 }, 0, g => names.TryGetValue(g, out var n) ? n : null,
-                                        g => seen.TryGetValue(g, out var t) ? t : DateTime.MinValue, DateTime.UtcNow);
+        var keep = Wo166Rules.PinOwners(new byte[] { 0, 1, 2, 3 }, 0, _ => Guid.Empty, g => names.TryGetValue(g, out var n) ? n : null,
+                                        g => seen.TryGetValue(g, out var t) ? t : DateTime.MinValue);
         Assert.Equal(new byte[] { 2, 3 }, keep.OrderBy(x => x).ToArray());     // the crash-rejoin's old id 1 loses to 2; never myself
-        var keep2 = Wo166Rules.PinOwners(new byte[] { 2 }, 0, g => names[g], g => seen[g], DateTime.UtcNow);
+        var keep2 = Wo166Rules.PinOwners(new byte[] { 2 }, 0, _ => Guid.Empty, g => names[g], g => seen[g]);
         Assert.Equal(new byte[] { 2 }, keep2.ToArray());                       // id 1 not live any more: no pin, whatever its position
     }
 

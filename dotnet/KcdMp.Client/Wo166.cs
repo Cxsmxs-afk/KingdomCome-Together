@@ -68,22 +68,24 @@ public static class Wo166Rules
 
     /// <summary>
     /// M1: the ghost ids that may carry a partner pin -- live peers only (the relay's own set: a crash-rejoin's old id leaves it at once),
-    /// never this machine, and one per partner: two live ids with the same name keep the one with the freshest position.
+    /// never this machine, and one per partner: overlapping ids for the same relay member keep the freshest position. Only peers without roster identity use the legacy name fallback.
     /// </summary>
-    public static HashSet<byte> PinOwners(IEnumerable<byte> livePeers, byte me, Func<byte, string?> nameOf, Func<byte, DateTime> seenAt, DateTime now)
+    public static HashSet<byte> PinOwners(IEnumerable<byte> livePeers, byte me, Func<byte, Guid> memberOf, Func<byte, string?> nameOf, Func<byte, DateTime> seenAt)
     {
-        var byName = new Dictionary<string, byte>(StringComparer.Ordinal);
+        var byIdentity = new Dictionary<(Guid Member, string? LegacyName), byte>();
         var keep = new HashSet<byte>();
         foreach (byte g in livePeers)
         {
             if (g == me) continue;
-            string? n = nameOf(g);
-            if (string.IsNullOrEmpty(n)) { keep.Add(g); continue; }
-            if (byName.TryGetValue(n, out byte other))
+            Guid member = memberOf(g);
+            string? n = member == Guid.Empty ? nameOf(g) : null;
+            if (member == Guid.Empty && string.IsNullOrEmpty(n)) { keep.Add(g); continue; }
+            var identity = (member, n);
+            if (byIdentity.TryGetValue(identity, out byte other))
             {
-                if (seenAt(g) > seenAt(other)) { keep.Remove(other); byName[n] = g; keep.Add(g); }
+                if (seenAt(g) > seenAt(other)) { keep.Remove(other); byIdentity[identity] = g; keep.Add(g); }
             }
-            else { byName[n] = g; keep.Add(g); }
+            else { byIdentity[identity] = g; keep.Add(g); }
         }
         return keep;
     }
