@@ -7702,10 +7702,33 @@ end
 
 -- This is the vitals presentation record. The partner figure's own health is
 -- intentionally untouched by the remote player's health/stamina packet.
-function KCD2MP_S3ReadVitals(tok, generation, ghost)
-    local v = s3BaselineWorld(generation) and KCD2MP.ghostHealth[ghost]
+function KCD2MP_S3ReadVitals(tok, generation, ghost, lease)
+    local v = KCD2MP.s3ReadableWorld(generation, lease) and KCD2MP.ghostHealth[ghost]
     local reply = v and string.format("%.1f %.1f %d", v.h, v.s, v.flags) or "unavailable"
     KCD2MP_EmitEvent("wo124_reply", tok .. " " .. reply)
+end
+
+-- A standing host's absolute presentation sample has no down/up edge to replay.
+-- Resolve the registered body again inside this game-thread call before using its existing writer.
+function KCD2MP_JoinBaselineVitals(tok, generation, ghost, lease, health, stamina)
+    local menu = KCD2MP.w154menu
+    local g = KCD2MP.ghosts[ghost]
+    local prior = KCD2MP.ghostHealth[ghost]
+    if type(lease) == "string" and lease ~= "" and KCD2MP.s3ReadableWorld(generation, lease)
+        and menu and menu.roleNow() == "joiner" and menu.sessionUp() and g and g.entityId and g.entity
+        and g.entity ~= player and not KCD2MP.ghostDead[ghost] and health > 0
+        and (not prior or (prior.flags == 0 and prior.h > 0)) then
+        local ok, live = pcall(System.GetEntity, g.entityId)
+        if ok and live == g.entity and live.id == g.entityId then
+            local visible, hidden = pcall(live.IsHidden, live)
+            if visible and (hidden == false or hidden == 0) then
+                KCD2MP_SetGhostHealth(ghost, health, stamina, 0)
+                KCD2MP_S3ReadVitals(tok, generation, ghost, lease)
+                return
+            end
+        end
+    end
+    KCD2MP_EmitEvent("wo124_reply", tok .. " unavailable")
 end
 
 -- on = true|false; ttlS = how long a hold may last unlifted (default 240 s:

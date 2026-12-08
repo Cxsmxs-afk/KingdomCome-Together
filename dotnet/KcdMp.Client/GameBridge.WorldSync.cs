@@ -306,6 +306,23 @@ public partial class GameBridge
                     ghost.X, ghost.Y, ghost.Z, ghost.RotZ, null, null, null)) return Refuse("ghost-pose-unconfirmed");
                 continue;
             }
+            if (section == WorldBaselineSection.Body && type == Protocol.PlayerStateDown)
+            {
+                if (data.Length != Protocol.PlayerStateDownPayloadLen || data[0] != permit.Request.Host ||
+                    data[0] == _myGhostId) return Refuse("vitals-source-unconfirmed");
+                float health = ReadFloat(data, 1), stamina = ReadFloat(data, 5);
+                if (!float.IsFinite(health) || !ReloadReconcile.VitalsClearDeathTag(health) ||
+                    !float.IsFinite(stamina) || (stamina < 0 && stamina != Protocol.UnknownStat) ||
+                    data[9] != 0 || (_w132PeerFlags.TryGetValue(data[0], out byte prior) && prior != 0))
+                    return Refuse("vitals-need-live-state-transition");
+                string args = FormattableString.Invariant(
+                    $"{generationArg},\"{data[0]}\",\"{lease}\",{health:F1},{stamina:F1}");
+                string observed = await AskModAsync("KCD2MP_JoinBaselineVitals", 800, args, ct, requireActiveLog: true);
+                if (!JoinImageCurrent(receiver, permit) ||
+                    observed != FormattableString.Invariant($"{health:F1} {stamina:F1} 0"))
+                    return Refuse("host-vitals-presentation-unconfirmed");
+                continue;
+            }
             if (section == WorldBaselineSection.Npc && type == Protocol.NpcStateDown &&
                 NpcCompact.TryReadDown(data, out _, out string name, out var npc) && NpcNamePattern.IsMatch(name))
             {
@@ -346,8 +363,9 @@ public partial class GameBridge
             else if (section == WorldBaselineSection.Weather && row.Kind == Protocol.W164Weather &&
                 config.WeatherSyncEnabled && (row.Profile != null || row.Rain.HasValue))
             {
-                if (row.Profile is { } profile && (!WeatherNamePattern.IsMatch(profile) ||
-                    await _combat.Wo151WeatherReadAsync(ct) is not { Count: > 0 } weather || weather.Name != profile)) return Refuse("weather-profile-unconfirmed");
+                // WO151 records entry to BlendToProfile before the engine call.
+                // Its process-wide last name cannot prove the loaded world's active profile.
+                if (row.Profile != null) return Refuse("weather-active-profile-readback-unavailable");
                 if (row.Rain is float expected)
                 {
                     if (!float.IsFinite(expected) || expected is < 0 or > 1) return Refuse("invalid-rain");
