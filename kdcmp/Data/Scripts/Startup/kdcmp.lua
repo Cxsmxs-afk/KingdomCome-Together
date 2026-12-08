@@ -29146,6 +29146,7 @@ do
         if action ~= "call" or activation ~= "press" or not W.whistle then return end
         local now = os.clock()
         if (now - W.whistleAt) < 1.5 then return end   -- one whistle per press, never a held key's stream
+        if KCD2MP.horseTrace then KCD2MP.horseTrace("local-call-press") end
         W.whistleAt = now
         W.whistleStats.sent = W.whistleStats.sent + 1
         KCD2MP_EmitEvent("w151_emote", "whistle")
@@ -29160,6 +29161,7 @@ do
         local ok = false
         if AudioUtils and AudioUtils.PlayAudioTrigger then ok = pcall(AudioUtils.PlayAudioTrigger, av, W.whistleTrigger) end
         if ok then W.whistleStats.played = W.whistleStats.played + 1 else W.whistleStats.failed = W.whistleStats.failed + 1 end
+        if KCD2MP.horseTrace then KCD2MP.horseTrace("remote-emote", src) end
         if KCD2MP_W160Whistle then pcall(KCD2MP_W160Whistle, src) end   -- WO-160 6: the host fetches the joiner's own horse
         if W.whistleStats.played + W.whistleStats.failed <= 10 then
             mp_log(string.format("WO151-WHISTLE ghost=%s %s at its avatar (%s)", tostring(src), ok and "played" or "FAILED", W.whistleTrigger))
@@ -38106,6 +38108,64 @@ do
         return count ~= nil
     end
     System.AddCCommand("mp_horse_tack_probe", "KCD2MP_W221HorseTackProbe(%line)", "Compare the horse binding and bag readout: mp_horse_tack_probe <horse>")
+    -- One local reference capture. IDs in these lines have meaning only on this machine.
+    function KCD2MP_W221HorseTrace(peer)
+        if KCD2MP.horseTrace then mp_log("WO221-TRACE busy"); return false end
+        peer = tostring(peer or "")
+        local ghost = KCD2MP.ghosts and KCD2MP.ghosts[peer]
+        local scope = KCD2MP.w136 and KCD2MP.w136.loadSequence
+        local role = KCD2MP.w137
+        if not (peer:match("^%d+$") and ghost and ghost.entity and player and scope and scope.enabled
+            and scope.phase == 5 and scope.flags == 0 and role and role.active and (role.host or role.joiner)) then
+            mp_log("WO221-TRACE unavailable: need active Play and current peer ghost"); return false
+        end
+        local avatar, rider, host = ghost.entity, player, role.host
+        local function current()
+            return KCD2MP.w136.loadSequence == scope and KCD2MP.w137.active and KCD2MP.w137.host == host
+                and rawequal(player, rider) and KCD2MP.ghosts[peer] == ghost and rawequal(ghost.entity, avatar)
+                and rawequal(System.GetEntity(avatar.id), avatar) and rawequal(System.GetEntity(rider.id), rider)
+        end
+        local count, events, last, lastPos = 0, 0, nil, nil
+        local function observe(event, source, parked)
+            if source and tostring(source) ~= peer then return end
+            if not current() then KCD2MP.horseTrace = nil; mp_log("WO221-TRACE end=scope-changed"); return end
+            if event ~= "sample" then
+                if events >= 16 then return end
+                events = events + 1
+            end
+            local id = rider.player:GetHorseId()
+            local horse = id and id ~= 0 and System.GetEntity(id) or nil
+            if horse and horse.class ~= "Horse" then horse = nil end
+            local seat = rider.human:IsMounted() and rider.human:GetHorse()
+            local mounted = seat and XGenAIModule.GetEntityByWUID(seat)
+            local pos = horse and horse:GetWorldPos()
+            local dist = "unknown"
+            if pos and lastPos and rawequal(last, horse) then
+                dist = string.format("%.2f", math.sqrt((pos.x-lastPos.x)^2+(pos.y-lastPos.y)^2+(pos.z-lastPos.z)^2))
+            end
+            mp_log(string.format("WO221-TRACE event=%s session=%s generation=%s rev=%s role=%s peer=%s slot=%s seat=%s same_slot=%s delta_m=%s park_target=%s",
+                event, tostring(scope.session), tostring(scope.generation), tostring(scope.revision), host and "host" or "guest", peer,
+                tostring(horse and horse.id or "-"), tostring(mounted and mounted.id or "-"), tostring(horse ~= nil and rawequal(last, horse)),
+                dist, tostring(parked and parked.id or "-")))
+            last, lastPos = horse, pos and {x=pos.x,y=pos.y,z=pos.z}
+        end
+        local function record(...)
+            local ok = pcall(observe, ...)
+            if not ok then KCD2MP.horseTrace = nil; mp_log("WO221-TRACE end=read-unavailable") end
+        end
+        KCD2MP.horseTrace = record
+        local function sample()
+            if KCD2MP.horseTrace ~= record then return end
+            record("sample")
+            count = count + 1
+            if KCD2MP.horseTrace ~= record then return end
+            if count >= 31 then KCD2MP.horseTrace = nil; mp_log("WO221-TRACE end=complete"); return end
+            Script.SetTimer(1000, sample)
+        end
+        sample()
+        return true
+    end
+    System.AddCCommand("mp_horse_call_trace", "KCD2MP_W221HorseTrace(%line)", "30s local slot/seat/whistle/parking observation: mp_horse_call_trace <peer ghost id>")
     -- B (host, every 10 s, asked by the agent): which shop each keeper near a player keeps. In the game a keeper keeps a shop only
     -- while its own state holds the "open shop" element (its brain takes it up with its work); a joiner's copies never do, so the
     -- host says it and the joiner's DLL opens the same shop with the copy (the shop's own call). The game's own script call reads it.
@@ -38216,12 +38276,13 @@ do
         local w = KCD2MP.w160
         if not (w and w.peerHorses) or not KCD2MP_W221On("own_horse") then return end
         W221.waiting = W221.waiting or {}
-        for _, name in pairs(w.peerHorses) do
+        for peer, name in pairs(w.peerHorses) do
             local e = nil
             pcall(function() e = System.GetEntityByName(name) end)
             if e and e.class == "Horse" and W221.waiting[name] ~= tostring(e.id) then
                 W221.waiting[name] = tostring(e.id)
                 pcall(function() KCD2MP_ModBrainCommand("wh_ai_PauseNPC " .. name) end)
+                if KCD2MP.horseTrace then KCD2MP.horseTrace("park-attempt", peer, e) end
                 mp_log("WO221-HORSE host: " .. name .. " waits where it is for its owner (its brain paused in this world)")
             end
         end
