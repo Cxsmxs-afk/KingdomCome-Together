@@ -42,6 +42,7 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
     public CombatPipe Pipe { get; }
     internal Task Completion => _serverLoop;
     public Func<int, string, bool>? SaveListed { get; set; }
+    public Action? ManualSaveAdmitted { get; set; }
     public bool CanQuickSave { get; init; } = true;
     public Action? BeforeCalendarArm { get; set; }
     public Action<string>? RequestScopedSnapshot { get; set; }
@@ -146,6 +147,7 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
         0x0C or 0x0D or 0x16 or 0x18 or 0x20 or 0x2C => (Result, [1, seq, 0]),
         0x1D when request.Length >= 3 && request.Length == 3 + request[2] => (0x8D, SaveList(seq, request)),
         0x1E => (0x8E, [1, seq, 1, 1, 1]),
+        0x23 when request is [13, 0 or 1 or 3, ..] && request.Length == 10 => (0x9D, ReplyBody(seq, 13, 4)),
         0x26 when request is [9] => (Wo140Reply, CalendarSnapshot(seq)),
         0x26 when request is [10, ..] && request.Length == 18 => (Wo140Reply, CalendarFollow(seq, request)),
         0x2A when request is [8, _, _, _] => (Wo151Reply, JoinHold(seq, request)),
@@ -250,9 +252,17 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
         Protocol.Wo216OpBrains when request.Length == 1 => [1, seq, request[0], 0, .. "decision_gate=armed story_gate=armed"u8],
         Protocol.Wo200OpConfig when request.Length == 7 => [1, seq, request[0], 0, request[1], request[2]],
         Protocol.Wo184OpSaveState when request.Length == 1 => [1, seq, request[0], 0, 1, 0, 0, (byte)(CanQuickSave ? 1 : 0)],
+        Protocol.Wo178OpSaveManual when ManualSaveAdmitted is { } accept && request.Length >= 2 &&
+            request.Length == 2 + request[1] => AcceptManualSave(seq, accept),
         Protocol.H21OpSnapshot when request.Length == 26 => ScopedSnapshot(seq, request[1..]),
         _ => [0, seq, request[0], (byte)PipeReason.UnknownCommand],
     };
+
+    private static byte[] AcceptManualSave(byte seq, Action accept)
+    {
+        accept();
+        return [1, seq, Protocol.Wo178OpSaveManual, 0, 1];
+    }
 
     private byte[] ScopedSnapshot(byte seq, ReadOnlySpan<byte> body)
     {

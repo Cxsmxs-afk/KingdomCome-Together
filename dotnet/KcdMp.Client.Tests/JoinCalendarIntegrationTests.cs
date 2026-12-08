@@ -174,10 +174,16 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
     private static Task RunBoundaryAsync(string host, string edge, bool hostLoss) =>
         RunAsync(host, host == "A" ? "B" : "A", dropFirstSnapshot: false, boundary: new(edge, hostLoss));
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task Cancelled_manual_save_and_ordinary_save_cannot_satisfy_next_join(bool oldFirst) =>
+        RunAsync("A", "B", false, oldSaveFirst: oldFirst);
+
     private static async Task RunAsync(string hostName, string guestName, bool dropFirstSnapshot, JoinProbe probe = JoinProbe.None,
         BoundaryProbe? boundary = null, int extraPeers = 0, bool pauseAfterJoin = false, bool? relayEofWorldRecovery = null,
         bool? homeProbe = null, bool failExitResponse = false, string? newerStart = null, F4Probe? f4 = null,
-        ITestOutputHelper? f4Output = null, bool usePhysicalSaveCadence = false)
+        ITestOutputHelper? f4Output = null, bool usePhysicalSaveCadence = false, bool? oldSaveFirst = null)
     {
         using var fixture = new SaveFixture();
         string? checkpointPath = probe == JoinProbe.LocalFresh ? fixture.RecordLocalCheckpoint() : null;
@@ -223,6 +229,8 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
         var host = CreateBridge(hostPeer.Id, true, hostLink, hostPipe.Pipe, hostGame.Transport, fixture.HostSaves, ct,
             worldSaveTime: usePhysicalSaveCadence ? TimeProvider.System : new CompletedSaveTime());
         var guest = CreateBridge(guestPeer.Id, false, guestLink, guestPipe.Pipe, guestGame.Transport, fixture.GuestSaves, ct, relay.Port);
+        int manualAdmissions = 0;
+        hostPipe.ManualSaveAdmitted = oldSaveFirst.HasValue ? () => Interlocked.Increment(ref manualAdmissions) : hostGame.PublishHostSave;
         guestGame.Transport.MainMenuShown += guestPipe.ObserveMainMenu;
         guestGame.DeferJoinFileRead = boundary?.Edge == "late-read";
         guestGame.DeferSaveLockReply = boundary?.Edge == "ready";
@@ -324,6 +332,33 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
             await InvokeAsync(guest, "SendJoinRequestAsync");
             uint joinId = Get<uint>(guest, "_joinOutId");
             Assert.NotEqual(0u, joinId);
+            if (oldSaveFirst is bool oldFirst)
+            {
+                await WaitAsync(() => Get<object?>(host, "_saveWaiter") is { } waiter &&
+                    GetVisible<object?>(waiter, "Dispatch") is { } dispatch &&
+                    GetVisible<TaskCompletionSource<bool>>(dispatch, "Accepted").Task is { IsCompletedSuccessfully: true, Result: true },
+                    "the native manual-save admission for A", ct);
+                hostGame.Emit("join_cancel", $"{joinId:x8}");
+                await WaitAsync(() => Get<object?>(host, "_hostJoin") == null && Get<uint>(guest, "_joinOutId") == 0,
+                    "A retired on both peers", ct);
+                await InvokeAsync(guest, "SendJoinRequestAsync");
+                await WaitAsync(() => Get<object?>(host, "_hostJoin") != null || Get<string>(guest, "_joinUiState") == "refused",
+                    "B reached host admission", ct);
+                foreach (int index in oldFirst ? new[] { 1, 2 } : new[] { 2, 1 })
+                {
+                    uint seq = Get<uint>(host, "_worldSavedSeq");
+                    string path = Path.Combine(fixture.HostSaves, "playline0", $"save{index:D3}.whs");
+                    File.WriteAllBytes(path + ".writing", fixture.MakeHostSave(index));
+                    File.Move(path + ".writing", path);
+                    await WaitAsync(() => Get<uint>(host, "_worldSavedSeq") > seq, "watcher observed " + path, ct);
+                }
+                await WaitAsync(() => Get<string>(guest, "_joinUiState") == "refused", "B explicitly refused", ct);
+                Assert.Contains("previous host save", Get<string>(guest, "_joinUiMessage"));
+                Assert.Equal(1, Volatile.Read(ref manualAdmissions));
+                Assert.False(atOffer.Task.IsCompleted);
+                Assert.Equal(0, guestGame.JoinLoadsIssued);
+                return;
+            }
             if (probe == JoinProbe.DeferredResumeRetry)
             {
                 await hostGame.Paused.WaitAsync(ct);

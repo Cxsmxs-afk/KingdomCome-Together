@@ -152,9 +152,28 @@ internal sealed class JoinCalendarTestEngine : IAsyncDisposable
         }
     }
 
+    public void PublishHostSave()
+    {
+        if (_hostSave is not { } hostSave) return;
+        int index = Interlocked.Increment(ref _saveIndex);
+        string path = Path.Combine(_saves, "playline0", FormattableString.Invariant($"save{index:D3}.whs"));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        byte[] bytes = hostSave(index);
+        if (_publishCompletedSave)
+        {
+            // Tell the accelerated settle clock about a save only after all
+            // bytes are present. The real watcher sees the finished rename.
+            string staging = path + ".writing";
+            File.WriteAllBytes(staging, bytes);
+            File.Move(staging, path);
+        }
+        else File.WriteAllBytes(path, bytes);
+        SaveWritten?.Invoke(path);
+    }
+
     private void ConsoleCommand(string command)
     {
-        var pause = Regex.Match(command, """KCD2MP_JoinTry\("([0-9a-f]{8})",""");
+        var pause = Regex.Match(command, """KCD2MP_(?:JoinTry|JoinMountPreflightV1)\("([0-9a-f]{8})",""");
         if (pause.Success)
         {
             lock (_logGate) _pauseJoin = pause.Groups[1].Value;
@@ -162,24 +181,11 @@ internal sealed class JoinCalendarTestEngine : IAsyncDisposable
             if (!WithholdPauseReply) Emit("join_try", $"{pause.Groups[1].Value} paused 0");
         }
 
-        if (_hostSave is { } hostSave &&
-            command.Contains("""KCD2MP_HostWorldSave("join",""", StringComparison.Ordinal))
-        {
-            int index = Interlocked.Increment(ref _saveIndex);
-            string path = Path.Combine(_saves, "playline0", FormattableString.Invariant($"save{index:D3}.whs"));
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            byte[] bytes = hostSave(index);
-            if (_publishCompletedSave)
-            {
-                // Tell the accelerated settle clock about a save only after all
-                // bytes are present. The real watcher sees the finished rename.
-                string staging = path + ".writing";
-                File.WriteAllBytes(staging, bytes);
-                File.Move(staging, path);
-            }
-            else File.WriteAllBytes(path, bytes);
-            SaveWritten?.Invoke(path);
-        }
+        var ticket = Regex.Match(command, """KCD2MP_JoinWorldSaveV1\("join", \d+, "([0-9a-f]{8})", "(j1:[0-9a-f]{32})", "\d+"\)""");
+        if (ticket.Success && ticket.Groups[1].Value == _pauseJoin)
+            Emit("w178_save", ticket.Groups[2].Value);
+
+        if (command.Contains("""KCD2MP_HostWorldSave("join",""", StringComparison.Ordinal)) PublishHostSave();
 
         var load = Regex.Match(command, """KCD2MP_Wo124LoadGame\(([0-4]),"(mpworld[0-9a-f]{8})","join-command"\)""");
         if (load.Success) AcceptLoad(load, joined: true);

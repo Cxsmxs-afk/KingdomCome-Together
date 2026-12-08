@@ -58,12 +58,16 @@ public partial class GameBridge
 
     private sealed record JoinResumeCheck(uint Token, TaskCompletionSource<bool> Reply);
     private int _joinResumeToken;
+    // A cancelled ManualSave has no file-level ticket. Ordinary save notifications
+    // cannot retire this fence. Restart the host game and agent together to recover.
+    private bool _abandonedJoinSave; // under _joinGate
 
     private sealed class HostJoin : IAsyncDisposable
     {
         private readonly object _lifetime = new();
         private Task _cancellation = Task.CompletedTask;
         private bool _closed;
+        public int PossibleManualSaves; // under _saveWaitGate
         public uint JoinId;
         public byte Joiner;
         public string Partner = "";
@@ -444,7 +448,8 @@ public partial class GameBridge
         {
             lock (_joinGate)
             {
-                if (_hostJoin is { } cur)
+                if (_abandonedJoinSave) refuse = "previous-save-unresolved";
+                else if (_hostJoin is { } cur)
                 {
                     if (cur.JoinId == joinId && cur.Joiner == joiner) return;   // a repeat of the one in progress
                     refuse = "another-join";
@@ -793,7 +798,19 @@ public partial class GameBridge
         try { await EndHostJoinAsync(j, reason, abortReason); }
         finally
         {
-            lock (_joinGate) if (ReferenceEquals(_hostJoin, j)) _hostJoin = null;
+            lock (_saveWaitGate)
+            lock (_joinGate)
+            {
+                if (ReferenceEquals(_hostJoin, j))
+                {
+                    if (reason != "ready" && j.PossibleManualSaves > 0)
+                    {
+                        _abandonedJoinSave = true;
+                        Console.WriteLine("MP-JOIN previous-save-unresolved: restart the host game and agent before another join.");
+                    }
+                    _hostJoin = null;
+                }
+            }
             j.DeadlineCts = null;
             try { await calendarStopped; }
             finally { await j.DisposeAsync(); }
@@ -1132,7 +1149,9 @@ public partial class GameBridge
             case Protocol.JoinStateWaitingReady: SetJoinUi("received", "World received. Loading..."); break;
             case Protocol.JoinStateRefused:
                 _joinOutId = 0;
-                SetJoinUi("refused", rs == "not-henry" ? "Your host is in a part of the story where you can't join yet." : $"Your host can't take a join right now ({rs}).");   // WO-125
+                SetJoinUi("refused", rs == "previous-save-unresolved"
+                    ? "A previous host save could still finish. Restart the host game and agent before rejoining."
+                    : rs == "not-henry" ? "Your host is in a part of the story where you can't join yet." : $"Your host can't take a join right now ({rs}).");   // WO-125
                 break;
             case Protocol.JoinStateResumed:
                 // WO-124: a message this joiner already gave (no own save, a failed splice) stays.

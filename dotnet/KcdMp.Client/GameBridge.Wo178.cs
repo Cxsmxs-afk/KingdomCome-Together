@@ -199,13 +199,28 @@ public partial class GameBridge
             var dispatch = request == null ? null : new SaveDispatch();
             bool Admit()
             {
-                if (request == null || !JoinSaveCurrent(request)) return false;
-                Volatile.Write(ref request.Dispatch, dispatch);
-                return true;
+                lock (_saveWaitGate)
+                {
+                    if (request?.Join is not { } join || !JoinSaveCurrent(request) || request.Dispatch != null) return false;
+                    Volatile.Write(ref request.Dispatch, dispatch);
+                    join.PossibleManualSaves++;
+                    return true;
+                }
             }
             try { r = await _combat.Wo163Async(Protocol.Wo178OpSaveManual, a,
                 request?.Stop ?? default, request == null ? null : Admit); } catch (Exception ex) { Console.WriteLine($"MP-W178 save why={why} not asked ({ex.GetType().Name})"); }
             byte res = r is { Ok: true, Payload.Length: >= 1 } x ? x.Payload[0] : (byte)255;
+            if (request?.Join is { } owner && res is 0 or 2)
+            {
+                lock (_saveWaitGate)
+                {
+                    if (ReferenceEquals(request.Dispatch, dispatch))
+                    {
+                        Volatile.Write(ref request.Dispatch, null);
+                        owner.PossibleManualSaves--;
+                    }
+                }
+            }
             dispatch?.Accepted.TrySetResult(res == 1);
             string word = Wo178Rules.SaveWord(res);
             Console.WriteLine($"MP-W178 save why={why} result={word} (the engine's ManualSave, no item used)");
