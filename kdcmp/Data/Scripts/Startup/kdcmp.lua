@@ -1070,8 +1070,9 @@ function KCD2MP_ApplyWeather(profile, blend)
     local ok, err = false
     if EnvironmentModule and EnvironmentModule.BlendTimeOfDay then
         ok, err = pcall(function()
-            EnvironmentModule.BlendTimeOfDay(profile, b, true)
+            return EnvironmentModule.BlendTimeOfDay(profile, b, true)
         end)
+        ok = ok and err ~= false
         -- WO-40 live battery: a blend<=1 is a SNAP request (late-join
         -- convergence); ForceImmediateWeatherUpdate is what actually applies
         -- it at once (rain 0 -> 0.82 within seconds, live-verified), while
@@ -1086,6 +1087,7 @@ function KCD2MP_ApplyWeather(profile, blend)
     end
     mp_log("ApplyWeather '" .. profile .. "' blend=" .. tostring(b)
         .. (ok and " (blending)" or (" FAILED: " .. tostring(err))))
+    return ok
 end
 
 -- Probe/manual override: mp_weather <profile> sets a profile locally (not
@@ -7638,6 +7640,32 @@ function KCD2MP.s3ReadableWorld(generation, lease)
         and KCD2MP_Wo124WhereNow and KCD2MP_Wo124WhereNow() == "world"
 end
 
+function KCD2MP_JoinWeatherBind(tok, generation, lease, host, world, scope)
+    local reply = "refused"
+    if KCD2MP.s3ReadableWorld(generation, lease) then
+        local q = KCD2MP.t3Input.questJoin
+        if q.host == host and q.world == world and (not q.weather or q.weather.scope == scope) then
+            q.weather = q.weather or { scope = scope, session = KCD2MP.w136.loadSequence.session, generation = generation }
+            reply = "bound"
+        end
+    end
+    KCD2MP_EmitEvent("wo124_reply", tok .. " " .. reply)
+end
+
+function KCD2MP_JoinWeatherCall(tok, generation, scope, revision, profile, blend)
+    local p, menu = KCD2MP.joinWeather, KCD2MP.w154menu
+    local reply = "refused"
+    if p and p.scope == scope and p.generation == generation and s3BaselineWorld(generation)
+        and p.session == KCD2MP.w136.loadSequence.session and menu and menu.sessionUp() and menu.roleNow() == "joiner"
+        and (not p.revision or revision >= p.revision) then
+        if p.revision ~= revision then p.called = false end
+        p.revision = revision
+        p.called = p.called or KCD2MP_ApplyWeather(profile, blend)
+        if p.called then reply = "writer-returned" end
+    end
+    KCD2MP_EmitEvent("wo124_reply", tok .. " " .. reply)
+end
+
 function KCD2MP_S3ReadBody(tok, generation, kind, name, lease)
     local reply = "unavailable"
     if KCD2MP.s3ReadableWorld(generation, lease) then
@@ -7798,6 +7826,7 @@ function KCD2MP_LoadSequence(session, revision, generation, phase, flags)
         w.loadSequenceRetired = retired
     end
     local fresh = not prior or prior.session ~= session or prior.generation ~= generation
+    if fresh or phase == 0 or phase == 6 or phase == 7 or flags ~= 0 then KCD2MP.joinWeather = nil end
     if KCD2MP.joinFigure and (fresh or phase == 0 or phase == 6 or phase == 7) then KCD2MP_RetireJoinFigure() end
     w.loadSequence = { enabled = phase ~= 7, session = session, revision = revision, generation = generation, phase = phase, flags = flags }
     if fresh then w.queue, w.queueN = {}, 0 end
@@ -40196,6 +40225,7 @@ do
             local ok, accepted = pcall(KCD2MP_T3InputWrite, "quest-join", lease, "no_input", true)
             local row = I.rows.no_input
             if ok and accepted ~= false and row and row.owner == "quest-join" and row.lease == lease then
+                KCD2MP.joinWeather = nil
                 I.questJoin = { lease = lease, gen = I.generation, untilAt = os.clock() + 180, host = host, world = world, origin = {} }
                 status = "held"
                 pcall(KCD2MP_ShowInteractionMsg, "Synchronizing the host world and quests...")
@@ -40206,6 +40236,8 @@ do
                 if accepted and KCD2MP_JoinFigureCurrent(f) then f.accepted = true
                 else KCD2MP_RetireJoinFigure() end
             end
+            KCD2MP.joinWeather = accepted and I.questJoin.weather or nil
+            if KCD2MP.joinWeather then pcall(KCD2MP_ShowInteractionMsg, "Joined. Host weather profile pending.") end
             pcall(KCD2MP_T3InputWrite, "quest-join", lease, "no_input", false)
             I.questJoin = nil
         end

@@ -399,9 +399,27 @@ public partial class GameBridge
             else if (section == WorldBaselineSection.Weather && row.Kind == Protocol.W164Weather &&
                 config.WeatherSyncEnabled && (row.Profile != null || row.Rain.HasValue))
             {
-                // WO151 records entry to BlendToProfile before the engine call.
-                // Its process-wide last name cannot prove the loaded world's active profile.
-                if (row.Profile != null) return Refuse("weather-active-profile-readback-unavailable");
+                // Only the profile name crosses into Play. Rain still requires engine readback here.
+                if (row.Profile is { } profile)
+                {
+                    if (!WeatherNamePattern.IsMatch(profile)) return Refuse("invalid-weather-profile");
+                    var request = permit.Request;
+                    string scope = $"wp1-{lease}-{receiver.Scope.HostWorld:X8}-{permit.Snapshot:X8}-{Convert.ToHexString(permit.Digest)}";
+                    lock (request.WeatherGate)
+                    {
+                        // An older relay may carry contradicting names without cross-channel order.
+                        if (request.WeatherRevision == 0 && request.WeatherProfile is { } previous && previous != profile)
+                            return Refuse("ambiguous-weather-profile-order");
+                        if (request.WeatherRevision == 0) { request.WeatherProfile = profile; request.WeatherBlend = row.Blend; }
+                        if (request.WeatherScope == null) request.WeatherLife = T3SideLease().Token;
+                        if (request.WeatherLife.IsCancellationRequested) return Refuse("weather-handoff-retired");
+                        request.WeatherScope = scope;
+                    }
+                    string args = $"{generationArg},\"{lease}\",\"{request.Host}\",\"{receiver.Scope.HostWorld:X8}\",\"{scope}\"";
+                    if (await AskModAsync("KCD2MP_JoinWeatherBind", 800, args, ct, requireActiveLog: true) != "bound" ||
+                        !JoinImageCurrent(receiver, permit)) return Refuse("weather-handoff-unbound");
+                    LoadSequenceWeather(profile, "pending-play");
+                }
                 if (row.Rain is float expected)
                 {
                     if (!float.IsFinite(expected) || expected is < 0 or > 1) return Refuse("invalid-rain");

@@ -4847,6 +4847,13 @@ public partial class GameBridge(ClientConfig config)
                 WorldReconnectObserveAtRead(presentationSession, type, payload);
                 if (Wo206TakeAtRead(type, payload)) continue;   // WO-206 E: an epoch is known from the frame it arrives in, never behind the queue
                 uint stamp = Wo206StampAtRead(payload);         // WO-206 E: the world epoch this frame was sent under
+                if (type == Protocol.JoinStatusDown && payload.Length >= 1 + Protocol.JoinHeaderLen + 46 &&
+                    payload[1 + Protocol.JoinHeaderLen] == Protocol.JoinQuestManifest &&
+                    payload[2 + Protocol.JoinHeaderLen] == Protocol.JoinQuestVersion &&
+                    Volatile.Read(ref _joinCalendarRequest) is { } cut && ReferenceEquals(stream, cut.Link) &&
+                    payload[0] == cut.Host && payload[1] == _myGhostId &&
+                    BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(2)) == cut.JoinId)
+                    cut.WeatherCutWorld = BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(1 + Protocol.JoinHeaderLen + 6));
                 QuestOrderAtRead(type, payload, stream, stamp);
                 var inFrame = new InFrame(type, payload, arrival, stamp)
                 {

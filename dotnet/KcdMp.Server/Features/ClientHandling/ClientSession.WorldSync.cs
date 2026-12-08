@@ -44,8 +44,12 @@ public partial class ClientSession
             if (_joinCut != null && digest.AsSpan().SequenceEqual(_joinCut.Digest)) return;
             _joinCut = null;
             if (!_worldSyncFull && _worldImage.Count(p => p.Key.Section == WorldBaselineSection.Loot) == _worldLedgerParts)
-                _joinCut = new(digest, _worldImage.OrderBy(p => p.Key.Key, StringComparer.Ordinal)
-                    .Select(p => (p.Key.Section, p.Value.Payload)).ToArray());
+            {
+                var weather = MergeRecoveryWeather(_worldImage.Where(p => p.Key.Section == WorldBaselineSection.Weather)
+                    .Select(p => p.Value).OrderBy(row => row.ArrivalOrder).ToArray());
+                _joinCut = new(digest, _worldImage.Where(p => p.Key.Section != WorldBaselineSection.Weather).OrderBy(p => p.Key.Key, StringComparer.Ordinal)
+                    .Select(p => (p.Key.Section, p.Value.Payload)).Concat(weather.Select(row => (WorldBaselineSection.Weather, row.Payload))).ToArray());
+            }
         }
     }
 

@@ -54,6 +54,24 @@ public partial class GameBridge
         {
             if (!config.WeatherSyncEnabled) return true;
             RememberRecoveryWeather(frame, message);
+            var request = Volatile.Read(ref _worldReceiver)?.Permit?.Request ?? Volatile.Read(ref _joinCalendarRequest);
+            if (message.Profile is { } live && request != null && request.WeatherCutWorld != 0 &&
+                request.Host == message.Source && ReferenceEquals(request.Link, _w213Stream) &&
+                frame.Stamp == request.WeatherCutWorld && WeatherNamePattern.IsMatch(live))
+            {
+                lock (request.WeatherGate)
+                {
+                    if (request.WeatherProfile != live || request.WeatherRevision == 0)
+                    {
+                        request.WeatherRevision++;
+                        request.WeatherProfile = live;
+                        request.WeatherBlend = message.Blend;
+                        request.WeatherAttempts = 0;
+                        request.WeatherNextAttempt = 0;
+                        request.WeatherFinished = request.WeatherWriterReturned = false;
+                    }
+                }
+            }
             _t3SideChannels.Put(T3Weather, new(message.Source, message.Rain, message.Profile, message.Blend), lease);
             if (!LoadSequenceWritable && message.Profile is { } profile) LoadSequenceWeather(profile, "deferred");
         }
@@ -64,6 +82,12 @@ public partial class GameBridge
     private async Task T3DrainSideChannels(CancellationToken ct)
     {
         using var caller = ProcessorFrameScope.Link(ct);
+        var receiver = Volatile.Read(ref _worldReceiver);
+        var permit = receiver?.Permit;
+        bool boundWeather = receiver != null && permit != null && Volatile.Read(ref permit.Request.WeatherScope) != null &&
+            WorldSyncCurrent(receiver) && !receiver.Failed && !permit.Request.WeatherLife.IsCancellationRequested && T3SideSource(permit.Request.Host);
+        if (boundWeather && T3SideReady && permit!.Join.Phase == "in")
+            await DrainJoinWeatherAsync(receiver!, permit, ct);
         foreach (var work in _t3SideChannels.Take(_w206.World, Environment.TickCount64, T3SideWorldWritable))
         {
             using var context = new T3SideContext(this, work.Lease);
@@ -71,6 +95,7 @@ public partial class GameBridge
             using var scope = ProcessorFrameScope.Link(linked.Token);
             T3SideGuard(work.Lease, true);
             var value = work.Value;
+            if (boundWeather && value.Profile != null) value = value with { Profile = null };
             if (work.Kind == T3Clock && value.Calendar is { } calendar)
             {
                 if (!HostCalendarOwned) await ResumeHostCalendarAsync(calendar, value.CalendarGeneration);
@@ -89,19 +114,75 @@ public partial class GameBridge
         }
     }
 
-    private async Task T3ApplyWeatherProfileAsync(string profile, ushort blendSec)
+    private async Task DrainJoinWeatherAsync(WorldSyncReceiver receiver, JoinImagePermit permit, CancellationToken ct)
+    {
+        var request = permit.Request;
+        long revision;
+        string profile;
+        ushort blend;
+        int attempt;
+        lock (request.WeatherGate)
+        {
+            if (request.WeatherFinished || request.WeatherAttempts >= 3 || request.WeatherProfile == null ||
+                Environment.TickCount64 < request.WeatherNextAttempt) return;
+            revision = request.WeatherRevision;
+            profile = request.WeatherProfile;
+            blend = request.WeatherBlend;
+            attempt = ++request.WeatherAttempts;
+            request.WeatherNextAttempt = Environment.TickCount64 + 2000;
+        }
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, receiver.Stop.Token, T3SideLease().Token);
+        bool Current() => !request.WeatherLife.IsCancellationRequested && !stop.IsCancellationRequested && WorldSyncCurrent(receiver) && !receiver.Failed &&
+            ReferenceEquals(receiver.Permit, permit) && ReferenceEquals(_w213Stream, request.Link) &&
+            T3SideReady && T3SideSource(request.Host) && permit.Join.Phase == "in" &&
+            Interlocked.Read(ref request.WeatherRevision) == revision;
+        if (!Current()) return;
+        bool called = false;
+        try
+        {
+            await Wo151OnHostWeatherAsync(profile);
+            if (!Current() || _w151WeatherGate != profile) return;
+            called = await T3ApplyWeatherProfileAsync(profile, blend, request.WeatherScope, receiver.Scope.Generation, revision, stop.Token);
+        }
+        finally
+        {
+            lock (request.WeatherGate)
+            {
+                if (revision == request.WeatherRevision)
+                {
+                    request.WeatherWriterReturned = called;
+                    request.WeatherFinished = called || attempt == 3;
+                    if (!called && attempt == 3 && Current() && _joinUiState == "in")
+                        SetJoinUi("in", "Host weather profile delayed. The blend request could not be confirmed.", showForMs: 15000);
+                    LoadSequenceWeather(profile, called ? "writer-returned" : attempt == 3 ? "writer-unconfirmed" : "retry-pending");
+                }
+            }
+        }
+    }
+
+    private async Task<bool> T3ApplyWeatherProfileAsync(string profile, ushort blendSec, string? joinScope = null,
+        ulong generation = 0, long revision = 0, CancellationToken ct = default)
     {
         ProcessorFrameScope.ThrowIfAbandoned();
         var lease = T3SideLease();
         T3SideGuard(lease);
-        if (!WeatherNamePattern.IsMatch(profile)) return;
+        if (!WeatherNamePattern.IsMatch(profile)) return false;
         if (!T3SideReady)
         {
+            if (joinScope != null) return false;
             _t3SideChannels.Put(T3WeatherProfile, new(0, Profile: profile, Blend: blendSec), lease);
             LoadSequenceWeather(profile, "deferred");
-            T3Increment("deferred_sidechannel"); return;
+            T3Increment("deferred_sidechannel"); return false;
         }
-        if (profile == _lastAppliedWeatherProfile) return;
+        if (joinScope != null)
+        {
+            string args = FormattableString.Invariant($"\"{generation}\",\"{joinScope}\",\"{revision:X16}\",\"{profile}\",{blendSec}");
+            if (await AskModAsync("KCD2MP_JoinWeatherCall", 700, args, ct, requireActiveLog: true) != "writer-returned") return false;
+            T3SideGuard(lease, true);
+            _lastAppliedWeatherProfile = profile;
+            return true;
+        }
+        if (profile == _lastAppliedWeatherProfile) return true;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ProcessorFrameScope.CurrentToken, lease.Token);
         using var scope = ProcessorFrameScope.Link(linked.Token);
         T3SideGuard(lease, true);
@@ -111,5 +192,6 @@ public partial class GameBridge
         _lastAppliedWeatherProfile = profile;
         LoadSequenceWeather(profile, "applied");
         Console.WriteLine($"[weather] applied profile '{profile}' blend={blendSec}");
+        return true;
     }
 }

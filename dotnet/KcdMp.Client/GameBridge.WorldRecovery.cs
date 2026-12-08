@@ -126,8 +126,15 @@ public partial class GameBridge
     private bool RecoveryWeatherStillCurrent(InFrame frame)
     {
         var latest = Volatile.Read(ref _worldRecoveryWeather);
-        if (latest is null || latest.Scope != new WorldSyncScope(frame.Stamp, frame.LoadGeneration)) return true;
         if (!T3SideChannelFrame.TryDecode(frame.Type, frame.Payload, WeatherBlendSeconds, out var row)) return false;
+        // A repair has no newer live-profile revision. It cannot overtake this join's writer.
+        if (row.Profile != null && _worldReceiver?.Permit?.Request is { WeatherScope: not null } join)
+        {
+            lock (join.WeatherGate)
+                if (!join.WeatherWriterReturned || join.WeatherLife.IsCancellationRequested || join.WeatherProfile != row.Profile)
+                    return false;
+        }
+        if (latest is null || latest.Scope != new WorldSyncScope(frame.Stamp, frame.LoadGeneration)) return true;
         return (latest.Profile is null || row.Profile is null || latest.Profile == row.Profile) &&
             (latest.Rain is not float currentRain || row.Rain is not float proposedRain ||
                 Math.Abs(currentRain - proposedRain) <= 0.08);

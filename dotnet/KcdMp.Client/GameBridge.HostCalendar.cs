@@ -17,6 +17,15 @@ public partial class GameBridge
         public volatile bool QuestVersionSelected, RequiresRelayBaseline;
         public WorldSyncReceiver? JoinBaseline;
         public volatile bool ConflictingQuestManifest;
+        // The request is unique to this join, stream and host. Revision zero is the frozen cut.
+        public readonly object WeatherGate = new();
+        public string? WeatherScope, WeatherProfile;
+        public volatile uint WeatherCutWorld;
+        public CancellationToken WeatherLife;
+        public ushort WeatherBlend;
+        public long WeatherRevision, WeatherNextAttempt;
+        public int WeatherAttempts;
+        public bool WeatherFinished, WeatherWriterReturned;
         public uint QuestHostWorld;
         public ulong QuestHostGeneration;
         public readonly TaskCompletionSource<byte[]> QuestManifest = new(TaskCreationOptions.RunContinuationsAsynchronously);
