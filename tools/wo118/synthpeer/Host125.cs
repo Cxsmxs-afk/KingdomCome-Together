@@ -113,6 +113,9 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text;
 using System.Threading.Channels;
 using KcdMp.Client;
@@ -157,6 +160,29 @@ static class Host125
         Protocol.TrySplitJoinDown(p, out byte src, out _, out uint jid, out var body) ? (src, jid, body.ToArray()) : null;
 
     static string Tag(World w) => w.Seed is uint s ? WhsSave.SeedTag(s) : "-";
+    // External capture for a disposable save. Never derive a quest change from a path/name.
+    private sealed record ReverseCapture([property: JsonRequired] string SaveSha256, [property: JsonRequired] long WorldTimeMs,
+        [property: JsonRequired] float Rain, [property: JsonRequired] uint Start, [property: JsonRequired] string RowHex)
+    {
+        public byte[] Manifest(uint join, uint save, byte[] md5, bool omitRequired)
+        {
+            var raw = Convert.FromHexString(RowHex);
+            uint end = checked(Start + 1);
+            if (raw.Length > 600 || !QuestChange.TryParse(raw, out var row) || row.Seq != end ||
+                !row.OldOk || !row.NewOk || row.Old == row.New || row.Port.Length == 0 ||
+                !Wo137Text.IsPortOrDash(row.Port) || row.QuestLen > row.Path.Length ||
+                Wo137Rules.HostSendVeto(row) != null)
+                throw new InvalidDataException("Invalid recorded quest transition.");
+            using var buffer = new MemoryStream();
+            using var writer = new BinaryWriter(buffer);
+            writer.Write(Protocol.JoinQuestManifest); writer.Write(Protocol.JoinQuestVersion);
+            writer.Write(join); writer.Write(BotWorld); writer.Write(save); writer.Write(1UL);
+            writer.Write(Start); writer.Write(end); writer.Write(md5);
+            if (!omitRequired) { writer.Write((ushort)raw.Length); writer.Write(raw); }
+            return buffer.ToArray();
+        }
+    }
+
     private const uint BotWorld = 1;
     static uint _hitVerdictId;   // WO-161: the host's hit numbering (hverdict)
     private sealed record RunningCalendar(BotHostSessions.Join Scope, long WorldMs, double Start);
@@ -203,6 +229,21 @@ static class Host125
         var qstate = new System.Collections.Concurrent.ConcurrentDictionary<string, (int Val, string Port, int QuestLen)>(StringComparer.Ordinal);   // WO-137: this host's States
         var leashSeen = new Dictionary<byte, LeashState>();   // WO-114: the last LeashState per joiner
         var world = Load(bot?.Save ?? Arg(a, "--join-host125", ""), Arg(a, "--reseed", ""));
+        ReverseCapture? capture = null;
+        bool omitRequired = false;
+        if (bot?.LoadWeather != null)
+        {
+            var path = Environment.GetEnvironmentVariable("KCT_T4_REVERSE_CAPTURE")
+                ?? throw new InvalidDataException("Reverse V1 requires a disposable save and its quest capture.");
+            capture = JsonSerializer.Deserialize<ReverseCapture>(File.ReadAllText(path))
+                ?? throw new InvalidDataException("Missing reverse V1 capture.");
+            if (!Convert.ToHexString(SHA256.HashData(world.Bytes)).Equals(capture.SaveSha256, StringComparison.OrdinalIgnoreCase)
+                || bot.WorldTimeMs != capture.WorldTimeMs || !float.IsFinite(capture.Rain) || capture.Rain is < 0 or > 1)
+                throw new InvalidDataException("Reverse capture save/calendar mismatch.");
+            _ = capture.Manifest(1, 1, Convert.FromHexString(world.Md5), false); // validate before accepting connections
+            omitRequired = Environment.GetEnvironmentVariable("KCT_T4_OMIT_REQUIRED") == "1";
+        }
+
         if (bot is not null && (!world.Henry || world.Seed is null))
         {
             Say("BOT-T4 role=host refused=save_requires_henry_and_seed");
@@ -406,7 +447,7 @@ static class Host125
             catch { }
         });
         // control file
-        var joinQ = Channel.CreateUnbounded<(byte Joiner, uint JoinId, BotHostSessions.Peer? Peer)>();
+        var joinQ = Channel.CreateUnbounded<(byte Joiner, uint JoinId, BotHostSessions.Peer? Peer, bool V1)>();
         var joinMsgs = Channel.CreateUnbounded<(byte Source, uint JoinId, byte Type, byte[] Body, BotHostSessions.Peer? Peer)>();
         _ = Task.Run(async () =>
         {
@@ -1094,7 +1135,7 @@ static class Host125
         // joins, one at a time
         _ = Task.Run(async () =>
         {
-            await foreach (var (joiner, joinId, peer) in joinQ.Reader.ReadAllAsync(hard.Token))
+            await foreach (var (joiner, joinId, peer, v1) in joinQ.Reader.ReadAllAsync(hard.Token))
             {
                 var scope = peer is not null ? botSessions!.Begin(peer, joinId) : null;
                 if (botSessions is not null && scope is null) continue;
@@ -1114,6 +1155,17 @@ static class Host125
                     }
                     double tr = Clock.Elapsed.TotalSeconds;
                     if (bot is not null) await SendBotEpoch(joiner, transferToken);
+                    byte[]? receipt = null;
+                    if (capture != null)
+                    {
+                        if (!v1 || scope == null) { await Send(WorldReceiver.BuildAbort(joiner, joinId, Protocol.JoinAbortProtocol)); continue; }
+                        byte[] selection = new byte[14];
+                        selection[0] = Protocol.JoinQuestSelected; selection[1] = Protocol.JoinQuestVersion;
+                        BinaryPrimitives.WriteUInt32LittleEndian(selection.AsSpan(2), BotWorld);
+                        BinaryPrimitives.WriteUInt64LittleEndian(selection.AsSpan(6), 1);
+                        if (!await W(Protocol.BuildJoinUp(Protocol.JoinStatusUp, joiner, joinId, selection), transferToken,
+                                () => botSessions!.IsPending(scope))) continue;
+                    }
                     await Send(JoinStatusCodec.Build(joiner, joinId, Protocol.JoinStatePaused, 0, 0));
                     await Send(JoinStatusCodec.Build(joiner, joinId, Protocol.JoinStateSaving, 0, 0));
                     if (bot is not null) await Send(BotHostCalendar.Frozen(joiner, joinId, bot.WorldTimeMs));
@@ -1166,6 +1218,17 @@ static class Host125
                                 // Repeat the bootstrap while still frozen. The joiner
                                 // may have cleared its clock when applying the epoch.
                                 if (bot is not null) await Send(BotHostCalendar.Frozen(joiner, joinId, bot.WorldTimeMs));
+                                if (capture != null && scope != null)
+                                {
+                                    var rain = new LootMsg(Protocol.W164Weather, 0, W164Text.Weather(capture.Rain, bot!.LoadWeather!));
+                                    if (!await W(rain.BuildUp(Protocol.W164Up, joiner), transferToken,
+                                            () => botSessions!.IsPending(scope))) { end = "scope_lost"; break; }
+                                    var manifest = capture.Manifest(joinId, tx.Offer.WorldSavedSeq, tx.Offer.Md5, omitRequired);
+                                    if (!await W(Protocol.BuildJoinUp(Protocol.JoinStatusUp, joiner, joinId, manifest),
+                                            transferToken, () => botSessions!.IsPending(scope))) { end = "scope_lost"; break; }
+                                    if (!omitRequired) receipt = [Protocol.JoinQuestManifest, Protocol.JoinQuestVersion, .. SHA256.HashData(manifest)];
+                                    Say($"BOT-T4 role=host manifest={(omitRequired ? "missing-row" : "complete")} join=0x{joinId:x8} peer={joiner} world={BotWorld}");
+                                }
                                 await Send(JoinStatusCodec.Build(joiner, joinId, Protocol.JoinStateWaitingReady, 0, 0));
                                 if (scope is not null && bot?.LoadWeather is { } profile &&
                                     await W(WeatherPacket(profile, 0), transferToken, () => botSessions!.IsPending(scope)))
@@ -1173,7 +1236,19 @@ static class Host125
                                 Say(FormattableString.Invariant($"JOIN 0x{joinId:x8}: Done after {tDone - tr:F2} s; waiting for Ready"));
                                 break;
                             case Protocol.JoinerReadyDown:
-                                if (bot is null || done && BinaryPrimitives.ReadUInt32LittleEndian(body) == tx.Offer.WorldSavedSeq)
+                                if (capture != null)
+                                {
+                                    if (scope == null || receipt == null || !body.AsSpan().SequenceEqual(receipt))
+                                    {
+                                        Say($"BOT-T4 role=host unexpected_ready=1 join=0x{joinId:x8}");
+                                        await Send(WorldReceiver.BuildAbort(joiner, joinId, Protocol.JoinAbortProtocol));
+                                        end = "bad_receipt"; break;
+                                    }
+                                    var accepted = (byte[])receipt.Clone(); accepted[0] = Protocol.JoinQuestAccepted;
+                                    end = await W(Protocol.BuildJoinUp(Protocol.JoinStatusUp, joiner, joinId, accepted),
+                                        transferToken, () => botSessions!.IsPending(scope)) ? "ready" : "scope_lost";
+                                }
+                                else if (bot is null || done && body.Length == 4 && BinaryPrimitives.ReadUInt32LittleEndian(body) == tx.Offer.WorldSavedSeq)
                                     end = "ready";
                                 break;
                             case Protocol.JoinAbortDown: end = "abort " + Protocol.JoinAbortName(body.Length > 0 ? body[0] : (byte)0); break;
@@ -1192,7 +1267,7 @@ static class Host125
                             Volatile.Write(ref runningCalendar, calendar);
                             await SendRunningCalendar(calendar);
                             if (botSessions.ReadyFor(peer) != scope) continue;
-                            Say($"BOT-T4 role=host ready=1 peer={joiner}");
+                            Say($"BOT-T4 role=host ready=1 peer={joiner} join=0x{joinId:x8} world={BotWorld}");
                             readyAt.TrySetResult(now);
                         }
                         var lps = Wo134Rules.LedgerParts(ledger);
@@ -1425,7 +1500,7 @@ static class Host125
                     Say($"CRIMEASK {Protocol.CrimeAskName(ca.Kind)} tok={ca.Tok} from {src}: {ca.Text}");
                     continue;
                 }
-                if (type == Protocol.JoinRequestDown) { Say($"JoinRequest 0x{jid:x8} from {src}"); await joinQ.Writer.WriteAsync((src, jid, peer), hard.Token); }
+                if (type == Protocol.JoinRequestDown) { Say($"JoinRequest 0x{jid:x8} from {src}"); await joinQ.Writer.WriteAsync((src, jid, peer, body.Length == 1 && body[0] == Protocol.JoinQuestVersion), hard.Token); }
                 else if (bot is null || type is Protocol.WorldAckDown or Protocol.WorldDoneDown or Protocol.JoinerReadyDown or Protocol.JoinAbortDown)
                     await joinMsgs.Writer.WriteAsync((src, jid, type, body, peer), hard.Token);
             }

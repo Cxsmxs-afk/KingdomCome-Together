@@ -117,12 +117,12 @@ def weather_result(agent, game, profile, play):
     deferred = []
     for index, fields in events:
         same_generation = play and number(fields, 'gen') == play[2] and number(fields, 'world') == play[3]
-        if fields.get('result') == 'applied':
+        if fields.get('result') in ('applied', 'writer-returned'):
             if same_generation and fields.get('phase') == 'Play' and index > play[0]:
                 applied.append(index)
             else:
                 wrong_timing.append(index)
-        elif (fields.get('result') == 'deferred' and same_generation and index < play[0]
+        elif (fields.get('result') in ('deferred', 'pending-play') and same_generation and index < play[0]
               and fields.get('phase') in ('Offer', 'Load', 'Reconstruct', 'Settle')):
             deferred.append(index)
     game_blend = any(WEATHER_EXECUTION % profile in line for line in game)
@@ -301,9 +301,15 @@ def bot_weather(S, run, args, joiner):
                '--world-time', str(args.world_time), '--duration', '600', '--weather-during-load', args.profile]
     if args.wire_version:
         command += ['--wire-version', args.wire_version]
+    env = dict(os.environ, KCT_T4_REVERSE_CAPTURE=str(args.quest_capture.resolve()),
+               KCT_T4_OMIT_REQUIRED='1' if args.omit_required else '0')
+    why = S.pair.user_folder_refusal(joiner.id)
+    if why:
+        raise RuntimeError(why)
+    mark = {'a': 0}  # start_agent rotates agent.log; scope evidence to this host's join below.
     logfile = Path(run.dir, 'bot-t4.log')
     with logfile.open('w', encoding='utf-8') as stream:
-        process = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
+        process = subprocess.Popen(command, env=env, stdout=stream, stderr=subprocess.STDOUT,
                                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
     def alive():
         return process.poll() is None
@@ -317,12 +323,46 @@ def bot_weather(S, run, args, joiner):
                                       wait_host=started)
         if status:
             raise RuntimeError('the real Joiner could not connect to the test Bot-Host')
-        mark = {'a': 0}
-        if not wait_for_play(joiner, 'joiner', mark):
-            raise RuntimeError('the real Joiner did not reach Play with the test Bot-Host')
-        if not wait_until(lambda: any('BOT-T4 role=host ready=1 ' in line for line in S.Copy.lines(logfile, 0)),
-                          30, alive=alive):
-            raise RuntimeError('the test Bot-Host did not receive Ready')
+        kind = 'missing-row' if args.omit_required else 'complete'
+        def manifests():
+            return [f for _, f in rows(S.Copy.lines(logfile, 0), 'BOT-T4', 'host') if f.get('manifest') == kind]
+        if not wait_until(lambda: bool(manifests()), 300, alive=alive):
+            raise RuntimeError('no scoped V1 manifest after file verification')
+        manifest, = manifests()
+        join = manifest['join']
+        if not re.fullmatch(r'0x[0-9a-f]{8}', join):
+            raise RuntimeError('invalid T4 join identity')
+        if args.omit_required:
+            refused = rf'MP-JOIN quest refused join={join[2:]} reason=EndOfStreamException'
+            if not joiner.wait('a', mark['a'], refused, 300):
+                raise RuntimeError('guest refusal of the missing row unconfirmed')
+            def ended():
+                return any(f'JOIN {join} ended: abort ' in line for line in S.Copy.lines(logfile, 0))
+            if not wait_until(ended, 30, alive=alive):
+                raise RuntimeError('guest abort unconfirmed')
+            if final_play(read_agent(joiner, mark), 'joiner'):
+                raise RuntimeError('guest reached Play during missing-row control')
+            if any('unexpected_ready=1' in line or 'ready=1 ' in line for line in S.Copy.lines(logfile, 0)):
+                raise RuntimeError('unexpected guest Ready during missing-row control')
+        else:
+            applied = rf'MP-JOIN quest applied join={join[2:]} world={manifest["world"]} gen=(\d+) cut=\d+\.\.\d+ shared=1\b'
+            if not joiner.wait('a', mark['a'], applied, 300) or not wait_for_play(joiner, 'joiner', mark):
+                raise RuntimeError('guest quest readback and Play unconfirmed')
+            lines = read_agent(joiner, mark)
+            apply_index, match = next((idx, m) for idx, line in enumerate(lines) if (m := re.search(applied, line)))
+            generation = int(match[1])
+            play = final_play(lines, 'joiner')
+            if not play or play[0] <= apply_index or tuple(play[2:4]) != (generation, int(manifest['world'])):
+                raise RuntimeError('Play after quest readback in the same generation unconfirmed')
+            if not any(idx < apply_index and fields.get('world') == manifest['world'] and
+                       number(fields, 'gen') == generation and fields.get('result') == 'applied'
+                       for idx, fields in rows(lines, 'MP-WORLD-BASELINE', 'joiner')):
+                raise RuntimeError('relay image installation before quest readback unconfirmed')
+            def ready():
+                return any(f.get('ready') == '1' and all(f.get(k) == manifest[k] for k in ('peer', 'join', 'world'))
+                           for _, f in rows(S.Copy.lines(logfile, 0), 'BOT-T4', 'host'))
+            if not wait_until(ready, 30, alive=alive):
+                raise RuntimeError('scoped V1 Ready receipt unconfirmed')
         return process, logfile
     except BaseException:
         stop_bot(process)
@@ -372,6 +412,8 @@ def exercise(S, run, name, args):
     try:
         if args.bot and is_weather:
             bot, bot_log = bot_weather(S, run, args, run.b)
+            if args.omit_required:
+                return True, 'required-row-refused', {'guest': 'quest-refused', 'host': 'abort-without-ready'}
         elif args.bot:
             old_world, old_log = bot_join(S, run, 'bot-before', run.a.pos())
             before['host'] = snapshot(run.a, 'host', initial_play=True)
@@ -450,6 +492,8 @@ def run(S, name, argv):
         parser.add_argument('--profile', default='foggy_drizzly_light')
         parser.add_argument('--bot-save', type=Path, help='external disposable .whs for the T4 Host')
         parser.add_argument('--world-time', type=float, help='Calendar.GetWorldTime() of the T4 Host save')
+        parser.add_argument('--quest-capture', type=Path, help='matching disposable save capture (SaveSha256, WorldTimeMs, Rain, Start, RowHex)')
+        parser.add_argument('--omit-required', action='store_true', help='declare the capture revision but omit its required row')
         parser.add_argument('--wire-version', help='override the T4 Host VERSION[+BUILD_ID] to match the rig release')
     args = parser.parse_args(argv)
     if not args.test_load_sequence or os.environ.get(TEST_ENV) != '1':
@@ -459,6 +503,8 @@ def run(S, name, argv):
     if name == 'weatherload' and not SAFE_WEATHER.fullmatch(args.profile):
         parser.error('--profile must be a game weather profile name')
     if args.bot and name == 'weatherload':
+        if args.quest_capture is None or not args.quest_capture.is_file():
+            parser.error('--bot requires --quest-capture from the same disposable save')
         if args.bot_save is None or not args.bot_save.is_file() or args.world_time is None or not 0 <= args.world_time < float('inf'):
             parser.error('--bot needs --bot-save and --world-time from a disposable test save')
     elif args.playline is None or not 1 <= args.playline <= 255 or not SAFE_SAVE.fullmatch(args.save or ''):
