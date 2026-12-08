@@ -11,6 +11,35 @@ public sealed class HostAbsentPauseTests
 {
     private const BindingFlags Instance = BindingFlags.NonPublic | BindingFlags.Instance;
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retired_target_permit_is_rejected_at_pipe_write(bool replacePipe)
+    {
+        var bridge = new GameBridge(new ClientConfig());
+        using var first = new MemoryStream();
+        using var second = new MemoryStream();
+        Set(bridge, "_wo122Stream", first);
+        var combat = (CombatPipe)typeof(GameBridge).GetField("_combat", Instance)!.GetValue(bridge)!;
+        var permit = bridge.NpcTargetWritePermit();
+        Assert.True(permit());
+        if (replacePipe)
+            typeof(CombatPipe).GetField("_edgeConnectionRevision", Instance)!.SetValue(combat, combat.EdgeConnectionRevision + 1);
+        else
+        {
+            Set(bridge, "_wo122Stream", null!);
+            Assert.False(bridge.NpcTargetWritePermit()());
+            Set(bridge, "_wo122Stream", second);
+        }
+        // The retired request must stop before touching even this unconnected transport.
+        using var transport = new System.IO.Pipes.NamedPipeClientStream("unconnected-fixture");
+        var write = typeof(CombatPipe).GetMethod("WriteFrameAsync", Instance)!;
+        var refused = (Task<byte>)write.Invoke(combat, [(byte)0, Array.Empty<byte>(), CancellationToken.None, transport, permit])!;
+        var error = await Assert.ThrowsAsync<OperationCanceledException>(() => refused);
+        Assert.Contains("proof superseded", error.Message);
+        Assert.True(bridge.NpcTargetWritePermit()());
+    }
+
     [Fact]
     public void A_joined_world_pauses_and_a_join_in_progress_aborts()
     {
@@ -46,6 +75,8 @@ public sealed class HostAbsentPauseTests
             Guid run = Guid.ParseExact("452560e1066a4794a05071e8c539ecf4", "N");
             Assert.True(epochs.LearnWorld(142, 2));
             bridge.HostAbsentOnEpoch(142, run);
+            using var relay = new MemoryStream();
+            Set(bridge, "_wo122Stream", relay);
             var pendingTarget = bridge.NpcTargetWritePermit();
             Assert.True(pendingTarget());
             bridge.EnterHostAbsentPause("host-left");

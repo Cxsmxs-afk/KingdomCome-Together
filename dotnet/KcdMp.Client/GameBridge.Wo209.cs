@@ -140,7 +140,11 @@ public partial class GameBridge
         long serial = Interlocked.Read(ref _w211HoldSerial);
         var world = _worldLoad.Current;
         uint epoch = _w206.World;
-        return () => !HostAbsentPause && !LinkHeld && !_leaveInProgress &&
+        var relay = _wo122Stream;
+        var relayStop = _wo122Ct;
+        long pipe = _combat.EdgeConnectionRevision;
+        return () => relay is not null && ReferenceEquals(_wo122Stream, relay) && !relayStop.IsCancellationRequested &&
+            pipe == _combat.EdgeConnectionRevision && !HostAbsentPause && !LinkHeld && !_leaveInProgress &&
             pause == Interlocked.Read(ref _npcTargetPauseRevision) && serial == Interlocked.Read(ref _w211HoldSerial) && epoch == _w206.World &&
             world.Generation == _worldLoad.Current.Generation;
     }
