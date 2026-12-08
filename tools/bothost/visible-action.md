@@ -45,3 +45,40 @@ Für Schlagtraining verwende im selben Aufruf `--scenario solo-training-long`.
 Nach den regulären 15 Sekunden bleibt der Testavatar weitere 180 Sekunden neutral
 an seinem Endpunkt. Der Timer läuft ab Figurenbindung. Strg+C im Bot-Terminal
 beendet den Lauf früher. Das normale `solo-training` endet weiterhin nach 15 Sekunden.
+
+## Mitspieler im Testterminal
+
+Im lokalen, explizit freigegebenen Solo-Training denselben Aufruf mit
+`--scenario companion` verwenden. Nach der neuen Bindemeldung im Bot-Terminal
+einen Befehl eingeben und Enter drücken:
+
+| Befehl | Wirkung im gesendeten Bewegungszustand |
+|---|---|
+| `follow` | Auf den laufend empfangenen Host-Standort zugehen, bei 2 m halten. |
+| `here` | Den jetzt empfangenen Host-Standort als festen Zielpunkt merken. |
+| `goto X Y Z` | Weltkoordinaten mit Dezimalpunkt anlaufen, bei 0,25 m halten. |
+| `halt` | Aktuelles Ziel verwerfen und stehen bleiben. |
+| `leave` | Neutralen Zustand senden und Verbindung schließen. |
+
+Auf freier, ebener Trainingsfläche benutzen. Der Peer sendet gerade Schritte
+mit höchstens 1 m/s. Hindernisse kann er weder erkennen noch umgehen. Ziele
+über 20 m Entfernung oder mit mehr als 0,5 m Höhenunterschied brechen den
+Auftrag ab. Nach drei Sekunden ohne frische Hostposition oder 30 Sekunden
+Befehlsalter ist ein neuer Befehl erforderlich. Die Szene endet nach 180 s
+ab Bindung, bei einem Sitzungswechsel oder bei Verbindungsabbruch.
+
+**Lokaler Anschluss für ein späteres Testbot-Menü.** Ein Eintrag bezeichnet
+den aktuellen Bot-Prozess und dessen Relay-Peer aus `PEER connected id=…`.
+Erst `spawned=native-bind-confirmed` ordnet diesem Peer eine Figur zu.
+Der Konsolenadapter übergibt die obigen Befehle an
+`CompanionControl.Dispatch` auf dem Bewegungsloop. Ein späterer lokaler
+Adapter muss dieselbe gebundene Instanz adressieren und beim Disconnect seine
+Auswahl und ausstehenden Befehle verwerfen. Status liefern `command=received`,
+`pose=sent reason=…` und der Prozessabschluss. Zielerreichung bezeichnet
+die gesendete Position. Sichtbarkeit und Kollision sind im Spiel zu prüfen.
+Ein Kartenwegpunkt und ein Menütransport sind hier noch offen.
+
+Rejoin bleibt ein separates Paket mit neuer Sitzung, Bindung und leerer
+Befehlsliste. Für die spätere Story-Fixture auf einem eigenen Testsave einen
+regulären Dialog am Host beginnen und dessen angebotene Wahl über den
+vorhandenen Dialogpfad bestätigen. Host-Ergebnis und Gastanzeige getrennt erfassen.

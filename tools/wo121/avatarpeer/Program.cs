@@ -144,6 +144,9 @@ static partial class P
         int lane = VisibleAction.Lane(bot?.Scenario);
         bool training = VisibleAction.IsTraining(bot?.Scenario);
         var visible = lane == 0 ? null : new VisibleAction(training);
+        var companion = bot?.Scenario == VisibleAction.Companion ? new CompanionControl() : null;
+        if (companion != null && Console.IsInputRedirected)
+            throw new IOException("Companion requires an interactive local terminal.");
         bool created = false;
         using var lease = visible is null ? null : new Mutex(false, $"kcdmp-t4-visible-{port}-{lane}", out created);
         if (lease != null && !created) throw new IOException("Scene lane already active.");
@@ -283,6 +286,8 @@ static partial class P
                     else if (t2 == Protocol.Ghost && b2.Length >= 1 && b2[0] != myId)
                     {
                         joiner ??= b2[0];
+                        if (companion != null && PositionCodec.TryDecodeGhost(b2, out var hostPose) && hostPose.GhostId == botContext!.Host)
+                            companion.Observe(hostPose.X, hostPose.Y, hostPose.Z, hostPose.IsStale);
                         // WO-135: the other player's state bits as they arrive (crouch capture, end to end)
                         if (PositionCodec.TryDecodeGhost(b2, out var gs) && gs.State2 is BodyState2 gst && gst.Bits != lastHostBits)
                         {
@@ -403,11 +408,18 @@ static partial class P
         if (visible != null) {
             var anchor = botContext!.Origin!.Value;
             uint entity = await VisibleAction.AwaitBind(bindLog!, myId, async () =>
-                await Emit(PositionCodec.BuildPosition(anchor.X, anchor.Y, anchor.Z, 0, false, false, s2, SenderMs())), reader, hard);
+                await Emit(PositionCodec.BuildPosition(anchor.X, anchor.Y, anchor.Z, 0, false, false, s2, SenderMs())), reader, hard, retainTail: companion != null);
             Console.WriteLine($"BOT-T4 peer={myId} spawned=native-bind-confirmed eid=0x{entity:X} render=unverified utc_ms={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
+            if (companion != null)
+            {
+                (x, y, z) = anchor;
+                zBase = z;
+                placed = true;
+                companion.Begin(myId, entity);
+            }
             sw.Restart();
         }
-        while (sw.Elapsed.TotalSeconds < endT || visible is { Cleared: false })
+        while (companion != null ? !companion.Leaving : sw.Elapsed.TotalSeconds < endT || visible is { Cleared: false })
         {
             hard.ThrowIfCancellationRequested();
             if (bot is not null && reader.IsCompleted) await reader;
@@ -831,7 +843,14 @@ static partial class P
                     Console.WriteLine(FormattableString.Invariant($"PEER t={t:F1} player_state down={((vitalsFlags & Protocol.PlayerStateFlagUnconscious) != 0 ? 1 : 0)} source_ms={sourceMs}"));
                 sentVitalsFlags = vitalsFlags;
             }
-            var sample = visible?.Advance(t);
+            var sample = companion == null ? visible?.Advance(t) : null;
+            bool companionEdge = false;
+            if (companion != null)
+            {
+                companion.VerifyBinding(bindLog!);
+                companion.PollConsole(t);
+                companionEdge = companion.Advance(ref x, ref y, z, ref yaw, out speed, dt, t);
+            }
             if (sample is { } pose) {
                 var anchor = botContext!.Origin!.Value;
                 placed = true;
@@ -854,7 +873,7 @@ static partial class P
                 }
             }
             if (!placed || frozen) { await Task.Delay(5, hard); continue; }
-            bool moving = sample.HasValue ? speed > 0 : moveUntil > t && speed > 0;
+            bool moving = sample.HasValue || companion != null ? speed > 0 : moveUntil > t && speed > 0;
             double active = bot is null ? (moving ? dt : 0) : Math.Max(0, Math.Min(moveUntil, t) - Math.Max(moveStart, t - dt));
             if (active > 0)
             {
@@ -881,7 +900,7 @@ static partial class P
             bool changed = lastSent is not BodyState2 l || l != s2;
             bool nonZero = s2.SpeedCm != 0 || s2.Bits != 0;
             bool hb = nonZero && t - lastSentT >= 1.0;
-            bool due = changed || hb || sample?.Edge == true;
+            bool due = changed || hb || sample?.Edge == true || companionEdge;
             double period = moving || jumpT0 >= 0 ? (training ? 0.1 : 0.030) : 2.0;
             if (t - lastPos >= period || due)
             {
@@ -890,6 +909,8 @@ static partial class P
                 if (due) { lastSent = s2; lastSentT = t; }
                 uint stamp = SenderMs();
                 await Emit(PositionCodec.BuildPosition(x, y, z, yaw, riding, false, block, stamp));
+                if (companionEdge)
+                    Console.WriteLine(FormattableString.Invariant($"BOT-T4 peer={myId} pose=sent reason={companion!.Status} x={x:F2} y={y:F2} z={z:F2} speed={speed:F2} render=unverified"));
                 if (sample is { Edge: true } edge)
                     Console.WriteLine($"BOT-T4 scene={bot!.Scenario} peer={myId} phase={edge.Phase} scene_ms={(long)(t*1000)} source_ms={stamp} utc_ms={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
             }
@@ -902,7 +923,7 @@ static partial class P
             await reader;
             hard.ThrowIfCancellationRequested();
             if (si != steps.Count || botPoses == 0) throw new IOException("T4 playback did not reach every station.");
-            if (training && botActions != 1) throw new IOException("Training swing station was missed.");
+            if (training && companion == null && botActions != 1) throw new IOException("Training swing station was missed.");
             if (visible != null) Console.WriteLine($"BOT-T4 peer={myId} leave=closing final-engine-receipt=unobserved utc_ms={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
             Console.WriteLine($"BOT-T4 role=joiner complete=1 poses={botPoses} actions={botActions} ranged={botRanged}");
         }

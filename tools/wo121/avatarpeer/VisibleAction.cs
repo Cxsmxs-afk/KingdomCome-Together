@@ -7,11 +7,12 @@ internal sealed class VisibleAction(bool training = false)
 {
     public const int Duration = 15;
     public const string LongTraining = "solo-training-long";
-    public static bool IsTraining(string? scene) => scene is "solo-training" or LongTraining;
-    public static int EndSeconds(string? scene) => Duration + (scene == LongTraining ? 180 : 0);
+    public const string Companion = "companion";
+    public static bool IsTraining(string? scene) => scene is "solo-training" or LongTraining or Companion;
+    public static int EndSeconds(string? scene) => scene == Companion ? 180 : Duration + (scene == LongTraining ? 180 : 0);
 
     public static int Lane(string? scene) => scene switch {
-        "solo-training" or LongTraining or "visible-action-left" => -1, "visible-action-right" => 1, _ => 0
+        "solo-training" or LongTraining or Companion or "visible-action-left" => -1, "visible-action-right" => 1, _ => 0
     };
 
     private double elapsed;
@@ -36,7 +37,7 @@ internal sealed class VisibleAction(bool training = false)
         return (phase, state.Item2, state.Item3, state.Item4, edge);
     }
 
-    public static async Task<uint> AwaitBind(FileStream log, byte id, Func<Task> stand, Task reader, CancellationToken token)
+    public static async Task<uint> AwaitBind(FileStream log, byte id, Func<Task> stand, Task reader, CancellationToken token, bool retainTail = false)
     {
         var match = new Regex($@"\bMP-NPCBIND npc=kcd2mp_{id} result=ok\b[^\r\n]*?\beid=0x(?<entity>[0-9a-fA-F]{{1,8}})\b");
         byte[] bytes = new byte[4096];
@@ -57,7 +58,10 @@ internal sealed class VisibleAction(bool training = false)
                     if (!overflow && match.Match(line.ToString()) is { Success: true } bind &&
                         uint.TryParse(bind.Groups["entity"].Value, System.Globalization.NumberStyles.HexNumber,
                             System.Globalization.CultureInfo.InvariantCulture, out uint entity) && entity != 0)
+                    {
+                        if (retainTail) log.Seek(i + 1 - count, SeekOrigin.Current);
                         return entity;
+                    }
                     line.Clear();
                     overflow = false;
                 } else if (line.Length < 4096) line.Append((char)bytes[i]);
