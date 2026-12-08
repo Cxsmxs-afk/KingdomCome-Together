@@ -18,7 +18,7 @@ public sealed class JoinCalendarIntegrationCollection { }
 public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testOutput)
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
-    private enum JoinProbe { None, Delay, Scope, HostLossBeforeOffer, HostLossWhileWaiting, MissingHold, MenuProgress, RepeatAborts, ChangeCharacter, LocalFresh, CompatibleRestore, PlayerJoinLoop, ReturnDeadlineLoop, ResumeRetry, DeferredResumeRetry }
+    private enum JoinProbe { None, Delay, Scope, HostLossBeforeOffer, HostLossWhileWaiting, MissingHold, MenuProgress, RepeatAborts, ChangeCharacter, LocalFresh, CompatibleRestore, PlayerJoinLoop, ReturnDeadlineLoop, ResumeRetry, DeferredResumeRetry, UnrelatedAutoSave }
 
     [Theory]
     [InlineData(false)]
@@ -180,6 +180,10 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
     public Task Cancelled_manual_save_and_ordinary_save_cannot_satisfy_next_join(bool oldFirst) =>
         RunAsync("A", "B", false, oldSaveFirst: oldFirst);
 
+    [Fact]
+    public Task AutoSaveAfterManualAdmissionCannotSupplyTheJoinOffer() =>
+        RunAsync("A", "B", false, probe: JoinProbe.UnrelatedAutoSave);
+
     private static async Task RunAsync(string hostName, string guestName, bool dropFirstSnapshot, JoinProbe probe = JoinProbe.None,
         BoundaryProbe? boundary = null, int extraPeers = 0, bool pauseAfterJoin = false, bool? relayEofWorldRecovery = null,
         bool? homeProbe = null, bool failExitResponse = false, string? newerStart = null, F4Probe? f4 = null,
@@ -230,7 +234,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
             worldSaveTime: usePhysicalSaveCadence ? TimeProvider.System : new CompletedSaveTime());
         var guest = CreateBridge(guestPeer.Id, false, guestLink, guestPipe.Pipe, guestGame.Transport, fixture.GuestSaves, ct, relay.Port);
         int manualAdmissions = 0;
-        hostPipe.ManualSaveAdmitted = oldSaveFirst.HasValue ? () => Interlocked.Increment(ref manualAdmissions) : hostGame.PublishHostSave;
+        hostPipe.ManualSaveAdmitted = oldSaveFirst.HasValue || probe == JoinProbe.UnrelatedAutoSave ? () => Interlocked.Increment(ref manualAdmissions) : hostGame.PublishHostSave;
         guestGame.Transport.MainMenuShown += guestPipe.ObserveMainMenu;
         guestGame.DeferJoinFileRead = boundary?.Edge == "late-read";
         guestGame.DeferSaveLockReply = boundary?.Edge == "ready";
@@ -332,6 +336,29 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
             await InvokeAsync(guest, "SendJoinRequestAsync");
             uint joinId = Get<uint>(guest, "_joinOutId");
             Assert.NotEqual(0u, joinId);
+            if (probe == JoinProbe.UnrelatedAutoSave)
+            {
+                // Test pipe acknowledges admission; it has not emitted a manual file.
+                await WaitAsync(() => Get<object?>(host, "_saveWaiter") is { } pending &&
+                    GetVisible<object?>(pending, "Dispatch") is { } dispatch &&
+                    GetVisible<TaskCompletionSource<bool>>(dispatch, "Accepted").Task is { IsCompletedSuccessfully: true, Result: true },
+                    "manual save admitted", ct);
+                var waiter = Get<object>(host, "_saveWaiter");
+                var file = GetVisible<object>(waiter, "File");
+                var completion = (Task)file.GetType().GetProperty("Task")!.GetValue(file)!;
+                uint prior = Get<uint>(host, "_worldSavedSeq");
+                string auto = Path.Combine(fixture.HostSaves, "playline0", "autosave002.whs");
+                File.WriteAllBytes(auto + ".writing", fixture.MakeHostSave(2));
+                File.Move(auto + ".writing", auto);
+                var settling = Get<ConcurrentDictionary<string, byte>>(host, "_saveSettling");
+                await WaitAsync(() => Get<uint>(host, "_worldSavedSeq") > prior && !settling.ContainsKey(auto),
+                    "watcher finished announcing the independent autosave", ct);
+                Assert.False(completion.IsCompleted);
+                Assert.False(atOffer.Task.IsCompleted);
+                Assert.Equal(0, guestGame.JoinLoadsIssued);
+                Assert.Equal(1, Volatile.Read(ref manualAdmissions));
+                hostGame.PublishHostSave(); // Proceed through the normal transfer and Ready assertions below.
+            }
             if (oldSaveFirst is bool oldFirst)
             {
                 await WaitAsync(() => Get<object?>(host, "_saveWaiter") is { } waiter &&

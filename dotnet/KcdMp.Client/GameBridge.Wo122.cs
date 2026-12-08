@@ -522,7 +522,8 @@ public partial class GameBridge
         }
         catch (Exception ex) { Console.WriteLine($"MP-WORLDSAVE WorldSaved not sent for {s.Display}: {ex.Message}"); }
         Wo125HostIdentify(s.FullPath, loaded: false, "saved");   // WO-125: the world's identity and the branch, before a join takes the file
-        if (request?.Join != null && (dispatch == null || !JoinSaveCurrent(request) ||
+        // WO178 requests ManualSave for both scoped join phases. Other kinds remain world notifications.
+        if (request?.Join != null && (s.Kind != Protocol.SaveKindManual || dispatch == null || !JoinSaveCurrent(request) ||
             !await dispatch.Accepted.Task.WaitAsync(request.Stop))) return;
         lock (_saveWaitGate)
         {
