@@ -42,11 +42,14 @@ New-Item -ItemType Directory -Force -Path $stage | Out-Null
 try {
     $app = Join-Path $stage "KingdomComeTogether"
     Copy-Item $ReleaseDir $app -Recurse -Force
+    . (Join-Path $PSScriptRoot 'PakStartupSource.ps1')
+    $expectedLua = Get-BuildStartupHash $root
     foreach ($rel in @("Mods\kdcmp", "KingdomComeTogether\mod\kdcmp")) {
         $dest = Join-Path $stage $rel
         New-Item -ItemType Directory -Force -Path (Join-Path $dest "Data") | Out-Null
         Copy-Item $manifest (Join-Path $dest "mod.manifest") -Force
         Copy-Item $pak (Join-Path $dest "Data\kdcmp.pak") -Force
+        Assert-PakFileStartupSource (Join-Path $dest "Data/kdcmp.pak") $expectedLua
     }
     # The launcher locks Host and Join unless this file's first line says PASS.
     # Setup writes it when it finishes; a drop-in never ran Setup, and an older

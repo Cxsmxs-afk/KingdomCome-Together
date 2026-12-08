@@ -391,6 +391,11 @@ if ($LASTEXITCODE -ne 0) { throw "the relay fault-mode gate FAILED -- a shipped 
                  "Data\kdcmp.pak"  = (Join-Path $root "kdcmp\Data\kdcmp.pak") } `
     -OutFile (Join-Path $payload "install-manifest.txt")
 
+. (Join-Path $PSScriptRoot 'PakStartupSource.ps1')
+$expectedLua = Get-BuildStartupHash $root
+Assert-PakFileStartupSource (Join-Path $root 'kdcmp/Data/kdcmp.pak') $expectedLua
+Assert-PakFileStartupSource (Join-Path $staged 'Data/kdcmp.pak') $expectedLua
+
 $iss = Join-Path $root "installer\KCDMP.iss"
 Write-Host "Compiling $iss (version $Version) ..."
 $isccArgs = @("/DAppVersion=$Version", "/DAppBuildId=$buildId")   # WO-211 0.2: the build id names the installer

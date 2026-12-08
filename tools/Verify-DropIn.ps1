@@ -115,6 +115,14 @@ try {
         if (-not $entries.ContainsKey($path) -or $entries[$path].Length -eq 0) { throw "Missing or empty drop-in entry: $path" }
     }
 
+    . (Join-Path $PSScriptRoot 'PakStartupSource.ps1')
+    $expectedLua = Get-BuildStartupHash $root
+    foreach ($path in @('Mods/kdcmp/Data/kdcmp.pak', 'KingdomComeTogether/mod/kdcmp/Data/kdcmp.pak')) {
+        $stream = $entries[$path].Open()
+        try { Assert-PakStartupSource $stream $expectedLua $path }
+        finally { $stream.Dispose() }
+    }
+
     $publishedAgent = (Resolve-Path -LiteralPath $Agent).Path
     $publishedManifest = Join-Path (Split-Path -Parent $publishedAgent) 'install-manifest.txt'
     if ((Get-EntryHash $entries[$manifestPath]) -cne (Get-FileHash -LiteralPath $publishedManifest -Algorithm SHA256).Hash) {
