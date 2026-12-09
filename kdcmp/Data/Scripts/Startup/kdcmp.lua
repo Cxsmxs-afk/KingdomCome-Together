@@ -3634,18 +3634,28 @@ function KCD2MP_NpcTrace(arg)
         local puppet = KCD2MP.npcPuppets[name]
         local bound = eid and (role.host and KCD2MP.hitSensorOn and KCD2MP.npcTracked[name]
             or role.joiner and puppet and puppet.idHex == eid)
+        local entry = KCD2MP.w131 and KCD2MP.w131.standins and KCD2MP.w131.standins[name]
+        local leases = KCD2MP._npcNative and KCD2MP._npcNative.leases
+        local lease = leases and leases[name]
         if not trace then
             if not ok or not read or not key or not bound or eid:lower():gsub("^0+", "") ~= initialEid:lower():gsub("^0+", "") then mp_log("MP-NPC-DIST refused=unbound-or-unknown"); return false end
-            trace = {name=name, key=key, session=scope.session, generation=scope.generation, host=role.host}
+            trace = {name=name, key=key, session=scope.session, generation=scope.generation, host=role.host,
+                entry=entry, lease=lease, eid=eid}
             KCD2MP._npcIdentityTrace = trace
         end
         local state = not ok and "lookup-error" or not entity and "missing-by-name" or (not read or not key or not eid) and "unknown"
             or key ~= trace.key and "different-identity" or "readable"
-        mp_log(string.format("MP-NPC-DIST role=%s session=%s gen=%s rev=%s npc=%s expected=%s state=%s sample_eid=%s tracked_name=%d puppet_eid_match=%d parked_name_record=%d",
+        local exact = state == "readable" and role.joiner and bound and eid == trace.eid
+            and puppet.nativeOwned and puppet.nativeSent and lease and lease == trace.lease and lease.state == "owned"
+            and entry and entry == trace.entry and entry.traceSession == scope.session and entry.traceGeneration == scope.generation
+            and entry.traceBody and rawequal(entry.traceBody[1], entity) and entry.id == entity.id
+            and type(entry.token) == "string" and entry.token ~= "" and entry.token == entity.kcdmpStandIn
+        mp_log(string.format("MP-NPC-DIST role=%s session=%s gen=%s rev=%s npc=%s expected=%s state=%s sample_eid=%s tracked_name=%d puppet_eid_match=%d parked_name_record=%d standin=%s token=%s",
             role.host and "host" or "guest", tostring(scope.session), tostring(scope.generation), tostring(scope.revision),
             name, trace.key, state, tostring(eid or "-"), role.host and KCD2MP.npcTracked[name] and 1 or 0,
             state == "readable" and role.joiner and puppet and puppet.idHex == eid and 1 or 0,
-            KCD2MP.w131 and KCD2MP.w131.parked[name] and 1 or 0))
+            KCD2MP.w131 and KCD2MP.w131.parked[name] and 1 or 0, exact and "exact-owned" or "unknown",
+            exact and entry.token or "-"))
         return true
     end
     if s == "" or s == "%line" or s == "nil" then
@@ -7095,8 +7105,8 @@ function KCD2MP_W131StandIn(name, x, y, z, rot, flags)
     w.standinLastAt = now
     local st = KCD2MP.w136.stats
     if kind == "exact" then st.exact = st.exact + 1 elseif kind == "animal" then st.animal = st.animal + 1 else st.guess = st.guess + 1 end
-    local ok, err = pcall(function()
-        XGenAIModule.SpawnEntity({ Name = name, ClassName = cls, Pos = { x, y, z }, SharedSoulGuid = soul })
+    local ok, spawned = pcall(function()
+        return XGenAIModule.SpawnEntity({ Name = name, ClassName = cls, Pos = { x, y, z }, SharedSoulGuid = soul })
     end)
     local e = w131_body(name)
     if e then
@@ -7106,13 +7116,24 @@ function KCD2MP_W131StandIn(name, x, y, z, rot, flags)
         pcall(function() e.kcdmpStandIn = token end)
         mp_set_no_save(e)
         w.standins[name] = { at = now, soul = soul, token = token, id = e.id, cls = cls }
+        -- Diagnostic evidence only. The normal spawn path also accepts a name lookup;
+        -- it cannot establish provenance when the engine returns no concrete body.
+        local scope = KCD2MP.w136.loadSequence
+        if ok and kind == "exact" and rawequal(spawned, e) and scope and scope.enabled
+            and scope.session and scope.generation
+            and scope.phase == 5 and scope.flags == 0 and KCD2MP.w137 and KCD2MP.w137.active
+            and KCD2MP.w137.joiner and not KCD2MP.w137.host then
+            local entry = w.standins[name]
+            entry.traceBody = setmetatable({e}, {__mode="v"})
+            entry.traceSession, entry.traceGeneration = scope.session, scope.generation
+        end
         pcall(function() e:SetWorldAngles({ x = 0, y = 0, z = tonumber(rot) or 0 }) end)
-        mp_log(string.format("WO131-STANDIN spawn npc=%s soul=%s class=%s kind=%s at=(%.1f,%.1f,%.1f) -- the host spawned it, this world never did",
-            name, string.sub(soul, 1, 8), tostring(cls), kind, x, y, z))
+        mp_log(string.format("WO131-STANDIN spawn npc=%s soul=%s class=%s kind=%s eid=%s token=%s at=(%.1f,%.1f,%.1f) -- the host spawned it, this world never did",
+            name, string.sub(soul, 1, 8), tostring(cls), kind, tostring(e.id), token, x, y, z))
         if KCD2MP_W167StandInSpawned then pcall(KCD2MP_W167StandInSpawned, name, e) end   -- WO-167 C1: its walk pulse once bound
         if deadOnHost and KCD2MP_W137DeadStandInSpawned then KCD2MP_W137DeadStandInSpawned(name, e, w.standins[name]) end
     else
-        mp_log(string.format("WO131-STANDIN fail npc=%s soul=%s ok=%s err=%s", name, string.sub(soul, 1, 8), tostring(ok), tostring(err)))
+        mp_log(string.format("WO131-STANDIN fail npc=%s soul=%s ok=%s err=%s", name, string.sub(soul, 1, 8), tostring(ok), tostring(spawned)))
     end
     return e
 end
