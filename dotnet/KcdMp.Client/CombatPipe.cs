@@ -774,6 +774,37 @@ public sealed partial class CombatPipe : IAsyncDisposable
         return (body[0] == 1, body.Length >= 3 ? body[2] : (byte)255);
     }
 
+    // Local test/preparation boundary. A strict receipt belongs to the issuing pipe.
+    internal sealed record NpcBindingReceipt(NamedPipeClientStream Pipe, string Name, uint Eid, ulong Token);
+
+    private async Task<ulong?> StrictNpcBindRequestAsync(NamedPipeClientStream pipe, byte[] bind, ulong token,
+        CancellationToken ct)
+    {
+        var request = new byte[bind.Length + 9];
+        bind.CopyTo(request, 0);
+        request[bind.Length] = 1;
+        BinaryPrimitives.WriteUInt64LittleEndian(request.AsSpan(bind.Length + 1), token);
+        var (reply, _) = await SendAndAwaitAsync(NpcBind, request, Result, ct, exactSequence: true, requiredPipe: pipe);
+        if (reply is not { Length: 11 } || reply[0] != 1 || reply[2] != 0) return null;
+        return BinaryPrimitives.ReadUInt64LittleEndian(reply.AsSpan(3));
+    }
+
+    internal async Task<NpcBindingReceipt?> BindNpcWithReceiptAsync(uint eid, ulong wuid, float x, float y, float z,
+        ushort delayMs, string name, CancellationToken ct = default)
+    {
+        if (eid == 0 || CaptureSource() is not { } source) return null;
+        var bind = NativeNpcCodec.BuildBind(true, eid, wuid, x, y, z, delayMs, name);
+        var token = await StrictNpcBindRequestAsync(source.Pipe, bind, 0, ct);
+        return token is > 0 ? new NpcBindingReceipt(source.Pipe, name, eid, token.Value) : null;
+    }
+
+    internal async Task<bool> ReleaseNpcWithReceiptAsync(NpcBindingReceipt receipt, CancellationToken ct = default)
+    {
+        if (receipt.Token == 0) return false;
+        var release = NativeNpcCodec.BuildBind(false, receipt.Eid, 0, 0, 0, 0, 0, receipt.Name);
+        return await StrictNpcBindRequestAsync(receipt.Pipe, release, receipt.Token, ct) == 0;
+    }
+
     /// <summary>WO-118: no native writes for this puppet for <paramref name="ms"/> (a swing one-shot owns it).</summary>
     public Task<PipeResult> NpcHoldAsync(string name, ushort ms, CancellationToken ct = default)
         => SendForResultAsync(NpcHold, NativeNpcCodec.BuildHold(name, ms), ct);

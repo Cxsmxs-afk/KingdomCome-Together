@@ -122,6 +122,8 @@ bool begin_oneshot(uint32_t eid, uint16_t holdMs);
 // ---- 0x11 bind, main thread (the pipe marshals it) ---------------------------
 // [on:1][eid:4][wuid:8][ax:4f][ay:4f][az:4f][delayMs:2][nameLen:1][name]
 struct BindRequest {
+    bool strict = false;
+    uint64_t receipt = 0, readerLoad = 0, readerConnection = 0;
     bool     on = false;
     uint32_t eid = 0;
     uint64_t wuid = 0;          // 0 = Lua could not read one
@@ -130,7 +132,7 @@ struct BindRequest {
     char     name[64]{};
 };
 bool parse_bind(const uint8_t* body, size_t len, BindRequest* out);
-uint8_t bind_main(const BindRequest& req);
+uint8_t bind_main(const BindRequest& req, uint64_t* accepted = nullptr);
 
 // ---- status (pipe thread, atomics) -------------------------------------------
 struct Status {

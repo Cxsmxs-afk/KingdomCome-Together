@@ -90,6 +90,34 @@ public class NativeNpcLeaseTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Strict_release_requires_the_issuing_pipes_native_receipt(bool extended)
+    {
+        await using var rig = new Rig();
+        await rig.Connect();
+        var pending = rig.Pipe.BindNpcWithReceiptAsync(42, 0, 1, 2, 3, 75, Npc);
+        var request = await rig.Read(0x11);
+        Assert.Equal((byte)1, request[^9]);
+        Assert.Equal(0UL, BinaryPrimitives.ReadUInt64LittleEndian(request.AsSpan(request.Length - 8)));
+        if (!extended)
+        {
+            await rig.Answer(0x81, 1, 254, 0);
+            Assert.Null(await pending);
+            return;
+        }
+        await rig.Answer(0x81, 1, 254, 0, 89, 0, 0, 0, 0, 0, 0, 0);
+        var receipt = Assert.IsType<CombatPipe.NpcBindingReceipt>(await pending);
+        var release = rig.Pipe.ReleaseNpcWithReceiptAsync(receipt);
+        request = await rig.Read(0x11);
+        Assert.Equal(0, request[0]);
+        Assert.Equal(42u, BinaryPrimitives.ReadUInt32LittleEndian(request.AsSpan(1)));
+        Assert.Equal(89UL, BinaryPrimitives.ReadUInt64LittleEndian(request.AsSpan(request.Length - 8)));
+        await rig.Answer(0x81, 1, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        Assert.True(await release);
+    }
+
     [Fact]
     public async Task Leased_steps_are_chained_even_with_the_old_order_twin()
     {

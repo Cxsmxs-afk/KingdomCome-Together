@@ -1,6 +1,7 @@
 // Copyright (C) 2026 the Kingdom Come: Together contributors (AUTHORS). SPDX-License-Identifier: GPL-3.0-only
 // GPLv3 section 7 additional terms: NOTICE. This project's own code only; Kingdom Come: Deliverance II and its
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
+#include "npc_strict_release.h"
 #include "wo202.h"
 #include "wo202_rules.h"
 #include "npc_drive.h"
@@ -375,7 +376,11 @@ std::atomic<uint32_t> c_chaseFollow{0}, c_chaseEnded{0};
 std::atomic<uint32_t> c_engineHolds{0};   // WO-221 C: bodies left where the engine holds them (the insisting engine)
 std::atomic<uint32_t> c_activityDrift{0};   // WO-209: activity holds ended because the host's NPC walked away from the body
 
+// Receipts never repeat in this DLL lifetime. Only the game thread issues them.
+uint64_t g_lastBindingReceipt = 0;
 struct Puppet {
+    bool strictReleasePending = false;
+    uint64_t receipt = 0, receiptLoad = 0, receiptConnection = 0;
     // WO-221 C (the insisting engine): when the engine last moved the written body over 2 m, how long the next hold is, until when the
     // body is left where the engine holds it, when a hold last ran, and where its host NPC stood when the hold began
     double bigPullAt = -1e9, engineHoldS = 60.0, engineHoldUntil = -1e9, engineHoldEndedAt = -1e9;
@@ -1387,7 +1392,15 @@ bool parse_bind(const uint8_t* body, size_t len, BindRequest* out) {
     std::memcpy(r.anchor, body + 13, 12);
     std::memcpy(&r.delayMs, body + 25, 2);
     const uint8_t nl = body[27];
-    if (nl == 0 || nl > 63 || static_cast<size_t>(28 + nl) != len) return false;
+    const size_t legacySize = 28u + nl;
+    if (nl == 0 || nl > 63) return false;
+    if (len != legacySize) {
+        // Explicit local-pipe extension; old DLLs reject its length.
+        if (len != legacySize + 9 || body[legacySize] != 1 || body[0] > 1) return false;
+        r.strict = true;
+        std::memcpy(&r.receipt, body + legacySize + 1, 8);
+        if (!r.eid || (r.on != (r.receipt == 0))) return false;
+    }
     std::memcpy(r.name, body + 28, nl); r.name[nl] = 0;
     if (!std::isfinite(r.anchor[0]) || !std::isfinite(r.anchor[1]) || !std::isfinite(r.anchor[2])) return false;
     *out = r;
@@ -1395,10 +1408,28 @@ bool parse_bind(const uint8_t* body, size_t len, BindRequest* out) {
 }
 
 // ---- main thread --------------------------------------------------------------
-uint8_t bind_main(const BindRequest& req) {
+uint8_t bind_main(const BindRequest& req, uint64_t* accepted) {
+    if (accepted) *accepted = 0;
+    if (req.strict && (!accepted || !req.readerConnection ||
+        req.readerConnection != pipe::observation_connection() ||
+        !req.readerLoad || req.readerLoad != loadsequence::stamp() ||
+        !loadsequence::allowed(req.readerLoad, req.readerLoad, loadsequence::Access::Live)))
+        return kEntityGone;
     const std::string key = lower(req.name);
     if (!req.on) {
         auto it = g_bound.find(key);
+        if (req.strict) {
+            auto result = strict_release(req, it == g_bound.end() ? nullptr : &it->second,
+                [](uint32_t eid) { return engine::entity_by_id(eid); },
+                [](void* e) { return is_a(get_physics(e), g_vftLiving); },
+                [&] {
+                    it->second.strictReleasePending = true;
+                    pull_flush(it->second, now_s());
+                    return drop(it, kUnbound, false);
+                });
+            g_statBound.store(static_cast<uint16_t>(g_bound.size()));
+            return result;
+        }
         if (it != g_bound.end()) {
             pull_flush(it->second, now_s());
             if (!drop(it, kUnbound, false)) return kOwnerBusy;
@@ -1406,6 +1437,13 @@ uint8_t bind_main(const BindRequest& req) {
         g_statBound.store(static_cast<uint16_t>(g_bound.size()));
         return kOk;
     }
+    if (req.strict && g_lastBindingReceipt == UINT64_MAX) return kTableFull;
+    auto issueReceipt = [&](Puppet& p) {
+        if (!req.strict) { p.receipt = 0; return; }
+        p.receiptLoad = req.readerLoad;
+        p.receiptConnection = req.readerConnection;
+        *accepted = p.receipt = ++g_lastBindingReceipt;
+    };
     auto refuse = [&](uint8_t why, const char* detail) {
         logf("MP-NPCBIND npc=%s result=refused reason=%s eid=0x%X lua_wuid=%016llX %s", req.name, reason_name(why), req.eid,
              static_cast<unsigned long long>(req.wuid), detail ? detail : "");
@@ -1449,6 +1487,7 @@ uint8_t bind_main(const BindRequest& req) {
         if (!phys || (kind != 1 && kind != 2)) return refuse(kNotLiving, phys ? "physics is not a living entity" : "no physics");
         beast = true;
     }
+    if (req.strict && !is_a(phys, g_vftLiving)) return refuse(kNotLiving, "strict bind requires living physics");
     if (noPhys) c_bindNoPhys.fetch_add(1, std::memory_order_relaxed);
     if (parent) c_bindParented.fetch_add(1, std::memory_order_relaxed);
     if (g_bound.find(key) == g_bound.end() && g_bound.size() >= kMaxBound) return refuse(kTableFull, "");
@@ -1463,10 +1502,12 @@ uint8_t bind_main(const BindRequest& req) {
             return refuse(kOwnerBusy, "previous release still pending");
         if (bi != g_bound.end() && bi->second.wuid == wuid &&
             wo214rules::bind_noop(wo214::on(wo214rules::kBitOneBind), true, bi->second.eid, bi->second.ent, req.eid, e)) {
+            if (req.strict) return refuse(kOwnerBusy, "no new binding");
             wo214::note_rebind_noop();
             static uint32_t s_noops = 0;
             if (++s_noops <= 20 || s_noops % 200 == 0)
                 logf("MP-NPCBIND npc=%s result=ok rebind_noop=1 eid=0x%X -- already bound to this body: left as it is [n=%u]", req.name, req.eid, s_noops);
+            issueReceipt(bi->second);
             return kOk;
         }
     }
@@ -1510,6 +1551,7 @@ uint8_t bind_main(const BindRequest& req) {
          p.lateApplied * 1000.0, g_bound.size(), streamAge);
     npcprov::Sample sample;
     if (npcprov::capture(true, req.name, req.eid, e, nativeWuid, sample)) npcprov::record(sample, true, rebind);
+    issueReceipt(p);
     return kOk;
 }
 
@@ -1551,8 +1593,13 @@ void tick() {
     for (auto it = g_bound.begin(); it != g_bound.end();) {
         auto body = it++;
         if (pipeClosed) drop(body, kPipeClosed, false);
-        else if (body->second.pendingDrop != kOk)
-            drop(body, body->second.pendingDrop, body->second.tellDrop);
+        else if (body->second.pendingDrop != kOk) {
+            const auto& p = body->second;
+            if (p.strictReleasePending && (p.receiptLoad != loadsequence::stamp() ||
+                p.receiptConnection != pipe::observation_connection() ||
+                engine::entity_by_id(p.eid) != p.ent || !is_a(get_physics(p.ent), g_vftLiving))) continue;
+            drop(body, p.pendingDrop, p.tellDrop);
+        }
     }
     const uint64_t loadStamp = loadsequence::stamp();
     static uint64_t previousLoadStamp = 0;

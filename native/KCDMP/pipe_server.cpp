@@ -2157,6 +2157,20 @@ void dispatch_frame(HANDLE h, uint64_t generation, const pipecontrol::Frame& inc
                     send_result(h, false, seq, npcdrive::kBadRequest);
                     break;
                 }
+                if (req.strict) {
+                    req.readerLoad = incoming.loadStamp;
+                    req.readerConnection = generation + 1;
+                    struct BindReply { uint8_t reason = npcdrive::kFault; uint64_t receipt = 0; };
+                    BindReply reply{};
+                    const bool ran = run_sync_bounded<BindReply>(
+                        [req](BindReply& out) { out.reason = npcdrive::bind_main(req, &out.receipt); },
+                        "NpcBindStrict", reply);
+                    BYTE rb[11]{static_cast<BYTE>(ran && reply.reason == npcdrive::kOk), seq,
+                        ran ? reply.reason : static_cast<BYTE>(npcdrive::kFault)};
+                    if (rb[0]) std::memcpy(rb + 3, &reply.receipt, 8);
+                    send_frame(h, kResult, rb, sizeof rb, generation);
+                    break;
+                }
                 uint8_t r = npcdrive::kFault;
                 bool faulted = false;
                 const bool ran = run_sync_bounded<uint8_t>(
