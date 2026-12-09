@@ -1,4 +1,5 @@
 // Copyright (C) 2026 the Kingdom Come: Together contributors (AUTHORS). SPDX-License-Identifier: GPL-3.0-only
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
@@ -82,11 +83,22 @@ public class T3RejoinReceiptTests
             Set(b, "_hostModeKnown", true);
             Set(b, "_hostSharedWorld", true);
             Set(b, "_hostModeFrom", (byte)0);
-            var epochs = Get<Wo206Epochs>(b, "_w206"); epochs.LearnWorld(readerWorld, 1);
+            Set(b, "_myGhostId", (byte)2);
+            var epochs = Get<Wo206Epochs>(b, "_w206"); epochs.LearnWorld(7, 1);
             await (Task)Call(b, "SendJoinRequestAsync")!;
             uint joinId = Get<uint>(b, "_joinOutId");
             Assert.NotEqual(0u, joinId);
             Assert.Equal(Protocol.JoinRequestUp, relay.ToArray()[0]);
+            // Negotiate V1 on this request before exercising the queued offer.
+            byte[] selection = new byte[14];
+            selection[0] = Protocol.JoinQuestSelected;
+            selection[1] = Protocol.JoinQuestVersion;
+            BinaryPrimitives.WriteUInt32LittleEndian(selection.AsSpan(2), epochs.World);
+            BinaryPrimitives.WriteUInt64LittleEndian(selection.AsSpan(6), 1);
+            byte[] status = Protocol.BuildJoinUp(Protocol.JoinStatusUp, 2, joinId, selection);
+            await (Task)Call(b, "Wo123OnFrameAsync", (int)Protocol.JoinStatusDown, (byte[])[0, .. status[3..]],
+                CancellationToken.None, epochs.World, relay)!;
+            epochs.LearnWorld(readerWorld, 1);
             var offer = new WorldOffer(4, 4, 1, SHA256.HashData(new byte[] { 1, 2, 3, 4 }), 91, new byte[16]);
             var frames = new Frames(b); frames.Offer(DownOffer(joinId, offer), readerWorld);
             // This is the actual main-queue race: the reader already knows8
