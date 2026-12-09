@@ -62,7 +62,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
     [InlineData(false)]
     [InlineData(true)]
     public Task A_hosts_and_B_joins_from_the_main_menu(bool dropFirstSnapshot) =>
-        RunAsync("A", "B", dropFirstSnapshot, usePhysicalSaveCadence: true);
+        RunAsync("A", "B", dropFirstSnapshot, usePhysicalSaveCadence: true, startRelayWriter: true);
 
     [Theory]
     [InlineData(false)]
@@ -74,7 +74,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
     [InlineData("A", "B")]
     [InlineData("B", "A")]
     public Task A_newer_local_save_and_choice_during_transfer_do_not_replace_the_requested_character(string host, string guest) =>
-        RunAsync(host, guest, dropFirstSnapshot: false, JoinProbe.ChangeCharacter);
+        RunAsync(host, guest, dropFirstSnapshot: false, JoinProbe.ChangeCharacter, startRelayWriter: true);
 
     [Theory]
     [InlineData("A", "B")]
@@ -148,7 +148,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
     [InlineData(3)]
     [InlineData(4)]
     public Task Host_departure_parks_the_loaded_world_and_preserves_the_personal_save(int players) =>
-        RunAsync("A", "B", dropFirstSnapshot: false, extraPeers: players - 2, pauseAfterJoin: true);
+        RunAsync("A", "B", dropFirstSnapshot: false, extraPeers: players - 2, pauseAfterJoin: true, startRelayWriter: true);
 
     [Theory]
     [InlineData(true)]
@@ -163,7 +163,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
     [InlineData(true, true)]
     public Task Private_return_loads_only_the_selected_bytes_or_uses_the_menu(bool relayEof, bool replaceAfterHash) =>
         RunAsync(relayEof ? "B" : "A", relayEof ? "A" : "B", dropFirstSnapshot: false,
-            relayEofWorldRecovery: relayEof ? true : null, homeProbe: replaceAfterHash);
+            relayEofWorldRecovery: relayEof ? true : null, homeProbe: replaceAfterHash, startRelayWriter: true);
 
     [Fact]
     public Task Menu_exit_keeps_the_read_lease_when_the_dispatched_http_response_fails() =>

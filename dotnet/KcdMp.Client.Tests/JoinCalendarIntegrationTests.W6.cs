@@ -16,7 +16,7 @@ public sealed partial class JoinCalendarIntegrationTests
     [InlineData("B", "A", "changed-home")]
     public Task Fresh_menu_joins_and_returns_to_its_verified_original_when_the_newest_checkpoint_is_unavailable(
         string host, string guest, string newerStart) =>
-        RunAsync(host, guest, dropFirstSnapshot: false, JoinProbe.LocalFresh, homeProbe: false, newerStart: newerStart);
+        RunAsync(host, guest, dropFirstSnapshot: false, JoinProbe.LocalFresh, homeProbe: false, newerStart: newerStart, startRelayWriter: true);
 
     private static async Task<string> FreshChoiceWithNewerUnavailableCheckpointAsync(SaveFixture fixture, string newerStart)
     {
