@@ -356,10 +356,10 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
                 return;
             }
 
-            var atOffer = new TaskCompletionSource<(long ClockIn, HostCalendarSample? Bootstrap)>(
+            var atOffer = new TaskCompletionSource<(long ClockIn, HostCalendarSample? Bootstrap, byte[] Offer)>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
             byte[]? original = probe == JoinProbe.ChangeCharacter ? File.ReadAllBytes(fixture.GuestOwnSave) : null;
-            guestLink.BeforeFirstOffer = () =>
+            guestLink.BeforeFirstOffer = offer =>
             {
                 if (original is not null)
                 {
@@ -369,7 +369,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
                     File.WriteAllBytes(Path.Combine(fixture.GuestSaves, "playline0", "save002.whs"), WhsSaveTests.File(newer));
                     Call(guest, "Wo125OnConsoleChoice", "playline0/save002");
                 }
-                atOffer.TrySetResult((Get<long>(guest, "_w200ClockIn"), Get<HostCalendarSample?>(guest, "_hostCalendarBootstrap")));
+                atOffer.TrySetResult((Get<long>(guest, "_w200ClockIn"), Get<HostCalendarSample?>(guest, "_hostCalendarBootstrap"), offer));
             };
             if (probe == JoinProbe.Scope) guestLink.ProbeCalendarEpoch = Get<Wo206Epochs>(guest, "_w206").World;
             if (boundary is not null)
@@ -398,6 +398,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
                 var settling = Get<ConcurrentDictionary<string, byte>>(host, "_saveSettling");
                 await WaitAsync(() => Get<uint>(host, "_worldSavedSeq") > prior && !settling.ContainsKey(auto),
                     "watcher finished announcing the independent autosave", ct);
+                Assert.Equal(1u, Get<uint>(host, "_worldSavedSeq")); // Only the independent autosave has been published.
                 Assert.False(completion.IsCompleted);
                 Assert.False(atOffer.Task.IsCompleted);
                 Assert.Equal(0, guestGame.JoinLoadsIssued);
@@ -479,7 +480,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
             // its Henry pair and chest sidecar. The guest notification follows both writes.
             // Drain it before any success assertion can unwind and delete the temporary tree.
             if (resumeReason == "ready") await guestGame.WaitForJoinedNotificationAsync(ct);
-            var (clockAtOffer, bootstrapAtOffer) = await atOffer.Task.WaitAsync(ct);
+            var (clockAtOffer, bootstrapAtOffer, receivedOffer) = await atOffer.Task.WaitAsync(ct);
             Assert.NotEmpty(guestLink.FrozenSnapshots);
             Assert.All(guestLink.FrozenSnapshots, snapshot => Assert.Equal(joinId, snapshot.JoinId));
             Assert.True(resumeReason == "ready",
@@ -527,7 +528,10 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
                 Assert.True(bootstrapAtOffer?.ReadyForJoin(Environment.TickCount64, joinId));
             }
 
-            AssertReady(await hostLink.Ready.WaitAsync(ct), guestPeer.Id, hostPeer.Id, joinId, Volatile.Read(ref guestLink.LastManifest));
+            uint expectedSaveSeq = probe == JoinProbe.UnrelatedAutoSave ? 2u : 1u;
+            if (probe == JoinProbe.UnrelatedAutoSave)
+                AssertManualOffer(receivedOffer, hostPeer.Id, guestPeer.Id, joinId, expectedSaveSeq);
+            AssertReady(await hostLink.Ready.WaitAsync(ct), guestPeer.Id, hostPeer.Id, joinId, Volatile.Read(ref guestLink.LastManifest), expectedSaveSeq);
             await WaitAsync(() => Get<object?>(host, "_hostJoin") is null && Get<string>(guest, "_joinUiState") == "in",
                 "the host finished the join and the guest entered the world", ct);
             Assert.True(Get<bool>(guest, "_joinedWorld"));
@@ -1083,7 +1087,16 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
         Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertReady(ready, guest, host, 7, received));
     }
 
-    private static void AssertReady(byte[] payload, byte guest, byte host, uint joinId, byte[]? manifestPayload)
+    private static void AssertManualOffer(byte[] payload, byte host, byte guest, uint joinId, uint expectedSaveSeq)
+    {
+        Assert.True(Protocol.TrySplitJoinDown(payload, out byte source, out byte target, out uint offerId, out var body));
+        Assert.Equal((host, guest, joinId), (source, target, offerId));
+        var offer = WorldOffer.TryDecode(body, out _);
+        Assert.True(offer.HasValue);
+        Assert.Equal(expectedSaveSeq, offer.Value.WorldSavedSeq);
+    }
+
+    private static void AssertReady(byte[] payload, byte guest, byte host, uint joinId, byte[]? manifestPayload, uint expectedSaveSeq = 1)
     {
         Assert.True(Protocol.TrySplitJoinDown(payload, out byte source, out byte target, out uint readyId, out var body));
         Assert.Equal((guest, host, joinId), (source, target, readyId));
@@ -1095,7 +1108,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
         Assert.True(Protocol.ValidJoinHandoffBody(Protocol.JoinStatusDown, manifest));
         Assert.Equal(Protocol.JoinQuestManifest, manifest[0]);
         Assert.Equal(joinId, BinaryPrimitives.ReadUInt32LittleEndian(manifest[2..]));
-        Assert.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(manifest[10..]));
+        Assert.Equal(expectedSaveSeq, BinaryPrimitives.ReadUInt32LittleEndian(manifest[10..]));
         Assert.Equal(SHA256.HashData(manifest), body[2..].ToArray());
     }
 
@@ -1307,7 +1320,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
         public volatile uint ProbeCalendarEpoch;
         public byte[]? LastManifest;
         public Task<byte[]> Ready => _ready.Task;
-        public Action? BeforeFirstOffer { get; set; }
+        public Action<byte[]>? BeforeFirstOffer { get; set; }
         public Func<ReplayPacket, bool>? DropIncoming { get; set; }
         public Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask>? BeforeWrite { get; set; }
         public readonly ConcurrentQueue<uint> Aborts = new();
@@ -1349,7 +1362,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
                     Disconnected.Enqueue(packet.Payload[0]);
                 if (packet.Type == Protocol.WorldOfferDown)
                 {
-                    BeforeFirstOffer?.Invoke();
+                    BeforeFirstOffer?.Invoke(packet.Payload);
                     BeforeFirstOffer = null;
                 }
                 if (WithholdWorldTransfer && packet.Type is Protocol.WorldOfferDown or Protocol.WorldChunkDown) continue;
