@@ -188,7 +188,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
         BoundaryProbe? boundary = null, int extraPeers = 0, bool pauseAfterJoin = false, bool? relayEofWorldRecovery = null,
         bool? homeProbe = null, bool failExitResponse = false, string? newerStart = null, F4Probe? f4 = null,
         ITestOutputHelper? f4Output = null, bool usePhysicalSaveCadence = false, bool? oldSaveFirst = null, bool verifyBaseline = false,
-        bool startRelayWriter = false)
+        bool startRelayWriter = false, MarkedCase? markedCase = null)
     {
         using var fixture = new SaveFixture();
         string? checkpointPath = probe == JoinProbe.LocalFresh ? fixture.RecordLocalCheckpoint() : null;
@@ -196,7 +196,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
         string? chosen = newerStart is null ? null : await FreshChoiceWithNewerUnavailableCheckpointAsync(fixture, newerStart);
         var homeHashes = newerStart is null ? null : Directory.EnumerateFiles(fixture.GuestSaves, "*.whs", SearchOption.AllDirectories)
             .ToDictionary(path => path, path => SHA256.HashData(File.ReadAllBytes(path)));
-        bool longProbe = f4 is not null || probe is JoinProbe.PlayerJoinLoop or JoinProbe.ReturnDeadlineLoop;
+        bool longProbe = markedCase.HasValue || f4 is not null || probe is JoinProbe.PlayerJoinLoop or JoinProbe.ReturnDeadlineLoop;
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(longProbe ? 90 : boundary is null ? 25 : 40));
         var ct = stop.Token;
         await using var relay = await ReplayRelay.StartAsync(ct);
@@ -330,6 +330,13 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
             Assert.True(Property<bool>(guest, "WorldSyncEffective"));
             Assert.False(Property<bool>(guest, "WorldSyncReady"));
             Assert.Equal(WorldLoadPhase.Menu, Get<WorldLoadSequence>(guest, "_worldLoad").Current.Phase);
+
+            if (markedCase is { } scenario)
+            {
+                await MarkedRejoinAsync(scenario, host, guest, hostPipe, hostGame, guestGame,
+                    hostPeer.Id, guestPeer.Id, hostLink, guestLink, ct);
+                return;
+            }
 
             if (f4 is { } loop && loop != F4Probe.HostReturn)
             {

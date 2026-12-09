@@ -325,6 +325,8 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
         Protocol.Wo216OpBrains when request.Length == 1 => [1, seq, request[0], 0, .. "decision_gate=armed story_gate=armed"u8],
         Protocol.Wo200OpConfig when request.Length == 7 => [1, seq, request[0], 0, request[1], request[2]],
         Protocol.Wo184OpSaveState when request.Length == 1 => [1, seq, request[0], 0, 1, 0, 0, (byte)(CanQuickSave ? 1 : 0)],
+        Protocol.Wo178OpSaveManual when request.Length == 84 && request[1] == 255 && request[2] == 2 =>
+            TransferManual(seq, request),
         Protocol.Wo178OpSaveManual when request.Length == 20 && request[1] == 0xff && request[2] == 1 =>
             ScopedManualSave(seq, request),
         Protocol.Wo178OpSaveManual when ManualSaveAdmitted is { } accept && request.Length >= 2 &&
@@ -332,6 +334,46 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
         Protocol.H21OpSnapshot when request.Length == 26 => ScopedSnapshot(seq, request[1..]),
         _ => [0, seq, request[0], (byte)PipeReason.UnknownCommand],
     };
+
+    public Guid ExpectedTransferNonce { get; set; }
+    public Action<Guid, uint>? TransferAdmitted { get; set; }
+    private byte[]? _reservation;
+    private bool _submitted;
+
+    private byte[] TransferManual(byte seq, ReadOnlySpan<byte> row)
+    {
+        byte[] bad = [0, seq, row[0], (byte)PipeReason.LoadRefused];
+        var agent = new Guid(row.Slice(4, 16));
+        uint join = BinaryPrimitives.ReadUInt32LittleEndian(row[20..]);
+        ulong gen = BinaryPrimitives.ReadUInt64LittleEndian(row[28..]);
+        if (ExpectedTransferNonce == Guid.Empty || agent == Guid.Empty || join == 0 ||
+            BinaryPrimitives.ReadUInt32LittleEndian(row[24..]) == 0 || gen == 0 || gen != _loadGeneration ||
+            _loadPhase is (byte)WorldLoadPhase.Menu or (byte)WorldLoadPhase.Exit ||
+            System.Text.Encoding.ASCII.GetString(row.Slice(36, 32)) != ExpectedTransferNonce.ToString("N") ||
+            _saveAgent.HasValue && _saveAgent != agent) return bad;
+        string name = "KCT.Q1." + Convert.ToHexString(row[68..]);
+        if (!Mutex.TryOpenExisting(name + ".gate", out var gate)) return bad;
+        using (gate)
+        {
+            if (!gate.WaitOne(0)) return bad;
+            try
+            {
+                if (!Mutex.TryOpenExisting(name + ".permit", out var permit)) return bad;
+                permit.Dispose();
+                if (row[3] == 0 && _reservation == null) _reservation = row[4..].ToArray();
+                else if (row[3] == 2 && !_submitted && _reservation != null &&
+                    row[4..].SequenceEqual(_reservation) && TransferAdmitted != null)
+                {
+                    _submitted = true;
+                    _saveAgent = agent;
+                    TransferAdmitted(ExpectedTransferNonce, join);
+                }
+                else return bad;
+                return [1, seq, row[0], 0, 1, 1];
+            }
+            finally { gate.ReleaseMutex(); }
+        }
+    }
 
     private Guid? _saveAgent;
     private byte[] ScopedManualSave(byte seq, ReadOnlySpan<byte> request)

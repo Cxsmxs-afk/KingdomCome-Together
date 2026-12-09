@@ -158,13 +158,29 @@ internal sealed class JoinCalendarTestEngine : IAsyncDisposable
         }
     }
 
-    public void PublishHostSave()
+    public bool ModelIdentify { get; set; }
+    public void PublishHostSave() => PublishManual(null, true);
+
+    public void PublishManual(Guid? marker, bool diskSuccess)
     {
         if (_hostSave is not { } hostSave) return;
         int index = Interlocked.Increment(ref _saveIndex);
         string path = Path.Combine(_saves, "playline0", FormattableString.Invariant($"save{index:D3}.whs"));
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         byte[] bytes = hostSave(index);
+        if (marker is { } tag)
+        {
+            var container = WhsSave.Inflate(bytes);
+            var description = System.Xml.Linq.XElement.Parse(System.Text.Encoding.UTF8.GetString(container.DescBytes));
+            description.Name = "C_SaveGameDescription";
+            description.SetAttributeValue("SaveId", index);
+            description.SetAttributeValue("SaveType", "ManualSave");
+            description.SetAttributeValue("QuestNameOverride", "kct_jms_" + tag.ToString("N"));
+            bytes = WhsSave.Deflate(System.Text.Encoding.UTF8.GetBytes(description.ToString()), container.Raw, container.FooterTail);
+            Feed($"Writing {container.Raw.Length} bytes to file '%USER%/saves/playline0/save{index:D3}.whs'...");
+            Feed($"Sending E_MMI_SaveGameRequestEnd for savegame type ManualSave, questNameOverride: 'kct_jms_{tag:N}'");
+            Feed("Saving process ended with result: success.");
+        }
         if (_publishCompletedSave)
         {
             // Tell the accelerated settle clock about a save only after all
@@ -175,6 +191,9 @@ internal sealed class JoinCalendarTestEngine : IAsyncDisposable
         }
         else File.WriteAllBytes(path, bytes);
         SaveWritten?.Invoke(path);
+        if (marker.HasValue && diskSuccess)
+            Feed($"[SAVE GAME] Binary saveload: After writing, result: SUCCESS   filesize/uncompressed: {bytes.Length}/{WhsSave.Inflate(bytes).Raw.Length}");
+
     }
 
     private void ConsoleCommand(string command)
@@ -184,10 +203,11 @@ internal sealed class JoinCalendarTestEngine : IAsyncDisposable
         {
             lock (_logGate) _pauseJoin = pause.Groups[1].Value;
             _paused.TrySetResult();
-            if (!WithholdPauseReply) Emit("join_try", $"{pause.Groups[1].Value} paused 0");
+            if (!WithholdPauseReply) Emit("join_try", $"{pause.Groups[1].Value} " +
+                (ModelIdentify && command.Contains(", true) else", StringComparison.Ordinal) ? "identify 0" : "paused 0"));
         }
 
-        var ticket = Regex.Match(command, """KCD2MP_JoinWorldSaveV1\("join", \d+, "([0-9a-f]{8})", "(j1:[0-9a-f]{32})", "\d+"\)""");
+        var ticket = Regex.Match(command, """KCD2MP_JoinWorldSaveV1\("(?:join|identify)", \d+, "([0-9a-f]{8})", "(j1:[0-9a-f]{32})", "\d+"\)""");
         if (ticket.Success && ticket.Groups[1].Value == _pauseJoin)
             Emit("w178_save", ticket.Groups[2].Value);
 
