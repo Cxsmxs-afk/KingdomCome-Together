@@ -9,6 +9,42 @@ namespace KcdMp.Client.Tests;
 public sealed class JoinCalendarTestEngineTests
 {
     [Fact]
+    public async Task Quest_input_replies_to_the_request_token_and_releases_only_the_held_lease()
+    {
+        var root = Directory.CreateTempSubdirectory("kct-join-input-");
+        try
+        {
+            await using var engine = new JoinCalendarTestEngine(Path.Combine(root.FullName, "game.log"), root.FullName, null, () => { });
+            var replies = new List<string>();
+            engine.Transport.GameEvent += (name, args) => { if (name == "wo124_reply") replies.Add(args); };
+            const string lease = "00000001-0000000000000001", other = "00000001-0000000000000002";
+            Task Ask(string token, string owner, string action) => engine.Transport.ExecuteNowAsync(
+                $"KCD2MP_JoinQuestInput(\"{token}\", \"{owner}\", {action})");
+            Task Release(string owner) => engine.Transport.ExecuteNowAsync($"KCD2MP_JoinQuestInput(nil, \"{owner}\", false, false)");
+            const string acquire = "true, nil, \"1\", \"00000002\"";
+            await Ask("00000001", lease, acquire);
+            Assert.Equal(new[] { "00000001 refused" }, replies);
+            Directory.CreateDirectory(Path.Combine(root.FullName, "playline0"));
+            File.WriteAllBytes(Path.Combine(root.FullName, "playline0", "mpworld00000001.whs"), new byte[] { 1 });
+            Task Load() => engine.Transport.ExecuteNowAsync("""KCD2MP_Wo124LoadGame(0,"mpworld00000001","join-command")""");
+            await Load();
+            await Ask("00000002", lease, acquire);
+            await Ask("00000003", other, acquire);
+            await Release(other);
+            await Ask("00000004", other, "\"verify\"");
+            await Ask("00000005", lease, "\"verify\"");
+            await Release(lease);
+            await Ask("00000006", lease, "\"verify\"");
+            await Ask("00000007", other, acquire);
+            await Load();
+            await Ask("00000008", other, "\"verify\"");
+            Assert.Equal(new[] { "00000001 refused", "00000002 held", "00000003 refused", "00000004 refused",
+                "00000005 held", "00000006 refused", "00000007 held", "00000008 refused" }, replies);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task Http_dispatch_returns_while_the_engine_log_is_busy()
     {
         var root = Directory.CreateTempSubdirectory("kct-join-console-boundary-");

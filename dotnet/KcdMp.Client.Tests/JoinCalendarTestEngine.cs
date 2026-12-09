@@ -33,7 +33,8 @@ internal sealed class JoinCalendarTestEngine : IAsyncDisposable
     private readonly TaskCompletionSource<string> _resumed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _paused = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<long> _firstResumeFailure = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private string? _pauseJoin;
+    private string? _pauseJoin, _questInputLease;
+    private long _questInputHeldAt;
     private long _resumedAt;
     private int _resumeAttempts;
     private readonly Channel<bool> _joinedNotifications = Channel.CreateUnbounded<bool>();
@@ -147,7 +148,11 @@ internal sealed class JoinCalendarTestEngine : IAsyncDisposable
     {
         lock (_logGate)
         {
-            if (name == "wo124_where") _where = args;
+            if (name == "wo124_where")
+            {
+                _where = args;
+                if (args != "world") _questInputLease = null;
+            }
             _feed($"[KCD2-MP-EVT] v1 {++_eventSequence} {name} {args}".AsSpan());
         }
     }
@@ -198,7 +203,7 @@ internal sealed class JoinCalendarTestEngine : IAsyncDisposable
         {
             string path = Path.Combine(_saves, $"playline{exit.Groups[1].Value}", exit.Groups[2].Value + ".whs");
             Assert.True(File.Exists(path));
-            lock (_logGate) _where = "loading";
+            lock (_logGate) { _where = "loading"; _questInputLease = null; }
             _exitLoad.TrySetResult(path);
             _exitLoads.Writer.TryWrite(path);
             if (!DeferExitFileRead) CompleteExitLoad(path);
@@ -206,6 +211,9 @@ internal sealed class JoinCalendarTestEngine : IAsyncDisposable
 
         var retry = Regex.Match(command, @"KCD2MP_W154MenuReturnRetry\((true|false)\)");
         if (retry.Success) ReturnRetryVisible = retry.Groups[1].Value == "true";
+
+        if (command.Contains("KCD2MP_JoinQuestInput(", StringComparison.Ordinal))
+            AnswerQuestInput(command);
 
         var query = Regex.Match(command, """(KCD2MP_Wo125LastLoaded|KCD2MP_Wo124Lock|KCD2MP_Wo124Henry|KCD2MP_W154Where)\("(r?[0-9a-f]{8})"(, true)?\)""");
         if (query.Success) AnswerQuery(query.Groups[1].Value, query.Groups[2].Value, query.Groups[3].Success);
@@ -255,6 +263,7 @@ internal sealed class JoinCalendarTestEngine : IAsyncDisposable
         {
             Assert.True(File.Exists(path), $"The agent asked the engine to load a missing save: {name}.");
             _where = "loading";
+            _questInputLease = null;
             Feed($"Loading saved game '{path}'");
             if (joined)
             {
@@ -286,6 +295,32 @@ internal sealed class JoinCalendarTestEngine : IAsyncDisposable
         _gameplayStarted();
         _where = "world";
         Feed("Gameplay started");
+    }
+
+    private void AnswerQuestInput(string command)
+    {
+        var call = Regex.Match(command, """KCD2MP_JoinQuestInput\((?:"(?<token>[0-9a-f]{8})"|nil), "(?<lease>[0-9a-f]{8}-[0-9a-f]{16})", (?:(?<take>true), nil, "[0-9]+", "[0-9A-F]{8}"|(?<verify>"verify")|(?<release>false), (?:true|false))\)""");
+        if (!call.Success) return;
+        string lease = call.Groups["lease"].Value;
+        lock (_logGate)
+        {
+            bool held = false;
+            if (call.Groups["take"].Success && _where == "world" && _questInputLease is null &&
+                _lastLoaded == "mpworld" + lease[..8])
+            {
+                _questInputLease = lease;
+                _questInputHeldAt = Stopwatch.GetTimestamp();
+                held = true;
+            }
+            else if (call.Groups["verify"].Success)
+                held = _where == "world" && _questInputLease == lease &&
+                    Stopwatch.GetElapsedTime(_questInputHeldAt) < TimeSpan.FromSeconds(180);
+            else if (call.Groups["release"].Success && _questInputLease == lease)
+                _questInputLease = null;
+
+            if (call.Groups["token"].Success)
+                Emit("wo124_reply", $"{call.Groups["token"].Value} {(held ? "held" : "refused")}");
+        }
     }
 
     private void AnswerQuery(string query, string token, bool fullPath)
