@@ -104,6 +104,12 @@ public:
     uint64_t generation() const { return counts_.world_gen; }
     uint64_t connection() const { return connection_; }
 
+    uint64_t transfer_connection(uint64_t expected) const {
+        if (!expected || expected != generation() || phase_ == Phase::Disabled ||
+            phase_ == Phase::Exit || phase_ == Phase::Menu) return 0;
+        return connection_;
+    }
+
     bool snapshot_allowed(uint64_t received, uint64_t expectedGeneration, bool final) const {
         if (!connection_ || !expectedGeneration || expectedGeneration != generation() ||
             received != stamp_ || flags_) return false;

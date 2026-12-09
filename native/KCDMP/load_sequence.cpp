@@ -97,6 +97,11 @@ bool allows(uint64_t received, Access access) {
     return false;
 }
 
+uint64_t transfer_connection(uint64_t expected) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    return g_state.transfer_connection(expected);
+}
+
 bool calendar_allowed() {
     std::lock_guard<std::mutex> lock(g_stateMutex);
     return calendar_allowed(g_state.phase(), g_state.flags());

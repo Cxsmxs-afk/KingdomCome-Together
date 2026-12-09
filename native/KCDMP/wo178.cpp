@@ -3,6 +3,7 @@
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
 #include "wo178.h"
 #include "transfer_save_probe.h"
+#include "load_sequence.h"
 #include "quest_checkpoint_write.h"
 #include "wo187.h"
 #include "wo166.h"
@@ -1019,16 +1020,13 @@ uint8_t handle(uint8_t op, const uint8_t* body, size_t len, uint8_t* out, size_t
                         return wo163::kROk;
                     }
                     auto& probe = transfer_probe();
-                    if (body[3] == 0 && probe.reserve(body,len)) {
-                        out[1]=1;
-                        return wo163::kROk;
-                    }
-                    if (!probe.matches(body,len)) return wo163::kRBadRequest;
                     wo137::CheckpointWrite permit;
-                    if (!permit.acquire(body+68)) return wo163::kRBadRequest;
-                    out[1] = probe.submit([&](const char* marker) {
-                        return request_manual("world:transfer-probe", &agent, marker);
-                    });
+                    out[1] = probe.dispatch(body, len,
+                        [&] { return permit.acquire(body + 68); },
+                        loadsequence::transfer_connection,
+                        [&](const char* marker) { return request_manual("world:transfer-probe", &agent, marker); });
+                    if (out[1] == TransferSaveProbe::rejected) return wo163::kRBadRequest;
+                    if (body[3] == 0) return wo163::kROk;
                     uint32_t join=0;
                     std::memcpy(&join,body+20,sizeof join);
                     logf("WO178-TRANSFER-PROBE join=%08x tag=kct_jms_%.*s request_result=%u",join,32,reinterpret_cast<const char*>(body+36),unsigned(out[1]));

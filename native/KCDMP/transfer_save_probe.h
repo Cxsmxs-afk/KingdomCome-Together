@@ -11,6 +11,7 @@ namespace kcdmp {
 class TransferSaveProbe {
     char marker_[41]{};
     std::array<uint8_t,80> binding_{};
+    uint64_t connection_ = 0;
     bool reserved_ = false, used_ = false;
     static bool any(const uint8_t* p, size_t n) {
         for (size_t i=0; i<n; ++i) if (p[i]) return true;
@@ -41,6 +42,22 @@ public:
     bool matches(const uint8_t* p, size_t n) const {
         return reserved_ && !used_ && n==84 && p[1]==255 && p[2]==2 && p[3]==2 &&
             std::memcmp(binding_.data(),p+4,binding_.size())==0 && any(p+68,16);
+    }
+    static constexpr uint8_t rejected = 255;
+    template<class Acquire, class Connection, class Call>
+    uint8_t dispatch(const uint8_t* p, size_t n, Acquire acquire, Connection current, Call call) {
+        if (n != 84 || (p[3] != 0 && !matches(p,n)) || !acquire()) return rejected;
+        uint64_t expected = 0;
+        std::memcpy(&expected, p + 28, sizeof expected); // WO178 runs on Windows x64
+        const uint64_t connection = current(expected);
+        if (!connection) return rejected;
+        if (p[3] == 0) {
+            if (!reserve(p,n)) return rejected;
+            connection_ = connection;
+            return 1;
+        }
+        if (connection != connection_) return rejected;
+        return submit(call);
     }
     template<class Submit> auto submit(Submit&& call) {
         used_ = true; // Never reissue after refusal, fault, or an uncertain response.

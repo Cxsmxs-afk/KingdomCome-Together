@@ -6,6 +6,7 @@
 #undef NDEBUG
 #endif
 #include <cassert>
+#include "../../KCDMP/load_sequence_rules.h"
 #include <cstring>
 int main() {
     using namespace kcdmp;
@@ -34,4 +35,36 @@ int main() {
     p[3]=2; assert(fault.matches(p,84));
     try { fault.submit([](const char*) -> bool { throw 1; }); assert(false); } catch(int) {}
     assert(!fault.matches(p,84));
+    // A retained request is delivered entirely after a valid native transition.
+    loadsequence::State world;
+    auto enter = [&](unsigned id, unsigned gen, unsigned conn) {
+        return world.apply({loadsequence::Phase::Play, 0, gen, id, 0}, conn, id);
+    };
+    assert(enter(1,4,10));
+    TransferSaveProbe delayed(nonce);
+    bool open = false;
+    unsigned calls = 0;
+    auto dispatch = [&]() {
+        return delayed.dispatch(p,sizeof p,[&] { return open; },
+            [&](uint64_t expected) { return world.transfer_connection(expected); },
+            [&](const char*) { ++calls; open = false; return uint8_t{1}; });
+    };
+    p[3]=0;
+    assert(dispatch()==TransferSaveProbe::rejected); // cancelled before reserve
+    open=true; assert(dispatch()==1);
+    p[3]=2;
+    open=false; assert(dispatch()==TransferSaveProbe::rejected && calls==0);
+    open=true; assert(enter(2,5,10));
+    assert(dispatch()==TransferSaveProbe::rejected && calls==0);
+    assert(enter(1,4,11)); // replacement agent repeats numeric world generation
+    assert(dispatch()==TransferSaveProbe::rejected && calls==0);
+    TransferSaveProbe admitted(nonce);
+    auto send = [&]() {
+        return admitted.dispatch(p,sizeof p,[&] { return open; },
+            [&](uint64_t expected) { return world.transfer_connection(expected); },
+            [&](const char*) { open=false; ++calls; return uint8_t{1}; });
+    };
+    p[3]=0; assert(send()==1);
+    p[3]=2; assert(send()==1 && calls==1); // cancel after admission cannot recall engine call
+    open=true; assert(send()==TransferSaveProbe::rejected && calls==1);
 }
