@@ -4858,7 +4858,7 @@ public partial class GameBridge(ClientConfig config)
                 QuestOrderAtRead(type, payload, stream, stamp);
                 var inFrame = new InFrame(type, payload, arrival, stamp)
                 {
-                    JoinLink = type is Protocol.JoinRequestDown or Protocol.JoinStatusDown ? stream : null,
+                    JoinLink = type is Protocol.JoinRequestDown or Protocol.JoinStatusDown or Protocol.JoinAbortDown ? stream : null,
                     LoadScoped = LoadSequenceEnabled && LoadSequenceWorldFrame(type, payload),
                     LoadGeneration = load.Generation, LoadCancellation = load.Token,
                     Presentation = presentation, MarkerPeerSerial = markerPeer,

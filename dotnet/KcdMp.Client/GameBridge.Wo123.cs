@@ -339,6 +339,14 @@ public partial class GameBridge
             case Protocol.JoinAbortDown:
                 if (_hostJoin is { } ja && ja.JoinId == joinId && ja.Joiner == src && Wo206JoinMessageAdmitted(type, joinId, src))
                 {
+                    if (body is [Protocol.JoinAbortJoinerCancel] && ja.Phase is "deferred" or "saving")
+                    {
+                        // The host does not read Inbox during preflight or the save proof wait.
+                        if (payload[1] == _myGhostId && receivedOn != null &&
+                            ReferenceEquals(receivedOn, ja.QuestScope.Relay) && ReferenceEquals(receivedOn, _wo122Stream))
+                            ja.Cancel("cancel");
+                        return;
+                    }
                     ja.Inbox.Writer.TryWrite(((byte)type, body));
                     return;
                 }
@@ -684,6 +692,7 @@ public partial class GameBridge
                 $"MP-JOIN host: join 0x{j.JoinId:x8} world={save.Display} bytes={bytes.Length} chunks={sender.ChunkCount} sha256={sha[..16]} worldsaved_seq={save.Seq} md5={v.Md5[..8].ToLowerInvariant()} verify=ok save_ms={(DateTime.UtcNow - t0).TotalMilliseconds:F0}"));
 
             // ---- 3. offer + windowed chunks
+            dct.ThrowIfCancellationRequested();
             j.Phase = "sending";
             await TrySendStatusAsync(j, Protocol.JoinStateSending, "none");
             await Wo125SendBranchReplayAsync(j.JoinId);   // WO-125: the joiner picks the snapshot paired with this branch
@@ -693,7 +702,11 @@ public partial class GameBridge
                 Console.WriteLine($"MP-H21-RUN result=refused reason=retired-world join={j.JoinId:x8}");
                 return;
             }
-            await WriteJoinAsync(sender.BuildOfferPacket());
+            var offerLink = j.QuestScope.Relay ?? throw new IOException("missing join connection");
+            await WriteScopedPacketAsync(offerLink, sender.BuildOfferPacket(), dct,
+                new RelayWriteScope(() => j.CancelReason ?? (ReferenceEquals(offerLink, _wo122Stream) ? null : "relay-replaced"),
+                    why => Console.WriteLine($"MP-JOIN offer for 0x{j.JoinId:x8} dropped: {why}"), () => { }));
+            dct.ThrowIfCancellationRequested();
             var sendT0 = DateTime.UtcNow;
             var lastProgress = DateTime.MinValue;
             var lastAckAt = DateTime.UtcNow;

@@ -55,12 +55,6 @@ public sealed partial class JoinCalendarIntegrationTests
         }
         guestGame.Emit("join_cancel", "");
         await WaitAsync(() => hostLink.Aborts.Contains(a), "guest cancel for A reached the host reader", ct);
-        if (!transferred)
-        {
-            // No Offer exists. The host's transfer loop cannot drain its inbox while awaiting the save.
-            // End the attempt through the normal ID-scoped host command to test B's guard independently.
-            hostGame.Emit("join_cancel", a.ToString("x8"));
-        }
         await WaitAsync(() => Get<object?>(host, "_hostJoin") is null, "host teardown for A", ct);
         Assert.Equal("cancel", await hostGame.Resumed.WaitAsync(ct));
         if (transferred)
