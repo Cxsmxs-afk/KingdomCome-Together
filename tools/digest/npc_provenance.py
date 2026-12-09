@@ -122,6 +122,22 @@ def audit(host, guest, name, host_line=None, guest_line=None):
     return (2 if invalid or conflicts else 1), result
 
 
+def lua_observation(lines, number, name):
+    """Report the producer's local observation without joining it to either native row."""
+    for index, line in enumerate(lines, 1):
+        if index != number:
+            continue
+        _, marker, payload = line.partition("[KCD2-MP] MP-NPC-DIST ")
+        fields = tokens(payload) if marker else {}
+        required = {"role": "guest", "npc": name, "state": "readable",
+                    "puppet_eid_match": "1", "standin": "exact-owned"}
+        exact = (all(fields.get(key) == value for key, value in required.items())
+                 and all(fields.get(key) not in (None, "-", "missing", "nil")
+                         for key in ("token", "session", "gen", "rev", "expected", "sample_eid")))
+        return {"line": number, "reported_standin": "exact-owned" if exact else "unconfirmed"}
+    return {"line": number, "reported_standin": "line-not-found"}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host_native_log", type=Path)
@@ -129,9 +145,13 @@ def main(argv=None):
     parser.add_argument("name")
     parser.add_argument("--host-line", type=int)
     parser.add_argument("--guest-line", type=int)
+    parser.add_argument("--guest-lua", type=Path, help="guest kcd.log for a separate local observation")
+    parser.add_argument("--lua-line", type=int, help="physical MP-NPC-DIST line in the guest log")
     args = parser.parse_args(argv)
+    if (args.guest_lua is None) != (args.lua_line is None):
+        parser.error("--guest-lua and --lua-line must be supplied together")
     if not NAME.fullmatch(args.name) or any(
-        number is not None and number < 1 for number in (args.host_line, args.guest_line)
+        number is not None and number < 1 for number in (args.host_line, args.guest_line, args.lua_line)
     ):
         parser.error("use an exact ASCII NPC name and positive physical line numbers")
     try:
@@ -140,8 +160,13 @@ def main(argv=None):
         with (args.host_native_log.open(encoding="utf-8-sig", errors="replace") as host,
               args.guest_native_log.open(encoding="utf-8-sig", errors="replace") as guest):
             code, result = audit(host, guest, args.name, args.host_line, args.guest_line)
+        if args.guest_lua is not None:
+            if any(args.guest_lua.samefile(path) for path in (args.host_native_log, args.guest_native_log)):
+                parser.error("guest Lua evidence requires a separate game log")
+            with args.guest_lua.open(encoding="utf-8-sig", errors="replace") as lua:
+                result["guest_lua"] = lua_observation(lua, args.lua_line, args.name)
     except OSError:
-        code, result = 2, {"evidence": "invalid-input", "reasons": ["unreadable-native-log"]}
+        code, result = 2, {"evidence": "invalid-input", "reasons": ["unreadable-input-log"]}
     print(json.dumps(result, sort_keys=True))
     return code
 

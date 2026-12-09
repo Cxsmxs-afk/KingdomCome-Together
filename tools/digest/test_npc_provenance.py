@@ -35,6 +35,24 @@ class AuditTests(unittest.TestCase):
                 code = main([*(str(p) for p in paths), "Bandit_A", *args])
             return code, json.loads(output.getvalue())
 
+    def test_guest_lua_witness_stays_separate(self):
+        row = ("[KCD2-MP] MP-NPC-DIST role=guest session=1 gen=2 rev=3 npc=Bandit_A "
+               "expected=abc/123 state=readable sample_eid=E tracked_name=0 "
+               "puppet_eid_match=1 parked_name_record=0 standin=exact-owned token=sample")
+        with tempfile.TemporaryDirectory() as directory:
+            lua = Path(directory, "kcd.log")
+            for line, expected in ((row, "exact-owned"), (row.replace("guest", "host"), "unconfirmed"),
+                                   (row.replace("token=sample", "token=-"), "unconfirmed"),
+                                   (row.replace("Bandit_A", "Bandit_B"), "unconfirmed")):
+                with self.subTest(line=line):
+                    lua.write_text(line, encoding="utf-8")
+                    code, result = self.run_audit(log("batch-row"), log("accepted-bind"),
+                                                  "--guest-lua", str(lua), "--lua-line", "1")
+                    self.assertEqual(code, 1)
+                    self.assertEqual(result["guest_lua"]["reported_standin"], expected)
+                    self.assertEqual(result["stand_in"], "insufficient")
+                    self.assertEqual(result["shared_session"], "not-verified")
+
     def test_equal_bodies_are_observations_not_origin(self):
         code, result = self.run_audit(log("batch-row"), log("accepted-bind", load_gen="7"))
         self.assertEqual(code, 1)
