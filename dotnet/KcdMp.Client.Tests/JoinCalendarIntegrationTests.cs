@@ -647,9 +647,32 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
             finally
             {
                 if (useRelayWriter)
-                    await Task.WhenAll(InvokeAsync(host, "Wo213StopWriterAsync"), InvokeAsync(guest, "Wo213StopWriterAsync"));
+                {
+                    bool observeStop = OperatingSystem.IsWindows() && f4 == F4Probe.NoOwnExitWithMenuProbe &&
+                        Environment.GetEnvironmentVariable("KCT_F4_TRACE_WRITER_STOP") == "1";
+                    var before = observeStop ? CaptureStopInventory() : null;
+                    try
+                    {
+                        await Task.WhenAll(InvokeAsync(host, "Wo213StopWriterAsync"), InvokeAsync(guest, "Wo213StopWriterAsync"));
+                    }
+                    finally
+                    {
+                        if (observeStop)
+                        {
+                            var after = CaptureStopInventory();
+                            try { f4Output?.WriteLine($"F4-WRITER-STOP before=[{before}] after=[{after}]"); }
+                            catch (Exception) { /* Diagnostic output must preserve any test or cleanup failure. */ }
+                        }
+                    }
+                }
             }
         }
+    }
+
+    private static string CaptureStopInventory()
+    {
+        try { return F4WindowsHandleTypes.Capture().Details ?? "unavailable"; }
+        catch (Exception ex) { return $"unavailable={ex.GetType().Name}"; }
     }
 
     private static async Task CheckClosedRelayAsync(ReplayRelay relay, string ownSave, GameBridge guest, JoinWire guestLink,
