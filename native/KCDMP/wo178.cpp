@@ -2,6 +2,8 @@
 // GPLv3 section 7 additional terms: NOTICE. This project's own code only; Kingdom Come: Deliverance II and its
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
 #include "wo178.h"
+#include "transfer_save_probe.h"
+#include "quest_checkpoint_write.h"
 #include "wo187.h"
 #include "wo166.h"
 #include "wo178_rules.h"
@@ -656,7 +658,15 @@ void trace_action(uint8_t cls, bool isPlayer, uint32_t npcEid) {
 // WO-163 runs these two operations on Main. No release on Ready, pipe loss or idle.
 using JoinSaveAgent = std::array<uint8_t, 16>;
 static JoinSaveAgent joinSaveAgent{};
-static uint8_t request_manual(const char* why, const JoinSaveAgent* agent) {
+static TransferSaveProbe& transfer_probe() {
+    static TransferSaveProbe probe = [] {
+        char nonce[33]{};
+        const auto n = GetEnvironmentVariableA("KCDMP_TEST_TRANSFER_NONCE", nonce, sizeof nonce);
+        return TransferSaveProbe(n == 32 ? nonce : nullptr);
+    }();
+    return probe;
+}
+static uint8_t request_manual(const char* why, const JoinSaveAgent* agent, const char* marker = nullptr) {
     why = why && *why ? why : "?";
     if (!resolve_save()) {
         logf("WO178-SAVE result=not-armed why=%s reason=%s", why, g_saveWhy);
@@ -682,7 +692,7 @@ static uint8_t request_manual(const char* why, const JoinSaveAgent* agent) {
     }
     // Bind before crossing the asynchronous engine boundary, even if the reply is lost.
     if (agent) joinSaveAgent = *agent;
-    if (!fault::guarded(site, [&] { ok = g_initiate(mgr, kSaveTypeManual, -1, nullptr); })) {
+    if (!fault::guarded(site, [&] { ok = g_initiate(mgr, kSaveTypeManual, -1, marker); })) {
         c_saveFault.fetch_add(1);
         logf("WO178-SAVE result=fault why=%s (InitiateSaveGame)", why);
         return 3;
@@ -998,6 +1008,32 @@ uint8_t handle(uint8_t op, const uint8_t* body, size_t len, uint8_t* out, size_t
         case kOpSaveManual: {
             // Legacy reasons are at most 40 bytes. Extended frame: FF, version, verb, GUID.
             if (len >= 2 && body[1] == 0xff) {
+                if (len >= 4 && body[2] == 2 && cap >= 2) {
+                    if (len != 84) return wo163::kRBadRequest;
+                    JoinSaveAgent agent{};
+                    std::memcpy(agent.data(), body+4, agent.size());
+                    out[0]=1;
+                    *outLen=2;
+                    if (joinSaveAgent != JoinSaveAgent{} && joinSaveAgent != agent) {
+                        out[1]=4;
+                        return wo163::kROk;
+                    }
+                    auto& probe = transfer_probe();
+                    if (body[3] == 0 && probe.reserve(body,len)) {
+                        out[1]=1;
+                        return wo163::kROk;
+                    }
+                    if (!probe.matches(body,len)) return wo163::kRBadRequest;
+                    wo137::CheckpointWrite permit;
+                    if (!permit.acquire(body+68)) return wo163::kRBadRequest;
+                    out[1] = probe.submit([&](const char* marker) {
+                        return request_manual("world:transfer-probe", &agent, marker);
+                    });
+                    uint32_t join=0;
+                    std::memcpy(&join,body+20,sizeof join);
+                    logf("WO178-TRANSFER-PROBE join=%08x tag=kct_jms_%.*s request_result=%u",join,32,reinterpret_cast<const char*>(body+36),unsigned(out[1]));
+                    return wo163::kROk;
+                }
                 if (len != 20 || cap < 2 || body[2] != 1 || body[3] > 1) return wo163::kRBadRequest;
                 JoinSaveAgent agent{};
                 std::memcpy(agent.data(), body + 4, agent.size());

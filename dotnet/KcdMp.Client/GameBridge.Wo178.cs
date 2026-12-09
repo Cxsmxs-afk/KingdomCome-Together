@@ -178,7 +178,34 @@ public partial class GameBridge
     }
 
     private readonly Guid _joinSaveAgent = Guid.NewGuid();
-    private byte[] JoinSaveAgentCommand(bool save) => [0xff, 1, (byte)(save ? 1 : 0), .. _joinSaveAgent.ToByteArray()];
+    private string? _transferProbeNonce = Environment.GetEnvironmentVariable("KCDMP_TEST_TRANSFER_NONCE");
+    private byte[] JoinSaveAgentCommand(bool save, HostJoin? probe = null)
+    {
+        return EncodeJoinSaveCommand(save, _joinSaveAgent, probe?.TransferProbe ?? Guid.Empty,
+            probe?.JoinId ?? 0, probe?.QuestScope.World ?? 0, probe?.QuestScope.LoadGeneration ?? 0,
+            probe?.TransferLease?.Id);
+    }
+
+    internal static byte[] EncodeJoinSaveCommand(bool save, Guid agent, Guid nonce, uint join, uint world,
+        ulong generation, byte[]? permit)
+    {
+        if (nonce == Guid.Empty)
+            return [0xff, 1, (byte)(save ? 1 : 0), .. agent.ToByteArray()];
+        if (agent == Guid.Empty || join == 0 || world == 0 || generation == 0 || permit is not { Length: 16 } ||
+            new Guid(permit) == Guid.Empty)
+            throw new InvalidDataException("Incomplete transfer diagnostic scope.");
+        var frame = new byte[83];
+        frame[0] = 0xff;
+        frame[1] = 2;
+        frame[2] = (byte)(save ? 2 : 0);
+        agent.TryWriteBytes(frame.AsSpan(3));
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(19), join);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(23), world);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(frame.AsSpan(27), generation);
+        Encoding.ASCII.GetBytes(nonce.ToString("N"), frame.AsSpan(35));
+        permit.CopyTo(frame, 67);
+        return frame;
+    }
 
     private async Task Wo178SaveAsync(string why)
     {
@@ -216,7 +243,9 @@ public partial class GameBridge
                     return true;
                 }
             }
-            try { r = await _combat.Wo163Async(Protocol.Wo178OpSaveManual, request == null ? a : JoinSaveAgentCommand(true),
+            var marked = request is { TransferSample: true, Phase: "saving", Join: { } candidate } && candidate.TransferProbe != Guid.Empty;
+            if (marked) Console.WriteLine($"MP-W178 transfer-probe join={request!.Join!.JoinId:x8} ticket={why} phase=saving");
+            try { r = await _combat.Wo163Async(Protocol.Wo178OpSaveManual, request == null ? a : JoinSaveAgentCommand(true, marked ? request.Join : null),
                 request?.Stop ?? default, request == null ? null : Admit); } catch (Exception ex) { Console.WriteLine($"MP-W178 save why={why} not asked ({ex.GetType().Name})"); }
             byte res = r is { Ok: true, Payload.Length: >= 1 } x ? x.Payload[0] : (byte)255;
             if (request != null)

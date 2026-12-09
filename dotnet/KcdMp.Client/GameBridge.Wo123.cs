@@ -67,6 +67,17 @@ public partial class GameBridge
         private readonly object _lifetime = new();
         private Task _cancellation = Task.CompletedTask;
         private bool _closed;
+        public Guid TransferProbe;
+        public QuestWriteLease? TransferLease { get; private set; }
+        public bool AttachTransferLease(QuestWriteLease lease)
+        {
+            lock (_lifetime)
+            {
+                if (_closed || CancelReason != null || TransferLease != null) return false;
+                TransferLease = lease;
+                return true;
+            }
+        }
         public int PossibleManualSaves; // under _saveWaitGate
         public uint JoinId;
         public byte Joiner;
@@ -94,6 +105,7 @@ public partial class GameBridge
             lock (_lifetime)
             {
                 if (_closed || CancelReason is not null) return;
+                TransferLease?.Revoke();
                 CancelReason = reason;
                 _cancellation = Cts.CancelAsync();
             }
@@ -105,11 +117,15 @@ public partial class GameBridge
             lock (_lifetime)
             {
                 if (_closed) return;
+                TransferLease?.Revoke();
                 _closed = true;
                 cancellation = _cancellation;
             }
             Inbox.Writer.TryComplete();
-            try { await cancellation; }
+            try {
+                await cancellation;
+                if (TransferLease != null) await TransferLease.DisposeAsync();
+            }
             finally { Cts.Dispose(); }
         }
     }
@@ -468,6 +484,8 @@ public partial class GameBridge
                     var scope = Wo137CaptureActionScope();
                     if (!ReferenceEquals(scope.Relay, receivedOn)) return;
                     j = new HostJoin { JoinId = joinId, Joiner = joiner, Partner = who, QuestScope = scope };
+                    if (Guid.TryParseExact(Interlocked.Exchange(ref _transferProbeNonce, null), "N", out var nonce))
+                        j.TransferProbe = nonce;
                     _hostJoin = j;
                 }
             }
@@ -521,13 +539,25 @@ public partial class GameBridge
         {
             if (!LoadSequenceEnabled || j.QuestScope.World == 0 || j.QuestScope.LoadGeneration == 0)
                 throw new InvalidDataException("Join requires a verified host world generation.");
+            if (j.TransferProbe != Guid.Empty)
+            {
+                var pipe = _combat.CaptureQuestPipe();
+                if (pipe.Revision != j.QuestScope.PipeRevision) throw new JoinSaveProofException("save-proof-unconfirmed");
+                var lease = new QuestWriteLease(j.QuestScope.LoadStop, pipe.Stop, j.QuestScope.RelayStop,
+                    () => Console.WriteLine("MP-W178 transfer-probe retirement unconfirmed"));
+                if (!j.AttachTransferLease(lease))
+                {
+                    await lease.DisposeAsync();
+                    throw new JoinSaveProofException("save-proof-unconfirmed");
+                }
+            }
             // The engine probe may wait for Main. Keep the relay reader available for cancellation.
             using (var proofDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct, j.QuestScope.RelayStop))
             {
                 proofDeadline.CancelAfter(TimeSpan.FromSeconds(5));
                 try
                 {
-                    var probe = await _combat.Wo163Async(Protocol.Wo178OpSaveManual, JoinSaveAgentCommand(false), proofDeadline.Token,
+                    var probe = await _combat.Wo163Async(Protocol.Wo178OpSaveManual, JoinSaveAgentCommand(false, j), proofDeadline.Token,
                         beforeWrite: () => ReferenceEquals(_hostJoin, j) && !ct.IsCancellationRequested && Wo137ActionCurrent(j.QuestScope));
                     ct.ThrowIfCancellationRequested();
                     if (!Wo137ActionCurrent(j.QuestScope) || probe is not { Ok: true, Payload: [1, 1] })
@@ -613,7 +643,7 @@ public partial class GameBridge
             while (Volatile.Read(ref _worldSaveBusy) != 0) await Task.Delay(250, dct);   // a scheduled save in flight: wait it out
             var t0 = DateTime.UtcNow;
             j.QuestStart = await JoinQuestCutAsync(j, 0, dct);
-            var save = await RequestWorldSaveCoreAsync("join", j, dct);
+            var save = await RequestWorldSaveCoreAsync("join", j, dct, transferSample: j.TransferProbe != Guid.Empty);
             dct.ThrowIfCancellationRequested();
             if (j.QuestScope.PipeRevision != _combat.EdgeConnectionRevision)
                 throw new JoinSaveProofException("save-proof-unconfirmed");

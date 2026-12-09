@@ -53,9 +53,10 @@ public partial class GameBridge
     private uint _worldSavedSeq;
     private int _worldSaveBusy;
     private readonly object _saveWaitGate = new();
-    private sealed class WorldSaveRequest(HostJoin? join, string why, CancellationToken stop)
+    private sealed class WorldSaveRequest(HostJoin? join, string why, CancellationToken stop, bool transferSample)
     {
         public readonly HostJoin? Join = join;
+        public readonly bool TransferSample = transferSample && why == "join" && join != null;
         public readonly string Phase = why == "join" ? "saving" : "deferred";
         public readonly string? Ticket = join == null ? null : "j1:" + Guid.NewGuid().ToString("N");
         public readonly CancellationToken Stop = stop;
@@ -286,7 +287,7 @@ public partial class GameBridge
     private async Task<string?> RequestWorldSaveAsync(string why) => (await RequestWorldSaveCoreAsync(why))?.Display;
 
     /// <summary>The request itself; WO-123's join takes the file (path, md5, WorldSaved seq) from here.</summary>
-    private async Task<ObservedSave?> RequestWorldSaveCoreAsync(string why, HostJoin? join = null, CancellationToken ct = default)
+    private async Task<ObservedSave?> RequestWorldSaveCoreAsync(string why, HostJoin? join = null, CancellationToken ct = default, bool transferSample = false)
     {
         if (!_sharedWorld || !_combatRoleApplied || !_isDamageAuthority)
         {
@@ -304,7 +305,9 @@ public partial class GameBridge
         using var stop = join == null ? null : CancellationTokenSource.CreateLinkedTokenSource(
             ct, join.Cts.Token, join.QuestScope.LoadStop, join.QuestScope.RelayStop);
         var token = stop?.Token ?? ct;
-        var request = new WorldSaveRequest(join, why, token);
+        var request = new WorldSaveRequest(join, why, token, transferSample);
+        var transferLease = request.TransferSample ? join?.TransferLease : null;
+        using var cancelTransfer = transferLease == null ? default : token.Register(transferLease.Revoke);
         lock (_saveWaitGate) Volatile.Write(ref _saveWaiter, request);
         try
         {
@@ -338,6 +341,7 @@ public partial class GameBridge
         }
         finally
         {
+            transferLease?.Revoke();
             lock (_saveWaitGate) _saveWaiter = null;
             _lastWorldSaveUtc = DateTime.UtcNow;   // a failed request waits a full period too, rather than retrying every second
             Volatile.Write(ref _worldSaveBusy, 0);
