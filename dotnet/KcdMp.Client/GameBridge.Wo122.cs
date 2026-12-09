@@ -64,8 +64,21 @@ public partial class GameBridge
         public SaveDispatch? Dispatch;
     }
 
-    private sealed class SaveDispatch
+    internal sealed record HostSaveOrder(Guid Attempt, Guid Agent, uint JoinId, uint World, ulong Generation,
+        long PipeRevision, long? LogIncarnation, string Ticket, string Phase, Guid Marker);
+
+    // Callers serialize admission and retirement with _saveWaitGate then _joinGate.
+    internal sealed class OpenHostSaveOrders
     {
+        private readonly HashSet<HostSaveOrder> _orders = [];
+        public bool Any => _orders.Count != 0;
+        public bool Admit(HostSaveOrder order) => _orders.Count < 2 && _orders.Add(order);
+        public bool Refused(HostSaveOrder order) => _orders.Remove(order);
+    }
+
+    private sealed class SaveDispatch(HostSaveOrder order)
+    {
+        public readonly HostSaveOrder Order = order;
         public readonly TaskCompletionSource<bool> Accepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -84,7 +97,7 @@ public partial class GameBridge
     private string? _lastObservedMd5;
 
     /// <summary>A verified world save. FullPath stays on this machine (never logged); Seq is its WorldSaved seq once announced.</summary>
-    private sealed record ObservedSave(string Display, byte Kind, byte Playline, ushort Idx, byte[] Md5, int Bytes, DateTime AtUtc, string FullPath, uint Seq = 0);
+    private sealed record ObservedSave(string Display, byte Kind, byte Playline, ushort Idx, byte[] Md5, int Bytes, DateTime AtUtc, string FullPath, uint Seq = 0, byte[]? MarkedImage = null);
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -529,11 +542,57 @@ public partial class GameBridge
         // WO178 requests ManualSave for both scoped join phases. Other kinds remain world notifications.
         if (request?.Join != null && (s.Kind != Protocol.SaveKindManual || dispatch == null || !JoinSaveCurrent(request) ||
             !await dispatch.Accepted.Task.WaitAsync(request.Stop))) return;
+        if (request is { TransferSample: true })
+        {
+            if (!announced || _savesDir is not string root || dispatch == null ||
+                _transport is not LogTailGameTransport engine || engine.EngineLogIncarnation != dispatch.Order.LogIncarnation) return;
+            var image = ReadMarkedJoinImage(root, s.FullPath, dispatch.Order.Marker, s.Md5);
+            if (image == null || engine.EngineLogIncarnation != dispatch.Order.LogIncarnation) return; // Still a world notification; it cannot satisfy this request.
+            s = s with { MarkedImage = image };
+        }
         lock (_saveWaitGate)
         {
             if (request != null && ReferenceEquals(_saveWaiter, request) &&
                 (request.Join == null || announced && ReferenceEquals(Volatile.Read(ref request.Dispatch), dispatch) && JoinSaveCurrent(request)))
                 request.File.TrySetResult(s with { Seq = ws.Seq });
+        }
+    }
+
+    internal static byte[]? ReadMarkedJoinImage(string root, string path, Guid nonce, byte[] md5)
+    {
+        try
+        {
+            if (nonce == Guid.Empty || !Path.IsPathFullyQualified(path) ||
+                H21EngineSavePath(root, path) is not string full || !string.Equals(full, path, H21PathComparison) ||
+                WorldSaved.ParsePath(full) is not { Kind: Protocol.SaveKindManual } slot ||
+                !LocalStartCheckpointStore.SafeDirectory(Path.GetDirectoryName(full)!) ||
+                !LocalStartCheckpointStore.SafeFile(full)) return null;
+            using var file = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (file.Length is <= 72 or > Protocol.WorldMaxBytes) return null;
+            Span<byte> prefix = stackalloc byte[8];
+            file.ReadExactly(prefix);
+            int length = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(prefix[4..]);
+            if (System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(prefix) != uint.MaxValue ||
+                length is <= 0 or > (1 << 20) || length + 72L >= file.Length) return null;
+            var header = new byte[length];
+            file.ReadExactly(header);
+            using var input = new MemoryStream(header, writable: false);
+            using var xml = System.Xml.XmlReader.Create(input, new System.Xml.XmlReaderSettings
+                { DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null });
+            var description = System.Xml.Linq.XElement.Load(xml);
+            if (description.Name != "C_SaveGameDescription" || (string?)description.Attribute("SaveType") != "ManualSave" ||
+                !ushort.TryParse((string?)description.Attribute("SaveId"), NumberStyles.None, CultureInfo.InvariantCulture, out var id) ||
+                id != slot.Idx || (string?)description.Attribute("QuestNameOverride") != "kct_jms_" + nonce.ToString("N")) return null;
+            var image = new byte[checked((int)file.Length)];
+            prefix.CopyTo(image);
+            header.CopyTo(image, prefix.Length);
+            file.ReadExactly(image.AsSpan(prefix.Length + length));
+            var check = WhsSave.Verify(image);
+            return check.Ok && string.Equals(check.Md5, Convert.ToHexString(md5), StringComparison.OrdinalIgnoreCase) ? image : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException or ArgumentException)
+        {
+            return null;
         }
     }
 

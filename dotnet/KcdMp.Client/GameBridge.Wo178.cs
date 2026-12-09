@@ -232,14 +232,19 @@ public partial class GameBridge
             a[0] = (byte)w.Length;
             w.CopyTo(a, 1);
             (bool Ok, byte Reason, byte[] Payload)? r = null;
-            var dispatch = request == null ? null : new SaveDispatch();
+            var dispatch = request?.Join is { } origin ? new SaveDispatch(new HostSaveOrder(
+                Guid.NewGuid(), _joinSaveAgent, origin.JoinId, origin.QuestScope.World, origin.QuestScope.LoadGeneration,
+                origin.QuestScope.PipeRevision, (_transport as LogTailGameTransport)?.EngineLogIncarnation,
+                why, request.Phase, request.TransferSample ? origin.TransferProbe : Guid.Empty)) : null;
             bool Admit()
             {
                 lock (_saveWaitGate)
+                lock (_joinGate)
                 {
                     if (request?.Join is not { } join || !JoinSaveCurrent(request) || request.Dispatch != null) return false;
+                    // At most the identify and transfer requests may be outstanding for this join.
+                    if (dispatch == null || !join.OpenManualSaves.Admit(dispatch.Order)) return false;
                     Volatile.Write(ref request.Dispatch, dispatch);
-                    join.PossibleManualSaves++;
                     return true;
                 }
             }
@@ -261,11 +266,12 @@ public partial class GameBridge
             if (request?.Join is { } owner && res is 0 or 2)
             {
                 lock (_saveWaitGate)
+                lock (_joinGate)
                 {
                     if (ReferenceEquals(request.Dispatch, dispatch))
                     {
                         Volatile.Write(ref request.Dispatch, null);
-                        owner.PossibleManualSaves--;
+                        owner.OpenManualSaves.Refused(dispatch!.Order);
                     }
                 }
             }

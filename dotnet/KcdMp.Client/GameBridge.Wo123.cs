@@ -60,7 +60,7 @@ public partial class GameBridge
     private int _joinResumeToken;
     // A cancelled ManualSave has no file-level ticket. Ordinary save notifications
     // cannot retire this fence. Restart the host game and agent together to recover.
-    private bool _abandonedJoinSave; // under _joinGate
+    private OpenHostSaveOrders? _abandonedJoinSaves; // under _joinGate
 
     private sealed class HostJoin : IAsyncDisposable
     {
@@ -78,7 +78,7 @@ public partial class GameBridge
                 return true;
             }
         }
-        public int PossibleManualSaves; // under _saveWaitGate
+        public readonly OpenHostSaveOrders OpenManualSaves = new(); // under _saveWaitGate
         public uint JoinId;
         public byte Joiner;
         public string Partner = "";
@@ -473,7 +473,7 @@ public partial class GameBridge
         {
             lock (_joinGate)
             {
-                if (_abandonedJoinSave) refuse = "previous-save-unresolved";
+                if (_abandonedJoinSaves is { Any: true }) refuse = "previous-save-unresolved";
                 else if (_hostJoin is { } cur)
                 {
                     if (cur.JoinId == joinId && cur.Joiner == joiner) return;   // a repeat of the one in progress
@@ -650,7 +650,8 @@ public partial class GameBridge
             if (save is null) { abortReason = Protocol.JoinAbortSaveFailed; resumeReason = "failed"; Console.WriteLine($"MP-JOIN host: join 0x{j.JoinId:x8}: no world save -- abort"); return; }
             if (await JoinQuestCutAsync(j, 1, dct) != j.QuestStart)
                 throw new InvalidDataException("Quest changed during save; snapshot boundary is ambiguous.");
-            var bytes = WhsSave.ReadShared(save.FullPath);
+            var bytes = j.TransferProbe == Guid.Empty ? WhsSave.ReadShared(save.FullPath)
+                : save.MarkedImage ?? throw new JoinSaveProofException("save-proof-unconfirmed");
             var v = WhsSave.Verify(bytes);
             if (!v.Ok || !string.Equals(v.Md5, Convert.ToHexString(save.Md5), StringComparison.OrdinalIgnoreCase))
             {
@@ -870,9 +871,9 @@ public partial class GameBridge
             {
                 if (ReferenceEquals(_hostJoin, j))
                 {
-                    if (reason != "ready" && j.PossibleManualSaves > 0)
+                    if (reason != "ready" && j.OpenManualSaves.Any)
                     {
-                        _abandonedJoinSave = true;
+                        _abandonedJoinSaves = j.OpenManualSaves;
                         Console.WriteLine("MP-JOIN previous-save-unresolved: restart the host game and agent before another join.");
                     }
                     _hostJoin = null;
