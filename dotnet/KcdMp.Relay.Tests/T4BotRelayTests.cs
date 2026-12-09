@@ -4,6 +4,8 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using KcdMp.Client;
 using KcdMp.Server.Features.ClientHandling;
@@ -385,7 +387,16 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
         byte[] save = BotFixture.Save();
         string savePath = fixture.Write("world.whs", save);
         string plan = fixture.Write("host-plan.txt", "at 0 pos 1 2 3\n");
-        await using var bot = T4BotTools.StartLoadSequence("SynthPeer", true, "--test-bot", "--join-host125", savePath,
+        // Synthetic transition for this protocol fixture and its disposable save.
+        byte[] row = [1,0,0,0, QuestChange.FNotify | QuestChange.FOldOk | QuestChange.FNewOk,
+            0,0,0,0, 1,0,0,0, 7, .. "SetNext"u8, 3, .. "int"u8,
+            20,0, .. "Barbora.Fixture.Step"u8, 15,0];
+        string capture = fixture.Write("capture.json", JsonSerializer.Serialize(new
+        {
+            SaveSha256 = Convert.ToHexString(SHA256.HashData(save)), WorldTimeMs = FrozenWorldMs,
+            Rain = 0f, Start = 0u, RowHex = Convert.ToHexString(row)
+        }));
+        await using var bot = T4BotTools.StartCapturedLoad(capture, "--test-bot", "--join-host125", savePath,
             "--bot-plan", plan, "--world-time", "28800", "--host", "127.0.0.1", "--port", Port,
             "--name", "t4-weather-host", "--duration", "20", "--test-load-sequence", "--weather-during-load", "Cloudy");
         await WaitForAsync(() => Clients.DamageAuthority?.Name == "t4-weather-host", "Weather bot did not acquire relay authority", bot);
@@ -394,6 +405,7 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
         await LoadHostedWorldAsync(joiner, fixture, save, join, beforeReady: async host =>
         {
             bool waiting = false;
+            byte[]? manifest = null;
             long since = Stopwatch.GetTimestamp();
             while (true)
             {
@@ -403,6 +415,13 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
                 if (type == Protocol.JoinStatusDown)
                 {
                     var (source, id, body) = ReadJoin(payload);
+                    if (source == host && id == join && body.Length == 48 + row.Length &&
+                        body[0] == Protocol.JoinQuestManifest && body[1] == Protocol.JoinQuestVersion)
+                    {
+                        Assert.Equal(join, BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(2)));
+                        Assert.Equal(row, body[48..]);
+                        manifest = body;
+                    }
                     if (source == host && id == join && JoinStatusCodec.TryDecode(body, out byte state, out _, out _))
                         waiting |= state == Protocol.JoinStateWaitingReady;
                 }
@@ -410,7 +429,8 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
                 Assert.True(waiting, "Weather arrived before the verified WaitingReady status");
                 byte[] expected = [host, 6, .. "Cloudy"u8, 0, 0];
                 Assert.Equal(expected, payload);
-                return;
+                Assert.NotNull(manifest);
+                return [Protocol.JoinQuestManifest, Protocol.JoinQuestVersion, .. SHA256.HashData(manifest)];
             }
         });
     }
@@ -603,9 +623,9 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
     }
 
     private static async Task<byte> LoadHostedWorldAsync(Peer joiner, BotFixture fixture, byte[] expectedSave, uint joinId,
-        bool refusePreOfferPickups = false, Func<byte, Task>? beforeReady = null)
+        bool refusePreOfferPickups = false, Func<byte, Task<byte[]>>? beforeReady = null)
     {
-        await joiner.SendRawAsync(WorldReceiver.BuildRequest(joinId));
+        await joiner.SendRawAsync(WorldReceiver.BuildRequest(joinId, beforeReady == null ? (byte)0 : Protocol.JoinQuestVersion));
         byte[] body;
         byte? frozenSource = null;
         long since = Stopwatch.GetTimestamp();
@@ -653,8 +673,9 @@ public sealed class T4BotRelayTests(RelayFixture relay) : IClassFixture<RelayFix
         Assert.True(verified.Ok, verified.Why);
         Assert.Equal(expectedSave, await File.ReadAllBytesAsync(receiver.FinalPath));
         await joiner.SendRawAsync(receiver.BuildDone());
-        if (beforeReady is not null) await beforeReady(hostId);
-        await joiner.SendRawAsync(WorldReceiver.BuildReady(joinId, offer.Value.WorldSavedSeq));
+        byte[] ready = beforeReady == null ? WorldReceiver.BuildReady(joinId, offer.Value.WorldSavedSeq)
+            : Protocol.BuildJoinUp(Protocol.JoinerReadyUp, hostId, joinId, await beforeReady(hostId));
+        await joiner.SendRawAsync(ready);
         await WaitForReadyAsync(joiner, hostId, joinId);
         return hostId;
     }

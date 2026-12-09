@@ -155,6 +155,9 @@ internal sealed class T4BotTools : IAsyncDisposable
     public static T4BotTools StartLoadSequence(string tool, bool loadSequence, params string[] args)
         => Start(tool, true, loadSequence, args);
 
+    public static T4BotTools StartCapturedLoad(string capture, params string[] args)
+        => Start("SynthPeer", true, true, args, capture: capture);
+
     public static T4BotTools StartBaselineEvents(string tool, bool enabled, params string[] args)
         => Start(tool, true, false, args, baselineEvents: enabled);
 
@@ -162,7 +165,7 @@ internal sealed class T4BotTools : IAsyncDisposable
         => Start(tool, true, false, args, worldRecovery: enabled);
 
     private static T4BotTools Start(string tool, bool enabled, bool loadSequence, string[] args,
-        bool baselineEvents = false, bool worldRecovery = false)
+        bool baselineEvents = false, bool worldRecovery = false, string? capture = null)
     {
         string folder = tool == "AvatarPeer" ? "tools/wo121/avatarpeer" : "tools/wo118/synthpeer";
         string configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
@@ -179,6 +182,9 @@ internal sealed class T4BotTools : IAsyncDisposable
         info.Environment.Remove("KCDMP_TEST_LOAD_SEQUENCE");
         info.Environment.Remove("KCDMP_TEST_BASELINE_EVENTS");
         info.Environment.Remove("KCDMP_TEST_WORLD_RECOVERY");
+        info.Environment.Remove("KCT_T4_REVERSE_CAPTURE");
+        info.Environment.Remove("KCT_T4_OMIT_REQUIRED");
+        if (capture != null) info.Environment["KCT_T4_REVERSE_CAPTURE"] = capture;
         if (enabled) info.Environment[EnvironmentFlag] = "1";
         if (loadSequence) info.Environment["KCDMP_TEST_LOAD_SEQUENCE"] = "1";
         if (baselineEvents) info.Environment["KCDMP_TEST_BASELINE_EVENTS"] = "1";
