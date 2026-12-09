@@ -1337,6 +1337,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
         private int _dropped;
 
         public readonly ConcurrentQueue<HostCalendarSample> FrozenSnapshots = new();
+        public volatile Action<ReplayPacket>? OnDeliveredFrame;
         public bool DroppedFirstSnapshot => Volatile.Read(ref _dropped) != 0;
         public bool EndOfStreamObserved { get; private set; }
         public volatile bool WithholdFrozenSnapshots;
@@ -1407,6 +1408,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
                         continue;
                     }
                 }
+                OnDeliveredFrame?.Invoke(packet);
                 _remaining = ReplayPeer.Frame(packet.Type, packet.Payload);
             }
             int size = Math.Min(buffer.Length, _remaining.Length);

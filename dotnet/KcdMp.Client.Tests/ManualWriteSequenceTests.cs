@@ -9,6 +9,21 @@ public class ManualWriteSequenceTests
     private const string Success = "Saving process ended with result: success.";
     private const string Disk = "[SAVE GAME] Binary saveload: After writing, result: SUCCESS   filesize/uncompressed: 1444483/4603462";
     [Theory]
+    [InlineData("save042.whs", "save043.whs")]
+    [InlineData("save043.whs", "save042.whs")]
+    public void Two_complete_unmarked_manual_writes_do_not_prove_the_join_origin(string first, string second)
+    {
+        var observer = new ManualWriteSequence(Guid.NewGuid());
+        foreach (var file in new[] { first, second })
+        {
+            Assert.Null(observer.Read(Writing.Replace("save043.whs", file)));
+            Assert.Null(observer.Read(End + "'"));
+            Assert.Null(observer.Read(Success));
+            Assert.Null(observer.Read(Disk));
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Only_marked_complete_sequence_returns_file(bool foreignFirst)

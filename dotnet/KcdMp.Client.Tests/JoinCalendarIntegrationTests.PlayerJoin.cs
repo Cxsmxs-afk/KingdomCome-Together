@@ -1,4 +1,6 @@
 // Copyright (C) 2026 the Kingdom Come: Together contributors (AUTHORS). SPDX-License-Identifier: GPL-3.0-only
+using KcdMp.Wire;
+
 namespace KcdMp.Client.Tests;
 
 public sealed partial class JoinCalendarIntegrationTests
@@ -6,6 +8,45 @@ public sealed partial class JoinCalendarIntegrationTests
     [Fact]
     public Task Five_missing_return_terminals_use_one_probe_and_keep_unverified_saves_locked() =>
         RunAsync("A", "B", dropFirstSnapshot: false, JoinProbe.ReturnDeadlineLoop, f4Output: testOutput);
+
+    // Attribute the refusal to B on the real relay route before waiting on the guest file queue.
+    private static async Task AssertExplicitRejoinLoadsAsync(JoinWire host, JoinWire guest,
+        JoinCalendarTestEngine engine, CancellationToken ct)
+    {
+        var request = new TaskCompletionSource<(byte Guest, byte Host, uint Id)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refusal = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.OnDeliveredFrame = p =>
+        {
+            if (p.Type == Protocol.JoinRequestDown &&
+                Protocol.TrySplitJoinDown(p.Payload, out var from, out var to, out var id, out var body) &&
+                id != 0 && body.SequenceEqual(new byte[] { Protocol.JoinQuestVersion }))
+                request.TrySetResult((from, to, id));
+        };
+        guest.OnDeliveredFrame = p =>
+        {
+            if (!request.Task.IsCompletedSuccessfully || p.Type != Protocol.JoinStatusDown ||
+                !Protocol.TrySplitJoinDown(p.Payload, out var from, out var to, out var id, out var body) ||
+                request.Task.Result != (to, from, id) ||
+                !JoinStatusCodec.TryDecode(body, out var state, out var reason, out _) || state != Protocol.JoinStateRefused) return;
+            refusal.TrySetResult($"B join={id:x8} host={from} guest={to} refused={Protocol.JoinReasonName(reason)}");
+        };
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
+        {
+            engine.Emit("join_request", "");
+            var load = engine.WaitForJoinLoadAsync(stop.Token);
+            await Task.WhenAny(load, refusal.Task).WaitAsync(ct);
+            Assert.False(refusal.Task.IsCompletedSuccessfully, refusal.Task.IsCompletedSuccessfully ? refusal.Task.Result : null);
+            await load;
+            await request.Task.WaitAsync(ct);
+        }
+        finally
+        {
+            stop.Cancel();
+            host.OnDeliveredFrame = null;
+            guest.OnDeliveredFrame = null;
+        }
+    }
 
     private static async Task TestPlayerJoinLoopAsync(SaveFixture fixture, ReplayRelay relay, GameBridge host, GameBridge guest,
         JoinWire hostLink, JoinWire guestLink, JoinCalendarTestEngine engine, int players, CancellationToken ct,
@@ -61,8 +102,15 @@ public sealed partial class JoinCalendarIntegrationTests
             Assert.Equal("World", Get<object>(guest, "_where").ToString());
             Assert.False(Property<bool>(guest, "OwnLoadExpected"));
             Assert.False(Property<bool>(guest, "LinkHeld"));
-            engine.Emit("join_request", "");
-            await engine.WaitForJoinLoadAsync(ct);
+            if (returnDeadline)
+            {
+                engine.Emit("join_request", "");
+                await engine.WaitForJoinLoadAsync(ct);
+            }
+            else
+            {
+                await AssertExplicitRejoinLoadsAsync(hostLink, guestLink, engine, ct);
+            }
             await WaitAsync(() => hostLink.ReadyReceived.Count == readyBefore + 1 &&
                 Get<bool>(guest, "_joinedWorld") && Get<object?>(host, "_hostJoin") is null,
                 "explicit rejoin from the same private world", ct);
