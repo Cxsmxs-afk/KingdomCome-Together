@@ -83,13 +83,13 @@ int npc_scan_tests(int* passed) {
             bool ok = scan(anchors, players, 300.f, &result);
             auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
             size_t bytes = 0;
-            int near = 0;
+            int nearbyEntryCount = 0;
             std::vector<int> actual;
             for (const auto& row : result.entries) {
                 bytes += 18 + std::strlen(row.name);
                 int index = std::atoi(row.name + 3);
                 actual.push_back(index);
-                if (index >= count - 4) ++near;
+                if (index >= count - 4) ++nearbyEntryCount;
             }
             std::sort(actual.begin(), actual.end());
             int cap = static_cast<int>(kMaxReplyBytes / 27);
@@ -101,7 +101,7 @@ int npc_scan_tests(int* passed) {
                  result.nameRejects == 0 && result.droppedCount == unsigned(count-kept) &&
                  result.truncated == (count > cap) && bytes == size_t(kept)*27;
             std::printf("NPC scan %s walked=%u anchors=%d reversed=%d near=%d/4 rows=%zu bytes=%zu us=%lld\n",
-                ok ? "PASS" : "FAIL",result.totalWalked,players,reverse,near,result.entries.size(),bytes,(long long)us);
+                ok ? "PASS" : "FAIL",result.totalWalked,players,reverse,nearbyEntryCount,result.entries.size(),bytes,(long long)us);
             if (ok) ++*passed; else ++failed;
         }
     }
