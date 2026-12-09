@@ -220,6 +220,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
         await using var hostPipe = new JoinCalendarTestPipe(refuseHold: probe == JoinProbe.MissingHold);
         await using var guestPipe = new JoinCalendarTestPipe(failCalendarArm: probe == JoinProbe.RepeatAborts)
         {
+            ClockReplyTrace = verifyBaseline ? Console.WriteLine : null,
             CanQuickSave = f4 != F4Probe.ActiveGuest,
         };
         if (f4 is F4Probe.NoOwnExit or F4Probe.NoOwnExitWithMenuProbe or F4Probe.SupersededMenuProbe or F4Probe.RetainedTimer or F4Probe.RetainedHandle)

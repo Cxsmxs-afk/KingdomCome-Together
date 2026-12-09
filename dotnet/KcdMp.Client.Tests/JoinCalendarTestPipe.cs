@@ -46,6 +46,7 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
     public bool QuestApplyAvailable { get; init; } = true;
     public bool QuestReadAvailable { get; init; } = true;
     public bool CanQuickSave { get; init; } = true;
+    public Action<string>? ClockReplyTrace { get; init; }
     public Action? BeforeCalendarArm { get; set; }
     public Action<string>? RequestScopedSnapshot { get; set; }
     public Task ArmObserved => _arm.Task;
@@ -220,6 +221,8 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
         body[4] = 1;
         BinaryPrimitives.WriteInt64LittleEndian(body.AsSpan(5), HostWorldMs);
         BinaryPrimitives.WriteDoubleLittleEndian(body.AsSpan(13), _held ? 0 : HostRatio);
+        ClockReplyTrace?.Invoke(FormattableString.Invariant(
+            $"[calendar-double] guest op=9 seq={seq} gen={_loadGeneration} phase={_loadPhase} world_ms={BinaryPrimitives.ReadInt64LittleEndian(body.AsSpan(5))} ratio={BinaryPrimitives.ReadDoubleLittleEndian(body.AsSpan(13))}"));
         return body;
     }
 
@@ -263,6 +266,8 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
                     break;
             }
         }
+        ClockReplyTrace?.Invoke(FormattableString.Invariant(
+            $"[calendar-double] guest op=10 mode={request[1]} seq={seq} gen={_loadGeneration} phase={_loadPhase} requested_ms={worldMs} requested_ratio={BinaryPrimitives.ReadDoubleLittleEndian(request[10..])} result={body[4]} after_ms={BinaryPrimitives.ReadInt64LittleEndian(body.AsSpan(13))}"));
         return body;
     }
 

@@ -3,6 +3,27 @@ namespace KcdMp.Client.Tests;
 
 public sealed class JoinCalendarTestPipeTests
 {
+    [Fact]
+    public async Task Clock_trace_distinguishes_loaded_target_from_the_independent_calendar_reply()
+    {
+        var lines = new List<string>();
+        await using var pipe = new JoinCalendarTestPipe(startServer: false) { ClockReplyTrace = lines.Add };
+        byte[] request = new byte[18];
+        request[0] = 10;
+        request[1] = 2;
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(request.AsSpan(2), 12345);
+        pipe.Reply(0x26, 1, request);
+        pipe.ObserveGameplayStarted();
+        request[1] = 3;
+        pipe.Reply(0x26, 2, request);
+        pipe.Reply(0x26, 3, [9]);
+        Assert.Contains("result=1 after_ms=12345", lines[1]);
+        Assert.Contains($"world_ms={JoinCalendarTestPipe.HostWorldMs} ratio=15", lines[2]);
+        pipe.ObserveMainMenu();
+        pipe.Reply(0x26, 4, request);
+        Assert.Contains("result=0 after_ms=0", lines[3]);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
