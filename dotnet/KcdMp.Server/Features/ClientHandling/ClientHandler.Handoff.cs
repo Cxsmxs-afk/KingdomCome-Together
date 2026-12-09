@@ -14,6 +14,12 @@ public partial class ClientHandler
     private PendingHandoff? _handoff;
     private ulong _handoffGeneration;
     private bool _handoffWorldUnconfirmed;
+    private ulong _previewQuiesced, _previewCommits, _previewAborts;
+
+    // Called under _lock. Every begun ticket is pending, committed, aborted, or invalidated.
+    private HandoffPreviewCounts? PreviewCountsLocked() => _handoffGeneration == 0 ? null :
+        new(_handoffGeneration, _previewQuiesced, _previewCommits, _previewAborts,
+            _handoffGeneration - _previewCommits - _previewAborts - (_handoff is null ? 0UL : 1UL), _handoff != null);
 
     private bool HandoffConnectionsCurrent(ClientSession host, ClientSession candidate) =>
         host != candidate && !host.IsSuperseded && !candidate.IsSuperseded &&
@@ -38,6 +44,7 @@ public partial class ClientHandler
         {
             if (_handoff is not { Quiesced: false } p || p.Ticket != ticket || p.Host != sender ||
                 !HandoffConnectionsCurrent(p.Host, p.Candidate)) return false;
+            ++_previewQuiesced;
             _handoff = p with { Quiesced = true };
             return true;
         }
@@ -49,6 +56,7 @@ public partial class ClientHandler
         {
             if (_handoff is not { Quiesced: true } p || p.Ticket != ticket || p.Host != sender ||
                 !HandoffConnectionsCurrent(p.Host, p.Candidate)) return false;
+            ++_previewCommits;
             _handoff = null;
             return true;
         }
@@ -59,6 +67,7 @@ public partial class ClientHandler
         lock (_lock)
         {
             if (_handoff is not { } p || p.Ticket != ticket || (sender != p.Host && sender != p.Candidate)) return false;
+            ++_previewAborts;
             _handoff = null;
             return true;
         }

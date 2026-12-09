@@ -21,4 +21,12 @@ public record NpcClaimCounters(
 	// for their name at least once (the authority's implicit request being
 	// denied -- the relay never logged this before), and the muted packets.
 	long AuthorityMutedClaims = 0,
-	long AuthorityMutedPackets = 0);
+	long AuthorityMutedPackets = 0)
+{
+	[System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+	public HandoffPreviewCounts? HandoffPreview { get; init; }
+}
+
+// Counts accepted relay state transitions only. No entity names, engine receipts or leases.
+public sealed record HandoffPreviewCounts(ulong Begun, ulong QuiescedMessages, ulong SequenceCommits,
+	ulong Aborted, ulong Invalidated, bool Pending);

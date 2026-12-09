@@ -939,7 +939,7 @@ public partial class ClientHandler
 				Interlocked.Read(ref _claimContested),
 				new Dictionary<string, long>(_claimContestedByNpc),
 				Interlocked.Read(ref _authorityMutedClaims),
-				Interlocked.Read(ref _authorityMutedPackets));
+				Interlocked.Read(ref _authorityMutedPackets)) { HandoffPreview = PreviewCountsLocked() };
 	}
 
 	/// <summary>

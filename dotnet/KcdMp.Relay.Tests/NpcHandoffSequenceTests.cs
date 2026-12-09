@@ -30,6 +30,7 @@ public sealed class NpcHandoffSequenceTests
         var old = Connect("host", true);
         var next = Connect("guest");
         var soul = Guid.NewGuid(); // synthetic authored identity; no provenance decision here
+        Assert.Null(router.GetNpcClaimCounters().HandoffPreview);
         Assert.Null(router.BeginHandoff(old, next, 1, soul));
         var run = Guid.NewGuid();
         Assert.True(router.ObserveHostAnnouncement(old, 1, run));
@@ -62,6 +63,8 @@ public sealed class NpcHandoffSequenceTests
         var replacement = Connect(replaceOldHost ? "host" : "guest", replaceOldHost);
         Assert.False(router.CommitHandoff(old, c));
         Assert.False(router.CommitHandoff(replacement, c));
+        var counts = Assert.IsType<HandoffPreviewCounts>(router.GetNpcClaimCounters().HandoffPreview);
+        Assert.Equal(new HandoffPreviewCounts(4, 3, 1, 1, 2, false), counts);
         // The shadow commit never installed a claim or muted host output.
         Assert.Equal(ClientHandler.NpcRoute.Broadcast, router.RouteNpcState(replaceOldHost ? replacement : old, "fixture", false, 0, 0, 0));
     }
