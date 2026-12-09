@@ -425,6 +425,7 @@ public sealed class LogTailGameTransport : IGameTransport
     internal long EngineReadSequence => Interlocked.Read(ref _engineReadSequence);
     internal bool DispatchingOwnedSaveTerminal { get; private set; }
     internal void MarkSaveTerminalOwned() => DispatchingOwnedSaveTerminal = true;
+    internal event Action<string,long>? ManualWriteLine;
     internal long EngineLogIncarnation => Interlocked.Read(ref _engineLogIncarnation);
     internal string? EngineAcceptedSave => _engineAcceptedSave;
     internal string? EngineReadSave => _engineReadSave;
@@ -1299,10 +1300,12 @@ public sealed class LogTailGameTransport : IGameTransport
                 {
                     if (text[i] != '\n') continue;
                     // Engine lifecycle also requires the current handle before the next regular probe.
-                    if (!RequiresActiveLog(text.AsSpan(start, i - start)) || PathStillNamesCurrentLog())
+                    var proofLine = ManualWriteLine != null && ManualWriteSequence.Relevant(text.AsSpan(start, i - start));
+                    if (!(proofLine || RequiresActiveLog(text.AsSpan(start, i - start))) || PathStillNamesCurrentLog())
                     {
                         if (!IsEarlyDelivered(text, start, i - start, earlyDone)) ProcessLine(text.AsSpan(start, i - start));
                     }
+                    else if (proofLine) ManualWriteLine?.Invoke("", -1);
                     if (!ReferenceEquals(reading, fs)) break;
                     earlyDone = null;
                     start = i + 1;
@@ -1363,6 +1366,8 @@ public sealed class LogTailGameTransport : IGameTransport
             // time) and WO-80 added (Rendered cutscenes). Those never appear
             // on a [KCD2-MP-...] line, so checking only here costs nothing on
             // the hot (DATA-tagged) path.
+            if (ManualWriteLine is { } observe && ManualWriteSequence.Relevant(line))
+                observe(line.ToString(), EngineLogIncarnation);
             ProcessPauseMarkers(line);
             ProcessStoryMarkers(line);
             ProcessSaveMarker(line);    // WO-174

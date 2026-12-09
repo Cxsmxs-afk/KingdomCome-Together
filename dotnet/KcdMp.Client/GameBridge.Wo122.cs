@@ -73,12 +73,15 @@ public partial class GameBridge
         private readonly HashSet<HostSaveOrder> _orders = [];
         public bool Any => _orders.Count != 0;
         public bool Admit(HostSaveOrder order) => _orders.Count < 2 && _orders.Add(order);
+        public bool Confirmed(HostSaveOrder order) => _orders.Remove(order);
         public bool Refused(HostSaveOrder order) => _orders.Remove(order);
     }
 
     private sealed class SaveDispatch(HostSaveOrder order)
     {
         public readonly HostSaveOrder Order = order;
+        public Action? StopObservation;
+        public readonly TaskCompletionSource<(string Path, byte[] Image)> Terminal = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource<bool> Accepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -546,9 +549,11 @@ public partial class GameBridge
         {
             if (!announced || _savesDir is not string root || dispatch == null ||
                 _transport is not LogTailGameTransport engine || engine.EngineLogIncarnation != dispatch.Order.LogIncarnation) return;
-            var image = ReadMarkedJoinImage(root, s.FullPath, dispatch.Order.Marker, s.Md5);
-            if (image == null || engine.EngineLogIncarnation != dispatch.Order.LogIncarnation) return; // Still a world notification; it cannot satisfy this request.
-            s = s with { MarkedImage = image };
+            var receipt = await dispatch.Terminal.Task.WaitAsync(request.Stop);
+            if (!string.Equals(s.FullPath, receipt.Path, H21PathComparison) ||
+                !string.Equals(WhsSave.Verify(receipt.Image).Md5, Convert.ToHexString(s.Md5), StringComparison.OrdinalIgnoreCase) ||
+                engine.EngineLogIncarnation != dispatch.Order.LogIncarnation) return;
+            s = s with { MarkedImage = receipt.Image };
         }
         lock (_saveWaitGate)
         {
@@ -558,7 +563,7 @@ public partial class GameBridge
         }
     }
 
-    internal static byte[]? ReadMarkedJoinImage(string root, string path, Guid nonce, byte[] md5)
+    internal static byte[]? ReadMarkedJoinImage(string root, string path, Guid nonce, byte[]? md5, int? expectedSize = null)
     {
         try
         {
@@ -568,7 +573,7 @@ public partial class GameBridge
                 !LocalStartCheckpointStore.SafeDirectory(Path.GetDirectoryName(full)!) ||
                 !LocalStartCheckpointStore.SafeFile(full)) return null;
             using var file = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (file.Length is <= 72 or > Protocol.WorldMaxBytes) return null;
+            if ((expectedSize.HasValue && file.Length != expectedSize) || file.Length is <= 72 or > Protocol.WorldMaxBytes) return null;
             Span<byte> prefix = stackalloc byte[8];
             file.ReadExactly(prefix);
             int length = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(prefix[4..]);
@@ -588,7 +593,7 @@ public partial class GameBridge
             header.CopyTo(image, prefix.Length);
             file.ReadExactly(image.AsSpan(prefix.Length + length));
             var check = WhsSave.Verify(image);
-            return check.Ok && string.Equals(check.Md5, Convert.ToHexString(md5), StringComparison.OrdinalIgnoreCase) ? image : null;
+            return check.Ok && (md5 == null || string.Equals(check.Md5, Convert.ToHexString(md5), StringComparison.OrdinalIgnoreCase)) ? image : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException or ArgumentException)
         {

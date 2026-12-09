@@ -31,6 +31,30 @@ public class MarkedJoinImageTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void A_terminal_for_transfer_only_retires_that_order_across_cancel(bool beforeCancel)
+    {
+        var orders = new GameBridge.OpenHostSaveOrders();
+        var identify = new GameBridge.HostSaveOrder(Guid.NewGuid(), Guid.NewGuid(), 7, 8, 9, 10, 11,
+            "identify", "deferred", Guid.Empty);
+        var transfer = identify with { Attempt = Guid.NewGuid(), Phase = "saving", Ticket = "transfer", Marker = Guid.NewGuid() };
+        Assert.True(orders.Admit(identify));
+        Assert.True(orders.Admit(transfer));
+        Assert.False(orders.Confirmed(transfer with { LogIncarnation = 12 }));
+        Assert.False(orders.Confirmed(transfer with { World = 99 }));
+        Assert.False(orders.Confirmed(transfer with { Agent = Guid.NewGuid() }));
+        if (beforeCancel) Assert.True(orders.Confirmed(transfer));
+        // FinishHostJoin transfers this very ledger to the guard if any order is outstanding.
+        var abandoned = orders;
+        if (!beforeCancel) Assert.True(abandoned.Confirmed(transfer));
+        Assert.False(abandoned.Confirmed(transfer));
+        Assert.True(abandoned.Any);
+        Assert.True(abandoned.Refused(identify));
+        Assert.False(abandoned.Any);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Only_the_matching_manual_image_can_supply_the_offer_in_either_order(bool foreignFirst)
     {
         string root = Directory.CreateTempSubdirectory().FullName;

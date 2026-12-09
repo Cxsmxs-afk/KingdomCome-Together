@@ -21,6 +21,38 @@ namespace KcdMp.Client;
 //      the joiner whose blow it was.
 public partial class GameBridge
 {
+    private void ObserveTransferTerminal(LogTailGameTransport engine, string root, SaveDispatch dispatch, OpenHostSaveOrders orders, Wo137ActionScope scope)
+    {
+        var order = dispatch.Order;
+        var sequence = new ManualWriteSequence(order.Marker);
+        bool Current() => ReferenceEquals(engine, _transport) && engine.EngineLogIncarnation == order.LogIncarnation &&
+            _joinSaveAgent == order.Agent && LoadSequenceEnabled && Wo137ActionCurrent(scope);
+
+        void Observe(string line, long incarnation)
+        {
+            if (incarnation != order.LogIncarnation || !Current())
+            {
+                engine.ManualWriteLine -= Observe;
+                return;
+            }
+            if (sequence.Read(line) is not { } receipt) return;
+            engine.ManualWriteLine -= Observe;
+            _ = Task.Run(() =>
+            {
+                if (H21EngineSavePath(root, receipt.Path) is not string path ||
+                    ReadMarkedJoinImage(root, path, order.Marker, null, receipt.Size) is not { } image) return;
+                lock (_saveWaitGate)
+                lock (_joinGate)
+                {
+                    if (Current() && orders.Confirmed(order))
+                        dispatch.Terminal.TrySetResult((path, image));
+                }
+            });
+        }
+        dispatch.StopObservation = () => engine.ManualWriteLine -= Observe;
+        engine.ManualWriteLine += Observe;
+    }
+
     private volatile bool _w178WorldAutosave = Wo178Rules.DefaultWorldAutosave;
     private volatile bool _w178Quicksave = Wo178Rules.DefaultQuicksave;
     private volatile bool _w178JoinerLock = Wo178Rules.DefaultJoinerLock;
@@ -244,6 +276,8 @@ public partial class GameBridge
                     if (request?.Join is not { } join || !JoinSaveCurrent(request) || request.Dispatch != null) return false;
                     // At most the identify and transfer requests may be outstanding for this join.
                     if (dispatch == null || !join.OpenManualSaves.Admit(dispatch.Order)) return false;
+                    if (dispatch.Order.Marker != Guid.Empty && dir != null && _transport is LogTailGameTransport engine)
+                        ObserveTransferTerminal(engine, dir, dispatch, join.OpenManualSaves, join.QuestScope);
                     Volatile.Write(ref request.Dispatch, dispatch);
                     return true;
                 }
@@ -271,7 +305,8 @@ public partial class GameBridge
                     if (ReferenceEquals(request.Dispatch, dispatch))
                     {
                         Volatile.Write(ref request.Dispatch, null);
-                        owner.OpenManualSaves.Refused(dispatch!.Order);
+                        dispatch!.StopObservation?.Invoke();
+                        owner.OpenManualSaves.Refused(dispatch.Order);
                     }
                 }
             }
