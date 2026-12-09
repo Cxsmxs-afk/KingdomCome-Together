@@ -9,6 +9,25 @@ public sealed partial class Lane1BowHandTests
 {
     private static readonly Guid Armor = Guid.Parse("10000000-0000-0000-0000-000000000002");
 
+    private static readonly Guid FigureSoul = Guid.Parse("10000000-0000-0000-a123-0000000000de");
+
+    [Fact]
+    public async Task Fixture_reads_equipment_from_the_bound_figure()
+    {
+        await using var link = new MemoryStream();
+        using var game = new AppearanceCalls(startWithBow: false);
+        await using var transport = new HttpGameTransport("http://localhost:1403", 5000, game);
+        var bridge = await CreateHostAsync(link);
+        Field("_ghostIsolate").SetValue(bridge, false);
+        Call(bridge, "OnGameEvent", "ghostid", $"{Peer} 000000DE 012345");
+        ConfigureAppearance(bridge, transport, atomic: false);
+        await BindAppearanceSoulAsync(bridge, transport);
+        game.ReleaseRead.TrySetResult();
+        await ApplyAppearance(bridge, [], CancellationToken.None);
+        Assert.True(game.ReadStarted.Task.IsCompletedSuccessfully);
+        Assert.Empty(game.Mutations);
+    }
+
     [Theory]
     [InlineData("direct")]
     [InlineData("atomic")]
@@ -21,6 +40,7 @@ public sealed partial class Lane1BowHandTests
         var bridge = await CreateHostAsync(link);
         ConfigureAppearance(bridge, transport, atomic: path == "atomic");
         await using var native = await HandPipe.StartAsync(bridge);
+        await BindAppearanceSoulAsync(bridge, transport);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
 
         var converge = ApplyAppearance(bridge, path == "atomic" ? [Armor] : [], stop.Token);
@@ -51,6 +71,7 @@ public sealed partial class Lane1BowHandTests
         var bridge = await CreateHostAsync(link);
         ConfigureAppearance(bridge, transport, atomic: false);
         await using var native = await HandPipe.StartAsync(bridge);
+        await BindAppearanceSoulAsync(bridge, transport);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
 
         int generation = (int)Call(bridge, "GhostGeneration", Peer.ToString())!;
@@ -72,6 +93,7 @@ public sealed partial class Lane1BowHandTests
         var bridge = await CreateHostAsync(link);
         ConfigureAppearance(bridge, transport, atomic: false);
         await using var native = await HandPipe.StartAsync(bridge);
+        await BindAppearanceSoulAsync(bridge, transport);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         game.ReleaseRead.TrySetResult();
 
@@ -107,6 +129,7 @@ public sealed partial class Lane1BowHandTests
         var bridge = await CreateHostAsync(link);
         ConfigureAppearance(bridge, transport, atomic: true);
         await using var native = await HandPipe.StartAsync(bridge);
+        await BindAppearanceSoulAsync(bridge, transport);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         await ReceiveFigureHandAsync(bridge, $"v1|1|{Bow:D}");
         await native.ExpectAsync(Bow);
@@ -132,6 +155,7 @@ public sealed partial class Lane1BowHandTests
         var bridge = await CreateHostAsync(link);
         ConfigureAppearance(bridge, transport, atomic: false);
         await using var native = await HandPipe.StartAsync(bridge);
+        await BindAppearanceSoulAsync(bridge, transport);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         await ReceiveFigureHandAsync(bridge, "v1|0|-");
         var declared = await native.ExpectAsync(null);
@@ -155,6 +179,16 @@ public sealed partial class Lane1BowHandTests
         var gates = (ConcurrentDictionary<byte, SemaphoreSlim>)Field("_ghostApplyGate").GetValue(bridge)!;
         await gates[Peer].WaitAsync(ct);
         gates[Peer].Release();
+    }
+
+    private static async Task BindAppearanceSoulAsync(GameBridge bridge, HttpGameTransport transport)
+    {
+        Field("_httpForMenu").SetValue(bridge, transport);
+        await bridge.Wo144OnAvatarKeyAsync($"{Peer} {FigureSoul.ToString("N")[16..]}", Lookup);
+        Assert.Equal(FigureSoul, transport.LiveSouls[$"kcd2mp_{Peer}"]);
+
+        static Task<Guid?> Lookup(uint entity) =>
+            Task.FromResult<Guid?>(entity == 0xDE ? FigureSoul : null);
     }
 
     private static void ConfigureAppearance(GameBridge bridge, HttpGameTransport transport, bool atomic)
@@ -207,7 +241,7 @@ public sealed partial class Lane1BowHandTests
         {
             string url = Uri.UnescapeDataString(request.RequestUri!.ToString());
             string response = "ok";
-            if (url.Contains("/EquipmentManager/Equipped", StringComparison.Ordinal))
+            if (url.Contains($"/SoulsByGuid/{FigureSoul}/EquipmentManager/Equipped", StringComparison.OrdinalIgnoreCase))
             {
                 bool weaponRead = url.Contains("EquippedWeaponsByClassId", StringComparison.Ordinal);
                 if (weaponRead && Interlocked.Increment(ref _reads) == 1)
