@@ -37,6 +37,24 @@ public sealed class JoinCalendarTestEngineTests
     }
 
     [Fact]
+    public async Task Host_resume_does_not_signal_guest_post_load_completion()
+    {
+        var root = Directory.CreateTempSubdirectory("kct-join-drain-");
+        try
+        {
+            await using var engine = new JoinCalendarTestEngine(Path.Combine(root.FullName, "game.log"), root.FullName, null, () => { });
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var guestDone = engine.WaitForJoinedNotificationAsync(deadline.Token);
+            await engine.Transport.ExecuteNowAsync("""KCD2MP_JoinResume("00000007", "ready")""");
+            Assert.Equal("ready", await engine.Resumed.WaitAsync(deadline.Token));
+            Assert.False(guestDone.IsCompleted);
+            await engine.Transport.ExecuteNowAsync("""KCD2MP_Wo124Msg("Co-op: you are in your host's world.")""");
+            await guestDone;
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task Empty_join_journal_closes_only_for_the_captured_join_and_revision()
     {
         await using var pipe = new JoinCalendarTestPipe(startServer: false);

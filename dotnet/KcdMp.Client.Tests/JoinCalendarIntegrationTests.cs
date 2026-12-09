@@ -469,6 +469,10 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
 
             if (probe == JoinProbe.ResumeRetry) await AssertResumeAfterRejectedCommandAsync(hostGame, ct);
             string resumeReason = await hostGame.Resumed.WaitAsync(ct);
+            // A ready resume is emitted by the host while the guest may still be writing
+            // its Henry pair and chest sidecar. The guest notification follows both writes.
+            // Drain it before any success assertion can unwind and delete the temporary tree.
+            if (resumeReason == "ready") await guestGame.WaitForJoinedNotificationAsync(ct);
             var (clockAtOffer, bootstrapAtOffer) = await atOffer.Task.WaitAsync(ct);
             Assert.NotEmpty(guestLink.FrozenSnapshots);
             Assert.All(guestLink.FrozenSnapshots, snapshot => Assert.Equal(joinId, snapshot.JoinId));
@@ -520,7 +524,6 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
             AssertReady(await hostLink.Ready.WaitAsync(ct), guestPeer.Id, hostPeer.Id, joinId, Volatile.Read(ref guestLink.LastManifest));
             await WaitAsync(() => Get<object?>(host, "_hostJoin") is null && Get<string>(guest, "_joinUiState") == "in",
                 "the host finished the join and the guest entered the world", ct);
-            await guestGame.WaitForJoinedNotificationAsync(ct);
             Assert.True(Get<bool>(guest, "_joinedWorld"));
             if (original is not null)
             {
