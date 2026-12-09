@@ -821,6 +821,10 @@ public sealed partial class CombatPipe : IAsyncDisposable
     }
 
     /// <summary>WO-118 Phase 5: start (seconds &gt; 0) or stop (0) a per-frame trace of one named entity.</summary>
+    // Existing local ConceptProbe request, dispatched by the current native DLL on Main.
+    public Task<PipeResult> NpcHostProbeAsync(string guid, ulong generation)
+        => SendForResultAsync(0x08, Encoding.ASCII.GetBytes(FormattableString.Invariant($"!npcprov/{guid}/{generation}")), default);
+
     public Task<PipeResult> NpcTraceAsync(string name, ushort seconds, CancellationToken ct = default)
         => SendForResultAsync(NpcTrace, NativeNpcCodec.BuildTrace(name, seconds), ct);
 

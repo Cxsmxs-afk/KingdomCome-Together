@@ -69,3 +69,11 @@ class PlacementCliTests(unittest.TestCase):
                     self.assertEqual(result["live_binding"], "unverified")
                     if reason is None:
                         self.assertEqual(result["host_observation"]["load_generations"], [2, 3])
+
+            native.write_text((first + next_row).replace("batch-row", "host-probe"))
+            args = [sys.executable, Path(__file__).with_name("npc_placement.py"), layer, pak, "Bandit_A",
+                    "--host-log", native, "--host-lines", "3", "4"]
+            self.assertEqual(subprocess.run(args, capture_output=True).returncode, 1)
+            probe = subprocess.run(args + ["--host-probe"], capture_output=True)
+            self.assertEqual(probe.returncode, 0)
+            self.assertEqual(json.loads(probe.stdout)["live_binding"], "unverified")

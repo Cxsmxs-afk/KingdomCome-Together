@@ -91,3 +91,16 @@ handleCase("wrong","unknown")
 handleCase("unresolved","unknown")
 handleCase("alias","unknown")
 print("Opaque handle and alias controls passed")
+
+local calls = 0
+KCD2MP_EmitEvent = function(name, arg)
+    assert(name == "npc_host_probe" and arg == scope.session.." "..scope.revision.." "..scope.generation.." 12345678-90ab-cdef")
+    calls = calls + 1
+end
+local command = "host-probe 12345678-90ab-cdef"
+assert(not KCD2MP_NpcTrace(command)) -- still the guest
+KCD2MP.w137.host, KCD2MP.w137.joiner = true, false
+assert(not KCD2MP_NpcTrace("host-probe 12345678-90ab"))
+scope.flags = 1; assert(not KCD2MP_NpcTrace(command)); scope.flags = 0
+assert(calls == 0 and KCD2MP_NpcTrace(command) and calls == 1)
+print("H07 manual host probe dispatch controls passed")

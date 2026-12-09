@@ -2,6 +2,7 @@
 #pragma once
 #include "load_sequence_rules.h"
 #include <cstddef>
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -68,6 +69,29 @@ inline void format_body(uint64_t body, char (&out)[32]) {
     if (!body) { std::snprintf(out, sizeof out, "missing"); return; }
     std::snprintf(out, sizeof out, "%08x-%04x-%04x", static_cast<unsigned>(body),
                   static_cast<unsigned>((body >> 32) & 0xffff), static_cast<unsigned>(body >> 48));
+}
+inline uint64_t parse_body(std::string_view text) {
+    if (text.size() != 18 || text[8] != '-' || text[13] != '-') return 0;
+    uint64_t out = 0;
+    for (auto field : {text.substr(0, 8), text.substr(9, 4), text.substr(14, 4)}) {
+        uint64_t n = 0;
+        auto end = field.data() + field.size();
+        auto result = std::from_chars(field.data(), end, n, 16);
+        if (result.ec != std::errc{} || result.ptr != end) return 0;
+        size_t offset = field.data() - text.data();
+        out |= n << (offset == 0 ? 0 : offset == 9 ? 32 : 48);
+    }
+    return out;
+}
+
+// All callbacks run synchronously on Main. No engine object escapes the measurement.
+template<class Current, class Resolve, class Guid, class Id, class ById>
+uint32_t host_probe(uint64_t guid, Current current, Resolve resolve, Guid readGuid, Id readId, ById byId) {
+    if (!guid || !current()) return 0;
+    auto body = resolve(guid);
+    if (!body || readGuid(body) != guid) return 0;
+    auto eid = readId(body);
+    return eid && byId(eid) == body && resolve(guid) == body && current() ? eid : 0;
 }
 struct Sample {
     const char* name; // immutable selected name; never an engine pointer

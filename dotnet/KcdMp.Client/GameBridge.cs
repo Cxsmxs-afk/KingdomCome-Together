@@ -6282,6 +6282,19 @@ public partial class GameBridge(ClientConfig config)
             return;
         }
 
+        if (name == "npc_host_probe")
+        {
+            var fields = arg.Split(' ');
+            if (fields.Length == 4 && _combatRoleApplied && _isDamageAuthority && fields[0] == _loadPublisherId &&
+                long.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out var revision) &&
+                revision == Interlocked.Read(ref _loadLuaRevision) &&
+                ulong.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out var world) &&
+                world != 0 && world == _worldLoad.Current.Generation && _worldLoad.Current.Phase == WorldLoadPhase.Play &&
+                Regex.IsMatch(fields[3], @"\A[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}\z"))
+                _ = _combat.NpcHostProbeAsync(fields[3], world);
+            return;
+        }
+
         if (name is "npc_native" or "npc_native_hold" or "npc_native_cfg" or "npc_trace")
         {
             // WO-118: consumed regardless of interaction-session state, like npcid.

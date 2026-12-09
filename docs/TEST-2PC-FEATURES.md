@@ -170,3 +170,15 @@ GUID-Roundtrips mit der geprüften Platzierungsreferenz bei gestiegener
 Ladegeneration. Fehlt die zweite Probe, bleibt der Vergleich offen.
 `live_binding=unverified` gilt auch bei Gleichstand: Originalherkunft,
 Stand-in-Gegenprobe und aktuelle Gastbindung sind gesondert zu belegen.
+
+**Solo ohne NPC-Stream.** PAK, Agent und DLL aus demselben Stand verwenden.
+Vor dem Prozessstart genau einen Kontrollnamen mit
+`KCDMP_TEST_NPCPROV=ttkc_jezek` auswählen. Nach bestätigtem Host-Play
+`mp_npc_trace host-probe GUID` einmal in der Spielkonsole ausführen. GUID ist
+der vollständige 8-4-4-Wert des erfolgreichen statischen Platzierungsprüfers.
+Die DLL liest den Körper über diese GUID auf Main; der Name dient nur dem
+Abgleich des Ergebnisses. Im nativen Log die Zeile `stage=host-probe` suchen.
+Erst nach einem echten Reload und erneutem Host-Play den Befehl wiederholen.
+Für diese beiden physischen Zeilen den obigen Offline-Aufruf um
+`--host-probe` ergänzen. Höchstens acht aktivierte Versuche pro DLL-Prozess.
+Bei Ablehnung oder fehlender zweiter Probe bleibt der Vergleich offen.

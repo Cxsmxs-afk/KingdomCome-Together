@@ -3600,6 +3600,17 @@ KCD2MP._npcTraceLast = nil
 function KCD2MP_NpcTrace(arg)
     local s = tostring(arg or ""):gsub("^%s+", ""):gsub("%s+$", "")
     -- Manual, one-actor snapshots. Never arms the native frame recorder.
+    if s == "host-probe" or s:match("^host%-probe%s") then
+        local guid = s:match("^host%-probe%s+(%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x)$")
+        local scope = KCD2MP.w136 and KCD2MP.w136.loadSequence
+        local role = KCD2MP.w137
+        if not guid or not scope or not scope.enabled or scope.phase ~= 5 or scope.flags ~= 0
+            or not role or not role.active or not role.host or role.joiner then
+            mp_log("MP-NPCPROV host-probe-refused=input-or-scope"); return false
+        end
+        KCD2MP_EmitEvent("npc_host_probe", scope.session .. " " .. scope.revision .. " " .. scope.generation .. " " .. guid)
+        return true
+    end
     if s == "identity-off" then KCD2MP._npcIdentityTrace = nil; return true end
     if s == "identity" or s:match("^identity%s") then
         local name, initialEid = s:match("^identity%s+([%w_]+)%s+(%x+)$")

@@ -65,5 +65,22 @@ int npcprov_tests(int* passed) {
     notes.packed(4, [&](const Sample&) { ++logs; });
     notes.packed(4, [&](const Sample&) { ++logs; });
     check(logs == 1);
+    check(parse_body("7286bff6-28AF-483a") == 0x483a28af7286bff6ULL);
+    check(!parse_body("7286bff6-28af-483x") && !parse_body("00000000-0000-0000"));
+    int body = 1, other = 2, calls = 0;
+    void* resolved = &body;
+    bool current = true, change = false;
+    auto runProbe = [&](uint64_t requested) {
+        return host_probe(requested, [&] { return current; },
+            [&](uint64_t) { ++calls; return resolved; },
+            [](void*) { return uint64_t{9}; }, [](void*) { return 42u; },
+            [&](uint32_t) -> void* { if (change) current = false; return &body; });
+    };
+    check(runProbe(9) == 42);
+    check(!runProbe(8));
+    resolved = nullptr; check(!runProbe(9));
+    resolved = &other; check(!runProbe(9));
+    resolved = &body; change = true; check(!runProbe(9));
+    calls = 0; check(!runProbe(9) && !calls);
     return failures;
 }

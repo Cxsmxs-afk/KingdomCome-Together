@@ -100,7 +100,7 @@ def verify(layer, pak, name):
     return guid
 
 
-def compare_host(log, lines, name, guid):
+def compare_host(log, lines, name, guid, stage):
     if not 0 < lines[0] < lines[1]:
         raise Invalid("invalid-line-order")
     generations = []
@@ -108,7 +108,7 @@ def compare_host(log, lines, name, guid):
     with log.open(encoding="utf-8-sig", errors="replace") as stream:
         for number in lines:
             stream.seek(0)
-            row, error = scan_native(stream, "batch-row", name, number, include_launch=True)
+            row, error = scan_native(stream, stage, name, number, include_launch=True)
             if error:
                 raise Invalid(error)
             if not row["armed"] or not row["build"]:
@@ -144,7 +144,10 @@ def main():
     parser.add_argument("name")
     parser.add_argument("--host-log", type=Path, help="completed native host log for a solo reload comparison")
     parser.add_argument("--host-lines", type=int, nargs=2, metavar=("BEFORE", "AFTER"))
+    parser.add_argument("--host-probe", action="store_true", help="select explicit solo probe rows instead of batch rows")
     args = parser.parse_args()
+    if args.host_probe and args.host_log is None:
+        parser.error("--host-probe requires --host-log")
     if (args.host_log is None) != (args.host_lines is None):
         parser.error("--host-log and --host-lines must be supplied together")
     result = {"scope": "static-placement-only", "live_binding": "unverified"}
@@ -152,7 +155,8 @@ def main():
         result["entity_guid"] = verify(args.layer, args.pak, args.name)
         if args.host_log is not None:
             result["scope"] = "solo-host-body-observation"
-            result["host_observation"] = compare_host(args.host_log, args.host_lines, args.name, result["entity_guid"])
+            result["host_observation"] = compare_host(args.host_log, args.host_lines, args.name, result["entity_guid"],
+                                                      "host-probe" if args.host_probe else "batch-row")
     except Invalid as error:
         result["reason"] = str(error)
     except (OSError, ET.ParseError, LookupError, zipfile.BadZipFile, RuntimeError, EOFError, zlib.error):

@@ -33,6 +33,7 @@
 #include "motion.h"
 #include "hits.h"
 #include "npc_trace.h"
+#include "npcprov.h"
 #include "join_native.h"
 #include "p4.h"
 #include "savelist.h"
@@ -2201,6 +2202,53 @@ void dispatch_frame(HANDLE h, uint64_t generation, const pipecontrol::Frame& inc
                     break;
                 }
                 std::string path(reinterpret_cast<const char*>(body), len);
+                // Local diagnostic subcommand; never dispatch a malformed probe to FindNode.
+                if (path.rfind("!npcprov/", 0) == 0) {
+                    std::string_view arg(path);
+                    arg.remove_prefix(9);
+                    auto slash = arg.find('/');
+                    uint64_t guid = npcprov::parse_body(arg.substr(0, slash)), world = 0;
+                    if (!guid || slash == arg.npos) { send_result(h, false, seq); break; }
+                    arg.remove_prefix(slash + 1);
+                    auto end = arg.data() + arg.size();
+                    auto parsed = std::from_chars(arg.data(), end, world);
+                    if (!world || parsed.ec != std::errc{} || parsed.ptr != end) { send_result(h, false, seq); break; }
+                    bool ok = false;
+                    const auto stamp = incoming.loadStamp;
+                    const auto lifecycle = incoming.readerGeneration;
+                    const bool ran = run_sync_bounded<bool>([=](bool& result) {
+                        const auto& selection = npcprov::selected();
+                        static unsigned attempts = 0; // Main only
+                        if (selection.count != 1 || attempts >= 8) {
+                            logf("MP-NPCPROV host-probe-refused reason=selection-or-budget");
+                            return;
+                        }
+                        ++attempts;
+                        auto current = [&] {
+                            return g_connected && generation == g_connGen.load() && wo216::lifecycle_role() == 1 &&
+                                wo216::lifecycle_generation() == lifecycle &&
+                                loadsequence::gate(stamp) == loadsequence::Gate::Play &&
+                                loadsequence::snapshot_allowed(stamp, world, false);
+                        };
+                        bool nameMatches = false;
+                        auto id = npcprov::host_probe(guid, current, engine::entity_by_guid, engine::entity_guid,
+                            [&](void* entity) {
+                                const char* name = engine::entity_name(entity);
+                                nameMatches = name && std::strcmp(name, selection.names[0]) == 0;
+                                return engine::entity_id(entity);
+                            }, engine::entity_by_id);
+                        if (id && nameMatches) {
+                            npcprov::record({selection.names[0], id, guid, 0, stamp, 1}, false, false, true);
+                            result = true;
+                        } else {
+                            logf("MP-NPCPROV host-probe-refused world=%llu stamp=%llu role=%u",
+                                 static_cast<unsigned long long>(world), static_cast<unsigned long long>(stamp),
+                                 unsigned(wo216::lifecycle_role()));
+                        }
+                    }, "NpcHostProbe", ok);
+                    send_result(h, ran && ok, seq);
+                    break;
+                }
                 bool ok = false;
                 bool faultedFlag = false;
                 const bool ran = run_sync_bounded<bool>(

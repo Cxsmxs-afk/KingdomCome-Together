@@ -32,7 +32,7 @@ inline bool capture(bool guest, const char* name, uint32_t eid, void* entity, ui
             return Sample{nullptr, 0, guid, guest ? bindWuid : actions::entity_wuid(entity), 0, resolved};
         });
 }
-inline void record(const Sample& s, bool guest, bool rebind) {
+inline void record(const Sample& s, bool guest, bool rebind, bool hostProbe = false) {
     char body[32], raw[24] = "missing", wuid[24] = "missing";
     char load[32];
     format_load(s.context, load);
@@ -43,7 +43,7 @@ inline void record(const Sample& s, bool guest, bool rebind) {
     logf("MP-NPCPROV stage=%s name=%s eid=0x%X wuid=%s body_guid=%s body_guid_str=%s by_guid_ok=%s "
          "entity_guid=missing shared_soul=missing origin=missing world_epoch=missing load_gen=%s "
          "bind_gen=missing local_control_stamp=%llu rebind=%s",
-         guest ? "accepted-bind" : "batch-row", s.name, s.eid, wuid, raw, body,
+         hostProbe ? "host-probe" : guest ? "accepted-bind" : "batch-row", s.name, s.eid, wuid, raw, body,
          s.byGuid < 0 ? "missing" : (s.byGuid ? "1" : "0"), load, static_cast<unsigned long long>(s.context),
          guest ? (rebind ? "1" : "0") : "missing");
 }
