@@ -60,6 +60,33 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(selected["guest"]["line"], 4)
         self.assertEqual(selected["origin"], "insufficient")
 
+    def test_implicit_selection_cannot_hide_a_malformed_candidate(self):
+        guest = log("accepted-bind")
+        broken = guest.splitlines(keepends=True)[-1].replace("rebind=0", "rebind=0 eid=0x9")
+        code, result = self.run_audit(log("batch-row"), guest + broken)
+        self.assertEqual(code, 2)
+        self.assertEqual(result["evidence"], "invalid-input")
+        self.assertIn("guest:malformed-observation", result["reasons"])
+        self.assertEqual(result["body_guid_relation"], "not-compared")
+
+    def test_selected_physical_line_errors_are_precise(self):
+        host = log("batch-row")
+        guest = log("accepted-bind")
+        cases = [
+            (guest, "19", "selected-line-not-found"),
+            (guest, "1", "selected-line-not-observation"),
+            (log("batch-row"), "3", "selected-line-wrong-stage"),
+            (log("accepted-bind", name="Bandit_B"), "3", "selected-line-wrong-name"),
+            (guest.replace("rebind=0", "rebind=0 eid=0x9"), "3", "selected-line-malformed"),
+            (guest.replace(" rebind=0", ""), "3", "selected-line-malformed"),
+        ]
+        for data, line, reason in cases:
+            with self.subTest(reason=reason):
+                code, result = self.run_audit(host, data, "--guest-line", line)
+                self.assertEqual(code, 2)
+                self.assertEqual(result["evidence"], "invalid-input")
+                self.assertIn(f"guest:{reason}", result["reasons"])
+
     def test_build_mismatch_and_local_guid_lookup_failure(self):
         code, result = self.run_audit(log("batch-row"), log("accepted-bind", build="other"))
         self.assertEqual(code, 2)

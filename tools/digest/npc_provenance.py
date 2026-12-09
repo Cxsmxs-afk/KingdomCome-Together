@@ -3,6 +3,7 @@
 
 Supply one uncollapsed native log per role from the same test. If a name has
 multiple observations, pass the physical line numbers chosen during review.
+Matching build and role metadata do not establish a shared session.
 Exit 1: provenance is unproven; exit 2: conflicting evidence or invalid input.
 """
 import argparse
@@ -15,6 +16,10 @@ MARKER = re.compile(r"(?<!\S)MP-NPCPROV ")
 NAME = re.compile(r"[a-zA-Z0-9_-]{1,63}")
 GUID = re.compile(r"[0-9a-f]{16}")
 MISSING = "missing"
+OBSERVED_FIELDS = ("eid", "wuid", "body_guid", "body_guid_str", "by_guid_ok",
+                   "load_gen", "local_control_stamp", "rebind")
+ROW_FIELDS = frozenset((*OBSERVED_FIELDS, "stage", "name", "entity_guid",
+                        "shared_soul", "origin", "world_epoch", "bind_gen"))
 
 
 def tokens(payload):
@@ -34,31 +39,43 @@ def scan(lines, stage, name, chosen_line):
     count = 0
     observation = None
     for number, line in enumerate(lines, 1):
+        chosen = number == chosen_line
         line = line.rstrip()
         launch = BUILD.search(line)
         if launch:
             build, armed = launch[1], False
         marker = MARKER.search(line)
-        if not marker:
-            continue
-        payload = line[marker.end():]
+        payload = line[marker.end():] if marker else ""
         if payload.startswith("armed names="):
             armed = name in payload.removeprefix("armed names=").split(",")
-            continue
-        if payload.startswith("disabled "):
+            payload = ""
+        elif payload.startswith("disabled "):
             armed = False
+            payload = ""
+        if not payload:
+            if chosen:
+                return None, "selected-line-not-observation"
             continue
-        if chosen_line is not None and number != chosen_line:
+        if chosen_line is not None and not chosen:
+            continue
+        parts = payload.split()
+        if not chosen and (f"stage={stage}" not in parts or f"name={name}" not in parts):
             continue
         fields = tokens(payload)
-        if fields.get("stage") != stage or fields.get("name") != name:
-            continue
+        if not ROW_FIELDS.issubset(fields):
+            return None, "selected-line-malformed" if chosen else "malformed-observation"
+        if fields["stage"] != stage:
+            return None, "selected-line-wrong-stage"
+        if fields["name"] != name:
+            return None, "selected-line-wrong-name"
         count += 1
         if count == 1:
-            observation = {key: fields.get(key, MISSING) for key in
-                           ("eid", "wuid", "body_guid", "body_guid_str", "by_guid_ok",
-                            "load_gen", "local_control_stamp", "rebind")}
+            observation = {key: fields[key] for key in OBSERVED_FIELDS}
             observation.update(line=number, build=build, armed=armed)
+        if chosen:
+            return observation, None
+    if chosen_line is not None:
+        return None, "selected-line-not-found"
     reason = "no-observation" if count == 0 else "multiple-observations"
     return (observation, None) if count == 1 else (None, reason)
 
@@ -71,12 +88,14 @@ def audit(host, guest, name, host_line=None, guest_line=None):
     result = {
         "name": name, "origin": "insufficient", "stand_in": "insufficient",
         "body_guid_relation": "not-compared",
+        "shared_session": "not-verified",
     }
-    missing, conflicts = [], []
+    missing, conflicts, invalid = [], [], []
     for role, (row, error) in rows.items():
         result[role] = row
         if error:
-            missing.append(f"{role}:{error}")
+            reasons = missing if error in ("no-observation", "multiple-observations") else invalid
+            reasons.append(f"{role}:{error}")
             continue
         if not row["build"]:
             missing.append(f"{role}:missing-build")
@@ -96,11 +115,11 @@ def audit(host, guest, name, host_line=None, guest_line=None):
     a, b = result["host"], result["guest"]
     if a and b and a["build"] and b["build"] and a["build"] != b["build"]:
         conflicts.append("build-mismatch")
-    if not missing and not conflicts:
+    if not (missing or conflicts or invalid):
         result["body_guid_relation"] = "equal" if a["body_guid"] == b["body_guid"] else "different"
-    result["evidence"] = "contradiction" if conflicts else "insufficient"
-    result["reasons"] = conflicts + missing + ["no-shared-provenance-key"]
-    return (2 if conflicts else 1), result
+    result["evidence"] = "invalid-input" if invalid else "contradiction" if conflicts else "insufficient"
+    result["reasons"] = invalid + conflicts + missing + ["no-shared-provenance-key"]
+    return (2 if invalid or conflicts else 1), result
 
 
 def main(argv=None):
