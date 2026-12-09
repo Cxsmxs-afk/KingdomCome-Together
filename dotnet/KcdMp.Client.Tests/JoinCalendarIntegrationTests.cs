@@ -205,7 +205,8 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
         await using var observerD = extraPeers >= 2 ? await ReplayPeer.ConnectAsync(relay.Port, "D", ct) : null;
         Assert.NotEqual(hostPeer.Id, guestPeer.Id);
         byte[] hello = Protocol.BuildLinkHelloUp(Protocol.LinkCapWorldSync);
-        if (!verifyBaseline)
+        bool useRelayWriter = verifyBaseline || f4 == F4Probe.NoOwnExitWithMenuProbe;
+        if (!useRelayWriter)
         {
             await hostPeer.SendAsync(hello, ct);
             await guestPeer.SendAsync(hello, ct);
@@ -248,18 +249,21 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
         hostGame.Emit("wo124_where", "world");
         Call(host, "Wo125HostIdentify", fixture.HostLoadedSave, true, "fixture starting world");
 
-        using var hostSession = verifyBaseline ? new RelayLink(hostLink, "direct", hostLink, () => !hostLink.EndOfStreamObserved) : null;
-        using var guestSession = verifyBaseline ? new RelayLink(guestLink, "direct", guestLink, () => !guestLink.EndOfStreamObserved) : null;
+        using var hostSession = useRelayWriter ? new RelayLink(hostLink, "direct", hostLink, () => !hostLink.EndOfStreamObserved) : null;
+        using var guestSession = useRelayWriter ? new RelayLink(guestLink, "direct", guestLink, () => !guestLink.EndOfStreamObserved) : null;
         Task hostRead = Task.CompletedTask, guestRead = Task.CompletedTask;
         var controls = new ConcurrentQueue<WorldSyncCommand>();
         bool installedAtReady = false;
         int withheld = 0;
         try
         {
-            if (verifyBaseline)
+            if (useRelayWriter)
             {
                 Call(host, "Wo213StartWriter", hostSession, hostLink);
                 Call(guest, "Wo213StartWriter", guestSession, guestLink);
+            }
+            if (verifyBaseline)
+            {
                 guestLink.BeforeWrite = (frame, _) =>
                 {
                     if (frame.Span[0] == Protocol.WorldSyncUp && WorldSyncWire.TryReadSync(frame.Span[3..], out var command))
@@ -636,7 +640,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
             }
             finally
             {
-                if (verifyBaseline)
+                if (useRelayWriter)
                     await Task.WhenAll(InvokeAsync(host, "Wo213StopWriterAsync"), InvokeAsync(guest, "Wo213StopWriterAsync"));
             }
         }
