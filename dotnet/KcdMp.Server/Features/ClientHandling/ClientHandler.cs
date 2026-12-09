@@ -15,7 +15,7 @@ namespace KcdMp.Server.Features.ClientHandling;
 /// loop while broadcasts and the info endpoint read the list concurrently, so
 /// the lock lives here rather than at each call site.
 /// </summary>
-public class ClientHandler
+public partial class ClientHandler
 {
 	private readonly ILogger _logger;
 	private readonly List<ClientSession> _clients = [];
@@ -452,9 +452,17 @@ public class ClientHandler
 			if (!ReferenceEquals(PickAuthority(out _), client)) return false;
 			if (ReferenceEquals(_sessionHost, client) && client.AnnouncedRunId != Guid.Empty)
 			{
-				if (run == Guid.Empty) return true; // intermediate load announcement; keep the last confirmed run
+				if (run == Guid.Empty)
+				{
+					_handoff = null;
+					_handoffWorldUnconfirmed = true;
+					return true; // intermediate load announcement; keep the last confirmed run
+				}
 				if (run != client.AnnouncedRunId) return false; // changing run requires the private restart ticket
 			}
+			_handoffWorldUnconfirmed = world == 0 || run == Guid.Empty;
+			if (_handoff is { } p && (p.Host != client || p.Ticket.World != world || p.Ticket.HostRun != run))
+				_handoff = null;
 			client.NoteAnnouncement(world, run);
 			if (world != 0 && run != Guid.Empty)
 			{
@@ -1118,6 +1126,7 @@ public class ClientHandler
 	// Called under _lock before returning the wire ID to the pool.
 	private void ClearNpcClaimsLocked(ClientSession client)
 	{
+		if (_handoff is { } pending && (pending.Host == client || pending.Candidate == client)) _handoff = null;
 		var now = DateTime.UtcNow;
 		var mine = new List<string>();
 		foreach (var kv in _npcClaims)
