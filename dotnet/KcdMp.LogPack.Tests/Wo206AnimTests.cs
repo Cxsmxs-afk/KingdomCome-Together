@@ -373,12 +373,20 @@ public class Wo206AnimTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void The_briefing_gets_the_animation_section_with_counts_and_worst_bodies(bool on)
+    [InlineData(true, "de-DE")]
+    [InlineData(false, "de-DE")]
+    [InlineData(true, "en-US")]
+    [InlineData(false, "en-US")]
+    public void The_briefing_gets_the_animation_section_with_counts_and_worst_bodies(bool on, string culture)
     {
-        var inp = new Briefing.Input { Anim = Run(Faulty(), "tpose", on) };
-        var md = Briefing.Build(inp);
+        var previous = CultureInfo.CurrentCulture;
+        string md;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+            md = Briefing.Build(new Briefing.Input { Anim = Run(Faulty(), "tpose", on) });
+        }
+        finally { CultureInfo.CurrentCulture = previous; }
         int at = md.IndexOf("\n## Animation\n", StringComparison.Ordinal);
         Assert.True(at > md.IndexOf("## What stood out", StringComparison.Ordinal), "appended after the existing sections");
         string sec = md[at..];

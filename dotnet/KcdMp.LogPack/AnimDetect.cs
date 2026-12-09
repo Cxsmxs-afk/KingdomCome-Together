@@ -432,7 +432,7 @@ public static class AnimDetect
             {
                 if (Dist3(S[k], S[i - 1]) < AnimLimits.RubberReturnM && Dist3(S[k], S[k - 1]) >= AnimLimits.RubberReturnStepM)
                 {
-                    o.Add(new AnimFinding("rubberband", ser.Name, ser.Kind, ser.Machine, S[i - 1].T, S[k].T, jump, k - i + 2, $"away {jump:F1} m and back"));
+                    o.Add(new AnimFinding("rubberband", ser.Name, ser.Kind, ser.Machine, S[i - 1].T, S[k].T, jump, k - i + 2, FormattableString.Invariant($"away {jump:F1} m and back")));
                     i = k;
                     break;
                 }
