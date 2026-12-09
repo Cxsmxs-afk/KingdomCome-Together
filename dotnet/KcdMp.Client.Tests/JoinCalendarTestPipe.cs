@@ -43,6 +43,8 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
     internal Task Completion => _serverLoop;
     public Func<int, string, bool>? SaveListed { get; set; }
     public Action? ManualSaveAdmitted { get; set; }
+    public bool QuestApplyAvailable { get; init; } = true;
+    public bool QuestReadAvailable { get; init; } = true;
     public bool CanQuickSave { get; init; } = true;
     public Action? BeforeCalendarArm { get; set; }
     public Action<string>? RequestScopedSnapshot { get; set; }
@@ -60,7 +62,7 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
     public long? VerifiedWorldMs { get { lock (_calendar) return _verifiedWorldMs; } }
 
     public JoinCalendarTestPipe(bool failCalendarArm = false, bool failCalendarVerify = false, bool refuseHold = false,
-        Func<long>? nativeClock = null, int refusedRenewals = 0, TimeProvider? controlTime = null)
+        Func<long>? nativeClock = null, int refusedRenewals = 0, TimeProvider? controlTime = null, bool startServer = true)
     {
         _failCalendarArm = failCalendarArm;
         _failCalendarVerify = failCalendarVerify;
@@ -69,7 +71,7 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
         _refusedRenewals = refusedRenewals;
         string name = $"h20-calendar-{Guid.NewGuid():N}";
         Pipe = new CombatPipe(name) { ControlTime = controlTime ?? TimeProvider.System };
-        _serverLoop = ServeAsync(name, _stop.Token);
+        _serverLoop = startServer ? ServeAsync(name, _stop.Token) : Task.CompletedTask;
     }
 
     // Called by the load boundary before publishing the guest's physical Gameplay marker in kcd.log.
@@ -147,7 +149,7 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
             SocketErrorCode: SocketError.ConnectionReset or SocketError.ConnectionAborted or SocketError.Shutdown or SocketError.NotConnected
         };
 
-    private (byte Type, byte[] Body) Reply(byte type, byte seq, byte[] request) => type switch
+    internal (byte Type, byte[] Body) Reply(byte type, byte seq, byte[] request) => type switch
     {
         0x03 => (Pong, []),
         // Session, respawn and combat setup have no readback beyond these Result ACKs.
@@ -155,12 +157,27 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
         0x1D when request.Length >= 3 && request.Length == 3 + request[2] => (0x8D, SaveList(seq, request)),
         0x1E => (0x8E, [1, seq, 1, 1, 1]),
         0x23 when request is [13, 0 or 1 or 3, ..] && request.Length == 10 => (0x9D, ReplyBody(seq, 13, 4)),
+        0x23 when request is [15, ..] => (0x9D, JoinQuestScope(seq, request)),
         0x26 when request is [9] => (Wo140Reply, CalendarSnapshot(seq)),
         0x26 when request is [10, ..] && request.Length == 18 => (Wo140Reply, CalendarFollow(seq, request)),
         0x2A when request is [8, _, _, _] => (Wo151Reply, JoinHold(seq, request)),
         0x2B when request.Length > 0 => (Wo163Reply, Wo163(seq, request)),
         _ => (Result, [0, seq, (byte)PipeReason.UnknownCommand]),
     };
+
+    private byte[] JoinQuestScope(byte seq, ReadOnlySpan<byte> request)
+    {
+        // ServeAsync dispatches serially, so the load stamp cannot change between
+        // receiving this command and evaluating it here. Native load_allows reads
+        // the trailing generation before wo137::handle validates the exact shape.
+        if (request.Length < 9 || _loadPhase != (byte)WorldLoadPhase.Reconstruct ||
+            _loadFlags != 0 || _loadGeneration == 0 ||
+            BinaryPrimitives.ReadUInt64LittleEndian(request[^8..]) != _loadGeneration)
+            return [0, seq, 15, (byte)PipeReason.LoadRefused];
+        if (request.Length != 9 || !QuestApplyAvailable || !QuestReadAvailable)
+            return [0, seq, 15, 1]; // wo137::kRBadRequest
+        return [1, seq, 15, 0];
+    }
 
     private byte[] SaveList(byte seq, ReadOnlySpan<byte> request)
     {

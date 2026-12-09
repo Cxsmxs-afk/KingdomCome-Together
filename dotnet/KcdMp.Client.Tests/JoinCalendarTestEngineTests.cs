@@ -1,6 +1,7 @@
 // Copyright (C) 2026 the Kingdom Come: Together contributors (AUTHORS). SPDX-License-Identifier: GPL-3.0-only
 // GPLv3 section 7 additional terms: NOTICE. This project's own code only; Kingdom Come: Deliverance II and its
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
+using System.Buffers.Binary;
 using System.Reflection;
 
 namespace KcdMp.Client.Tests;
@@ -8,6 +9,33 @@ namespace KcdMp.Client.Tests;
 [Collection("Join calendar resources")]
 public sealed class JoinCalendarTestEngineTests
 {
+    [Theory]
+    [InlineData(WorldLoadPhase.Reconstruct, 0, 1, true, true, 0)]
+    [InlineData(WorldLoadPhase.Play, 0, 1, true, true, 20)]
+    [InlineData(WorldLoadPhase.Reconstruct, 1, 1, true, true, 20)]
+    [InlineData(WorldLoadPhase.Reconstruct, 0, 2, true, true, 20)]
+    [InlineData(WorldLoadPhase.Reconstruct, 0, 0, true, true, 20)]
+    [InlineData(WorldLoadPhase.Reconstruct, 0, 1, false, true, 1)]
+    [InlineData(WorldLoadPhase.Reconstruct, 0, 1, true, false, 1)]
+    public async Task JoinQuestScopeReply_checks_the_loaded_scope_and_both_ports(
+        WorldLoadPhase phase, byte flags, ulong requested, bool apply, bool read, byte reason)
+    {
+        await using var pipe = new JoinCalendarTestPipe(startServer: false)
+            { QuestApplyAvailable = apply, QuestReadAvailable = read };
+        var load = new byte[17];
+        load[0] = CombatPipe.LoadSequenceOp;
+        load[1] = (byte)phase;
+        load[2] = flags;
+        BinaryPrimitives.WriteUInt64LittleEndian(load.AsSpan(5), 1);
+        pipe.Reply(0x2B, 31, load);
+        var request = new byte[9];
+        request[0] = 15;
+        BinaryPrimitives.WriteUInt64LittleEndian(request.AsSpan(1), requested);
+        var reply = pipe.Reply(0x23, 32, request);
+        Assert.Equal(0x9D, reply.Type);
+        Assert.Equal(new byte[] { (byte)(reason == 0 ? 1 : 0), 32, 15, reason }, reply.Body);
+    }
+
     [Fact]
     public async Task Quest_input_replies_to_the_request_token_and_releases_only_the_held_lease()
     {
