@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: GPL-3.0-only
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+from npc_provenance import main
+
+
+def log(stage, body="4444333322221111", by_guid="1", *, build="kct-test", name="Bandit_A",
+        wuid="0000000000003333", load_gen="2", rendered=None, armed=True):
+    prefix = f"[10:00:00.001] t1 L1 KCDMP.dll attached, pid=42 build={build}\n"
+    if armed:
+        prefix += f"[10:00:00.002] t1 L2 MP-NPCPROV armed names={name},Bandit_B\n"
+    if rendered is None:
+        rendered = (f"{body[8:]}-{body[4:8]}-{body[:4]}" if body != "missing" else body)
+    return prefix + (
+        f"[10:00:00.003] t1 L3 MP-NPCPROV stage={stage} name={name} eid=0xE "
+        f"wuid={wuid} body_guid={body} body_guid_str={rendered} by_guid_ok={by_guid} "
+        "entity_guid=missing shared_soul=missing origin=missing world_epoch=missing "
+        f"load_gen={load_gen} bind_gen=missing local_control_stamp=19 rebind={'missing' if stage == 'batch-row' else '0'}\n"
+    )
+
+
+class AuditTests(unittest.TestCase):
+    def run_audit(self, host, guest, *args):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory, role) for role in ("host", "guest")]
+            for path, data in zip(paths, (host, guest)):
+                path.write_text(data, encoding="utf-8-sig")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = main([*(str(p) for p in paths), "Bandit_A", *args])
+            return code, json.loads(output.getvalue())
+
+    def test_equal_bodies_are_observations_not_origin(self):
+        code, result = self.run_audit(log("batch-row"), log("accepted-bind", load_gen="7"))
+        self.assertEqual(code, 1)
+        self.assertEqual(result["origin"], "insufficient")
+        self.assertEqual(result["body_guid_relation"], "equal")
+        self.assertEqual(result["host"]["load_gen"], "2")
+        self.assertEqual(result["guest"]["load_gen"], "7")
+
+    def test_different_guid_not_a_proven_stand_in(self):
+        code, result = self.run_audit(log("batch-row"), log("accepted-bind", "4444333322221112"))
+        self.assertEqual(code, 1)
+        self.assertEqual(result["body_guid_relation"], "different")
+        self.assertEqual(result["stand_in"], "insufficient")
+
+    def test_name_and_local_scope_are_not_force_matched(self):
+        good = log("accepted-bind")
+        two = good + good.splitlines(keepends=True)[-1]
+        code, result = self.run_audit(log("batch-row"), two)
+        self.assertEqual(code, 1)
+        self.assertIn("guest:multiple-observations", result["reasons"])
+        self.assertEqual(result["body_guid_relation"], "not-compared")
+        _, selected = self.run_audit(log("batch-row"), two, "--guest-line", "4")
+        self.assertEqual(selected["guest"]["line"], 4)
+        self.assertEqual(selected["origin"], "insufficient")
+
+    def test_build_mismatch_and_local_guid_lookup_failure(self):
+        code, result = self.run_audit(log("batch-row"), log("accepted-bind", build="other"))
+        self.assertEqual(code, 2)
+        self.assertEqual(result["evidence"], "contradiction")
+        self.assertEqual(result["body_guid_relation"], "not-compared")
+        code, result = self.run_audit(log("batch-row"), log("accepted-bind", by_guid="0"))
+        self.assertEqual(code, 2)
+        self.assertIn("guest:guid-lookup-failed", result["reasons"])
+
+    def test_missing_values_and_inconsistent_format(self):
+        code, result = self.run_audit(log("batch-row"), log("accepted-bind", "missing", "missing"))
+        self.assertEqual(code, 1)
+        self.assertEqual(result["body_guid_relation"], "not-compared")
+        code, result = self.run_audit(log("batch-row"), log("accepted-bind", rendered="00000000-0000-0000"))
+        self.assertEqual(code, 2)
+        self.assertIn("guest:guid-format-mismatch", result["reasons"])
+
+    def test_arming_is_local_to_selected_process(self):
+        host = log("batch-row") + log("batch-row", armed=False)
+        _, result = self.run_audit(host, log("accepted-bind"), "--host-line", "5")
+        self.assertIn("host:not-armed", result["reasons"])
+        self.assertEqual(result["body_guid_relation"], "not-compared")
+
+
+if __name__ == "__main__":
+    unittest.main()

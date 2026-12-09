@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Compare H07a native log observations without claiming NPC provenance.
+
+Supply one uncollapsed native log per role from the same test. If a name has
+multiple observations, pass the physical line numbers chosen during review.
+Exit 1: provenance is unproven; exit 2: conflicting evidence or invalid input.
+"""
+import argparse
+import json
+from pathlib import Path
+import re
+
+BUILD = re.compile(r"\bKCDMP\.dll attached, pid=[0-9]+ build=(\S+)$")
+MARKER = re.compile(r"(?<!\S)MP-NPCPROV ")
+NAME = re.compile(r"[a-zA-Z0-9_-]{1,63}")
+GUID = re.compile(r"[0-9a-f]{16}")
+MISSING = "missing"
+
+
+def tokens(payload):
+    fields = {}
+    for token in payload.split():
+        key, sep, value = token.partition("=")
+        if not sep or not value or key in fields:
+            return {}
+        fields[key] = value
+    return fields
+
+
+def scan(lines, stage, name, chosen_line):
+    """Match only stage/name within a role; never correlate rows across roles."""
+    build = None
+    armed = False
+    count = 0
+    observation = None
+    for number, line in enumerate(lines, 1):
+        line = line.rstrip()
+        launch = BUILD.search(line)
+        if launch:
+            build, armed = launch[1], False
+        marker = MARKER.search(line)
+        if not marker:
+            continue
+        payload = line[marker.end():]
+        if payload.startswith("armed names="):
+            armed = name in payload.removeprefix("armed names=").split(",")
+            continue
+        if payload.startswith("disabled "):
+            armed = False
+            continue
+        if chosen_line is not None and number != chosen_line:
+            continue
+        fields = tokens(payload)
+        if fields.get("stage") != stage or fields.get("name") != name:
+            continue
+        count += 1
+        if count == 1:
+            observation = {key: fields.get(key, MISSING) for key in
+                           ("eid", "wuid", "body_guid", "body_guid_str", "by_guid_ok",
+                            "load_gen", "local_control_stamp", "rebind")}
+            observation.update(line=number, build=build, armed=armed)
+    reason = "no-observation" if count == 0 else "multiple-observations"
+    return (observation, None) if count == 1 else (None, reason)
+
+
+def audit(host, guest, name, host_line=None, guest_line=None):
+    rows = {
+        "host": scan(host, "batch-row", name, host_line),
+        "guest": scan(guest, "accepted-bind", name, guest_line),
+    }
+    result = {
+        "name": name, "origin": "insufficient", "stand_in": "insufficient",
+        "body_guid_relation": "not-compared",
+    }
+    missing, conflicts = [], []
+    for role, (row, error) in rows.items():
+        result[role] = row
+        if error:
+            missing.append(f"{role}:{error}")
+            continue
+        if not row["build"]:
+            missing.append(f"{role}:missing-build")
+        if not row["armed"]:
+            missing.append(f"{role}:not-armed")
+        body = row["body_guid"]
+        if not GUID.fullmatch(body) or body == "0" * 16:
+            missing.append(f"{role}:missing-body-guid")
+        elif row["body_guid_str"] == MISSING:
+            missing.append(f"{role}:missing-rendered-guid")
+        elif row["body_guid_str"] != f"{body[8:]}-{body[4:8]}-{body[:4]}":
+            conflicts.append(f"{role}:guid-format-mismatch")
+        if row["by_guid_ok"] == "0":
+            conflicts.append(f"{role}:guid-lookup-failed")
+        elif row["by_guid_ok"] != "1":
+            missing.append(f"{role}:missing-guid-lookup")
+    a, b = result["host"], result["guest"]
+    if a and b and a["build"] and b["build"] and a["build"] != b["build"]:
+        conflicts.append("build-mismatch")
+    if not missing and not conflicts:
+        result["body_guid_relation"] = "equal" if a["body_guid"] == b["body_guid"] else "different"
+    result["evidence"] = "contradiction" if conflicts else "insufficient"
+    result["reasons"] = conflicts + missing + ["no-shared-provenance-key"]
+    return (2 if conflicts else 1), result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("host_native_log", type=Path)
+    parser.add_argument("guest_native_log", type=Path)
+    parser.add_argument("name")
+    parser.add_argument("--host-line", type=int)
+    parser.add_argument("--guest-line", type=int)
+    args = parser.parse_args(argv)
+    if not NAME.fullmatch(args.name) or any(
+        number is not None and number < 1 for number in (args.host_line, args.guest_line)
+    ):
+        parser.error("use an exact ASCII NPC name and positive physical line numbers")
+    try:
+        if args.host_native_log.samefile(args.guest_native_log):
+            parser.error("host and guest must be different native logs")
+        with (args.host_native_log.open(encoding="utf-8-sig", errors="replace") as host,
+              args.guest_native_log.open(encoding="utf-8-sig", errors="replace") as guest):
+            code, result = audit(host, guest, args.name, args.host_line, args.guest_line)
+    except OSError:
+        code, result = 2, {"evidence": "invalid-input", "reasons": ["unreadable-native-log"]}
+    print(json.dumps(result, sort_keys=True))
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
