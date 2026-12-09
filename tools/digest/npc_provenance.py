@@ -32,8 +32,9 @@ def tokens(payload):
     return fields
 
 
-def scan(lines, stage, name, chosen_line):
+def scan(lines, stage, name, chosen_line, *, include_launch=False):
     """Match only stage/name within a role; never correlate rows across roles."""
+    launch_line = None
     build = None
     armed = False
     count = 0
@@ -44,6 +45,7 @@ def scan(lines, stage, name, chosen_line):
         launch = BUILD.search(line)
         if launch:
             build, armed = launch[1], False
+            launch_line = number
         marker = MARKER.search(line)
         payload = line[marker.end():] if marker else ""
         if payload.startswith("armed names="):
@@ -72,6 +74,8 @@ def scan(lines, stage, name, chosen_line):
         if count == 1:
             observation = {key: fields[key] for key in OBSERVED_FIELDS}
             observation.update(line=number, build=build, armed=armed)
+            if include_launch:
+                observation["launch_line"] = launch_line
         if chosen:
             return observation, None
     if chosen_line is not None:

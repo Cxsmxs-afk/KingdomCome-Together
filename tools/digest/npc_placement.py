@@ -8,6 +8,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
+from npc_provenance import scan as scan_native
+
 
 class Invalid(ValueError):
     pass
@@ -98,15 +100,59 @@ def verify(layer, pak, name):
     return guid
 
 
+def compare_host(log, lines, name, guid):
+    if not 0 < lines[0] < lines[1]:
+        raise Invalid("invalid-line-order")
+    generations = []
+    launch = None
+    with log.open(encoding="utf-8-sig", errors="replace") as stream:
+        for number in lines:
+            stream.seek(0)
+            row, error = scan_native(stream, "batch-row", name, number, include_launch=True)
+            if error:
+                raise Invalid(error)
+            if not row["armed"] or not row["build"]:
+                raise Invalid("missing-armed-process")
+            if launch is not None and launch != row["launch_line"]:
+                raise Invalid("process-changed")
+            launch = row["launch_line"]
+            if row["by_guid_ok"] != "1":
+                raise Invalid("roundtrip-unconfirmed")
+            stamp = row["local_control_stamp"]
+            if not re.fullmatch(r"[0-9]{1,20}", stamp):
+                raise Invalid("invalid-load-stamp")
+            value = int(stamp)
+            generation = value >> 32
+            if not 0 < generation < 2**32 or value & 3 not in (2, 3) or str(generation) != row["load_gen"]:
+                raise Invalid("invalid-load-stamp")
+            raw = row["body_guid"]
+            if not re.fullmatch(r"[0-9a-fA-F]{16}", raw):
+                raise Invalid("invalid-body-guid")
+            rendered = f"{raw[8:]}-{raw[4:8]}-{raw[:4]}".lower()
+            if rendered != row["body_guid_str"].lower() or rendered != guid.lower():
+                raise Invalid("placement-mismatch")
+            generations.append(generation)
+    if generations[1] <= generations[0]:
+        raise Invalid("no-new-generation")
+    return {"relation": "equal", "lines": lines, "load_generations": generations}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("layer", type=Path)
     parser.add_argument("pak", type=Path)
     parser.add_argument("name")
+    parser.add_argument("--host-log", type=Path, help="completed native host log for a solo reload comparison")
+    parser.add_argument("--host-lines", type=int, nargs=2, metavar=("BEFORE", "AFTER"))
     args = parser.parse_args()
+    if (args.host_log is None) != (args.host_lines is None):
+        parser.error("--host-log and --host-lines must be supplied together")
     result = {"scope": "static-placement-only", "live_binding": "unverified"}
     try:
         result["entity_guid"] = verify(args.layer, args.pak, args.name)
+        if args.host_log is not None:
+            result["scope"] = "solo-host-body-observation"
+            result["host_observation"] = compare_host(args.host_log, args.host_lines, args.name, result["entity_guid"])
     except Invalid as error:
         result["reason"] = str(error)
     except (OSError, ET.ParseError, LookupError, zipfile.BadZipFile, RuntimeError, EOFError, zlib.error):

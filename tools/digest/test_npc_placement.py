@@ -38,3 +38,34 @@ class PlacementCliTests(unittest.TestCase):
                     self.assertEqual(report["scope"], "static-placement-only")
                     self.assertEqual(report["live_binding"], "unverified")
                     self.assertEqual(report.get("entity_guid"), guid if success else None)
+
+    def test_solo_host_reload(self):
+        from test_npc_provenance import log
+        guid = "22221111-3333-4444"
+        with tempfile.TemporaryDirectory() as temp:
+            layer, pak, native = [Path(temp, n) for n in ("a.lyr", "level.pak", "native.log")]
+            layer.write_text(f"<Soul><Name>Bandit_A</Name><EntityGuid>{guid}</EntityGuid></Soul>")
+            with zipfile.ZipFile(pak, "w") as archive:
+                archive.writestr("objects_mission0.xml", f'<Entity Name="Bandit_A" EntityGuid="{guid}"/>')
+            first = log("batch-row").replace("stamp=19", "stamp=8589934595")
+            next_row = first.splitlines()[-1].replace("load_gen=2", "load_gen=3").replace("8589934595", "12884901891")
+            for suffix, reason in [
+                (next_row, None),
+                (next_row.replace("batch-row", "accepted-bind"), "selected-line-wrong-stage"),
+                (next_row.replace("load_gen=3", "load_gen=missing"), "invalid-load-stamp"),
+                (first.splitlines()[-1], "no-new-generation"),
+                (next_row.replace("by_guid_ok=1", "by_guid_ok=0"), "roundtrip-unconfirmed"),
+                (next_row.replace("4444333322221111", "4444333322221112").replace("22221111-", "22221112-"), "placement-mismatch"),
+                (first + next_row, "process-changed"),
+            ]:
+                with self.subTest(reason=reason):
+                    native.write_text(first + suffix)
+                    proc = subprocess.run([sys.executable, Path(__file__).with_name("npc_placement.py"),
+                                           layer, pak, "Bandit_A", "--host-log", native, "--host-lines",
+                                           "3", str(len(native.read_text().splitlines()))], capture_output=True, text=True)
+                    result = json.loads(proc.stdout)
+                    self.assertEqual(result.get("reason"), reason)
+                    self.assertEqual(proc.returncode == 0, reason is None)
+                    self.assertEqual(result["live_binding"], "unverified")
+                    if reason is None:
+                        self.assertEqual(result["host_observation"]["load_generations"], [2, 3])

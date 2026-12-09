@@ -152,3 +152,21 @@ Die Variable akzeptiert 1–4 verschiedene exakte ASCII-Namen (Buchstaben, Ziffe
 3. **Original, dann gleichnamiger Stand-in.** Für das Original Host-Batch, Empfang, Gast-Bind und autorierte Platzierung auf beiden Seiten zusammenführen. Für den Stand-in die Körperzuordnung im aktuellen Lauf wie oben wiederholen. Als Zusatzmessung ist `mp_npc_trace identity <name> <hexEid>` mit der jeweils lokalen aktuellen EID möglich; anschließend `mp_npc_trace identity-off`. Körper-GUID, erfolgreiche lokale Auflösung und vererbbare SharedSoulGuid allein lassen die Herkunft offen.
 4. **Rebind, Weltwechsel und Wiederbeitritt.** Alten lokalen Körper und Ladeabschnitt festhalten. Nach Wechsel auf beiden Seiten frische Zeilen und neue lokale Zuordnung verlangen. Beim Wiederbeitritt Join-ID, Gast-Ready und Host-Resume für denselben Versuch prüfen. Eine Ablehnung wegen eines ungeklärten unmarkierten Saves separat erfassen. Nur die betreffenden Zeilen ohne Personenkennungen aufbewahren.
 5. **Ende.** Messoptionen wie im H07a-Abschnitt entfernen. Ein aktiver Owner-Wechsel gehört erst in eine spätere Abnahme mit belegter Herkunft, bestätigtem Schreibstopp des alten Owners und gebundenem Commit des Relays. Mit dem vorliegenden Build endet der gemeinsame Termin nach Schritt 4.
+
+### H07a: Solo-Abgleich nach Welt-Reload
+
+Für einen ausgewählten NPC (z. B. `ttkc_jezek`) dieselbe geprüfte Layerdatei und
+dieselbe Level-PAK verwenden. Im abgeschlossenen nativen Hostlog desselben
+Spielprozesses die beiden physischen `MP-NPCPROV stage=batch-row`-Zeilen vor
+und nach dem bewusst ausgeführten Welt-Reload auswählen. Beispiel mit
+Platzhaltern für Dateien und Zeilennummern:
+
+```text
+python tools/digest/npc_placement.py LAYER LEVEL_PAK ttkc_jezek --host-log HOST_LOG --host-lines VOR NACH
+```
+
+Exitcode 0 und `host_observation.relation=equal` dokumentieren zwei lokale
+GUID-Roundtrips mit der geprüften Platzierungsreferenz bei gestiegener
+Ladegeneration. Fehlt die zweite Probe, bleibt der Vergleich offen.
+`live_binding=unverified` gilt auch bei Gleichstand: Originalherkunft,
+Stand-in-Gegenprobe und aktuelle Gastbindung sind gesondert zu belegen.
