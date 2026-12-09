@@ -156,7 +156,7 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
         0x0C or 0x0D or 0x16 or 0x18 or 0x20 or 0x2C => (Result, [1, seq, 0]),
         0x1D when request.Length >= 3 && request.Length == 3 + request[2] => (0x8D, SaveList(seq, request)),
         0x1E => (0x8E, [1, seq, 1, 1, 1]),
-        0x23 when request is [13, 0 or 1 or 3, ..] && request.Length == 10 => (0x9D, ReplyBody(seq, 13, 4)),
+        0x23 when request is [13, ..] => (0x9D, EmptyJoinJournal(seq, request)),
         0x23 when request is [15, ..] => (0x9D, JoinQuestScope(seq, request)),
         0x26 when request is [9] => (Wo140Reply, CalendarSnapshot(seq)),
         0x26 when request is [10, ..] && request.Length == 18 => (Wo140Reply, CalendarFollow(seq, request)),
@@ -164,6 +164,34 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
         0x2B when request.Length > 0 => (Wo163Reply, Wo163(seq, request)),
         _ => (Result, [0, seq, (byte)PipeReason.UnknownCommand]),
     };
+
+    // Synthetic calendar saves have no journal mutations; start and end are both zero.
+    private uint _capturedJoin;
+    private byte[] EmptyJoinJournal(byte seq, ReadOnlySpan<byte> request)
+    {
+        if (request.Length != 10) return [0, seq, 13, 1];
+        uint join = BinaryPrimitives.ReadUInt32LittleEndian(request[2..]);
+        if (join == 0) return [0, seq, 13, 1];
+        if (request[1] == 0)
+        {
+            if (_capturedJoin != 0) return [0, seq, 13, 3];
+            _capturedJoin = join;
+        }
+        if (_capturedJoin != join) return [0, seq, 13, 3];
+        switch (request[1])
+        {
+            case 0:
+            case 1: return ReplyBody(seq, 13, 4);
+            case 3:
+                _capturedJoin = 0;
+                return ReplyBody(seq, 13, 0);
+            case 4:
+                if (BinaryPrimitives.ReadUInt32LittleEndian(request[6..]) != 0) return [0, seq, 13, 3];
+                _capturedJoin = 0;
+                return ReplyBody(seq, 13, 4);
+            default: return [0, seq, 13, 1];
+        }
+    }
 
     private byte[] JoinQuestScope(byte seq, ReadOnlySpan<byte> request)
     {

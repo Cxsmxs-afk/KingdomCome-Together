@@ -44,6 +44,7 @@ internal sealed class JoinCalendarTestEngine : IAsyncDisposable
     private string? _lastLoaded, _lastLoadedPath;
     public volatile string? LastLoadedPathOverride;
     private int _joinLoadsIssued, _joinFilesRead, _ownLoadsIssued, _whereQueries;
+    public int QuestWaitingDisplays { get; private set; }
     public int WhereQueries => Volatile.Read(ref _whereQueries);
     public volatile bool ReturnRetryVisible;
     private readonly Channel<string> _exitLoads = Channel.CreateUnbounded<string>();
@@ -214,6 +215,18 @@ internal sealed class JoinCalendarTestEngine : IAsyncDisposable
 
         if (command.Contains("KCD2MP_JoinQuestInput(", StringComparison.Ordinal))
             AnswerQuestInput(command);
+
+        var waiting = Regex.Match(command, """KCD2MP_JoinQuestWaiting\("([0-9a-f]{8})", "([0-9a-f]{8}-[0-9a-f]{16})"\)""");
+        if (waiting.Success)
+        {
+            lock (_logGate)
+            {
+                // Lua acknowledges the call even if a stale lease suppressed the toast.
+                if (_where == "world" && _questInputLease == waiting.Groups[2].Value)
+                    QuestWaitingDisplays++;
+                Emit("wo124_reply", $"{waiting.Groups[1].Value} shown");
+            }
+        }
 
         var query = Regex.Match(command, """(KCD2MP_Wo125LastLoaded|KCD2MP_Wo124Lock|KCD2MP_Wo124Henry|KCD2MP_W154Where)\("(r?[0-9a-f]{8})"(, true)?\)""");
         if (query.Success) AnswerQuery(query.Groups[1].Value, query.Groups[2].Value, query.Groups[3].Success);

@@ -37,6 +37,34 @@ public sealed class JoinCalendarTestEngineTests
     }
 
     [Fact]
+    public async Task Empty_join_journal_closes_only_for_the_captured_join_and_revision()
+    {
+        await using var pipe = new JoinCalendarTestPipe(startServer: false);
+        byte[] Request(byte mode, uint join, uint revision)
+        {
+            var frame = new byte[10];
+            frame[0] = 13;
+            frame[1] = mode;
+            BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(2), join);
+            BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(6), revision);
+            var reply = pipe.Reply(0x23, 41, frame);
+            Assert.Equal(0x9D, reply.Type);
+            return reply.Body;
+        }
+        byte[] emptyCut = [1, 41, 13, 0, 0, 0, 0, 0];
+        byte[] refused = [0, 41, 13, 3];
+        Assert.Equal(emptyCut, Request(0, 7, 0));
+        Assert.Equal(refused, Request(0, 8, 0));
+        Assert.Equal(refused, Request(3, 8, 0));
+        Assert.Equal(refused, Request(4, 7, 1));
+        Assert.Equal(emptyCut, Request(1, 7, 0));
+        Assert.Equal(emptyCut, Request(4, 7, 0));
+        Assert.Equal(refused, Request(4, 7, 0));
+        Assert.Equal(emptyCut, Request(0, 8, 0));
+        Assert.Equal(new byte[] { 1, 41, 13, 0 }, Request(3, 8, 0));
+    }
+
+    [Fact]
     public async Task Quest_input_replies_to_the_request_token_and_releases_only_the_held_lease()
     {
         var root = Directory.CreateTempSubdirectory("kct-join-input-");
@@ -58,6 +86,11 @@ public sealed class JoinCalendarTestEngineTests
             await Load();
             await Ask("00000002", lease, acquire);
             await Ask("00000003", other, acquire);
+            Task Waiting(string token, string owner) => engine.Transport.ExecuteNowAsync($"KCD2MP_JoinQuestWaiting(\"{token}\", \"{owner}\")");
+            await Waiting("0000000a", other);
+            Assert.Equal(0, engine.QuestWaitingDisplays);
+            await Waiting("0000000b", lease);
+            Assert.Equal(1, engine.QuestWaitingDisplays);
             await Release(other);
             await Ask("00000004", other, "\"verify\"");
             await Ask("00000005", lease, "\"verify\"");
@@ -66,7 +99,7 @@ public sealed class JoinCalendarTestEngineTests
             await Ask("00000007", other, acquire);
             await Load();
             await Ask("00000008", other, "\"verify\"");
-            Assert.Equal(new[] { "00000001 refused", "00000002 held", "00000003 refused", "00000004 refused",
+            Assert.Equal(new[] { "00000001 refused", "00000002 held", "00000003 refused", "0000000a shown", "0000000b shown", "00000004 refused",
                 "00000005 held", "00000006 refused", "00000007 held", "00000008 refused" }, replies);
         }
         finally { root.Delete(recursive: true); }

@@ -141,7 +141,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
     [InlineData(3)]
     [InlineData(4)]
     public Task Targeted_join_loads_with_other_real_relay_peers_present(int players) =>
-        RunAsync(players == 3 ? "A" : "B", players == 3 ? "B" : "A", dropFirstSnapshot: false, extraPeers: players - 2);
+        RunAsync(players == 3 ? "A" : "B", players == 3 ? "B" : "A", dropFirstSnapshot: false, extraPeers: players - 2, verifyBaseline: true);
 
     [Theory]
     [InlineData(2)]
@@ -187,7 +187,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
     private static async Task RunAsync(string hostName, string guestName, bool dropFirstSnapshot, JoinProbe probe = JoinProbe.None,
         BoundaryProbe? boundary = null, int extraPeers = 0, bool pauseAfterJoin = false, bool? relayEofWorldRecovery = null,
         bool? homeProbe = null, bool failExitResponse = false, string? newerStart = null, F4Probe? f4 = null,
-        ITestOutputHelper? f4Output = null, bool usePhysicalSaveCadence = false, bool? oldSaveFirst = null)
+        ITestOutputHelper? f4Output = null, bool usePhysicalSaveCadence = false, bool? oldSaveFirst = null, bool verifyBaseline = false)
     {
         using var fixture = new SaveFixture();
         string? checkpointPath = probe == JoinProbe.LocalFresh ? fixture.RecordLocalCheckpoint() : null;
@@ -205,8 +205,11 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
         await using var observerD = extraPeers >= 2 ? await ReplayPeer.ConnectAsync(relay.Port, "D", ct) : null;
         Assert.NotEqual(hostPeer.Id, guestPeer.Id);
         byte[] hello = Protocol.BuildLinkHelloUp(Protocol.LinkCapWorldSync);
-        await hostPeer.SendAsync(hello, ct);
-        await guestPeer.SendAsync(hello, ct);
+        if (!verifyBaseline)
+        {
+            await hostPeer.SendAsync(hello, ct);
+            await guestPeer.SendAsync(hello, ct);
+        }
 
         var hostLink = new JoinWire(hostPeer.Wire, await hostPeer.DrainAsync(ct), dropFirstSnapshot: false);
         var guestLink = new JoinWire(guestPeer.Wire, await guestPeer.DrainAsync(ct), dropFirstSnapshot)
@@ -244,10 +247,45 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
         hostGame.Emit("wo124_where", "world");
         Call(host, "Wo125HostIdentify", fixture.HostLoadedSave, true, "fixture starting world");
 
-        Task hostRead = Task.CompletedTask;
-        Task guestRead = InvokeAsync(guest, "ReceiveLoopAsync", guestLink, ct);
+        using var hostSession = verifyBaseline ? new RelayLink(hostLink, "direct", hostLink, () => !hostLink.EndOfStreamObserved) : null;
+        using var guestSession = verifyBaseline ? new RelayLink(guestLink, "direct", guestLink, () => !guestLink.EndOfStreamObserved) : null;
+        Task hostRead = Task.CompletedTask, guestRead = Task.CompletedTask;
+        var controls = new ConcurrentQueue<WorldSyncCommand>();
+        bool installedAtReady = false;
+        int withheld = 0;
         try
         {
+            if (verifyBaseline)
+            {
+                Call(host, "Wo213StartWriter", hostSession, hostLink);
+                Call(guest, "Wo213StartWriter", guestSession, guestLink);
+                guestLink.BeforeWrite = (frame, _) =>
+                {
+                    if (frame.Span[0] == Protocol.WorldSyncUp && WorldSyncWire.TryReadSync(frame.Span[3..], out var command))
+                        controls.Enqueue(command);
+                    if (frame.Span[0] == Protocol.JoinerReadyUp)
+                    {
+                        var request = Get<object?>(guest, "_joinCalendarRequest");
+                        installedAtReady = request != null && GetVisible<object?>(request, "JoinBaseline") is { } receiver &&
+                            GetVisible<bool>(receiver, "Installed") && ReferenceEquals(GetVisible<Stream>(receiver, "Stream"), guestLink);
+                    }
+                    return ValueTask.CompletedTask;
+                };
+                // In the four-player case keep one section out until the guest requests
+                // the same bound image again; the other sections alone cannot release Ready.
+                if (extraPeers == 2)
+                    guestLink.DropIncoming = packet =>
+                    {
+                        if (packet.Type != Protocol.WorldBaselineDown || !WorldSyncWire.TryReadBaseline(packet.Payload, out var chunk) ||
+                            chunk.Version != 2 || chunk.Section != WorldBaselineSection.Weather) return false;
+                        int requests = controls.Count(c => c.Operation == WorldSyncOperation.JoinImageV1 &&
+                            c.Scope == chunk.Scope && c.SnapshotId == chunk.SnapshotId);
+                        if (requests >= 2) return false;
+                        Interlocked.Increment(ref withheld);
+                        return true;
+                    };
+            }
+            guestRead = InvokeAsync(guest, "ReceiveLoopAsync", guestLink, ct);
             // Complete the guest's authenticated role first. Starting the host reader announces the world
             // to the guest as soon as it handles the peer name.
             await WaitAsync(() => Get<bool>(guest, "_combatRoleApplyComplete"), "the guest's relay-assigned combat role", ct);
@@ -437,6 +475,18 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
                 $"Host resumed with '{resumeReason}' after receiving {guestLink.FrozenSnapshots.Count} frozen calendar frame(s); " +
                 $"guest clock_in before the WorldOffer was {clockAtOffer}, final clock_in is {Get<long>(guest, "_w200ClockIn")}, " +
                 $"guest final UI phase is '{Get<string>(guest, "_joinUiState")}'.");
+            if (verifyBaseline)
+            {
+                Assert.True(installedAtReady, "Ready requires the installed image on the guest relay stream.");
+                var image = controls.First(c => c.Operation == WorldSyncOperation.JoinImageV1);
+                Assert.Contains(controls, c => c.Operation == WorldSyncOperation.Open && c.Scope == image.Scope);
+                if (extraPeers == 2)
+                {
+                    Assert.True(withheld > 0);
+                    Assert.True(controls.Count(c => c.Operation == WorldSyncOperation.JoinImageV1 &&
+                        c.Scope == image.Scope && c.SnapshotId == image.SnapshotId) >= 2);
+                }
+            }
             Assert.True(guestPipe.ArmObserved.IsCompletedSuccessfully);
             Assert.True(guestGame.LoadIssued.IsCompletedSuccessfully);
             Assert.True(guestPipe.VerifyObserved.IsCompletedSuccessfully);
@@ -557,25 +607,33 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
         }
         finally
         {
-            if (PrivateReturnPending(guest))
+            try
             {
-                // On a failed test, close the double as the real engine would
-                // quit. Otherwise a held Windows lease can hide the test error.
-                guestGame.Feed("CSystem::Quit invoked");
-                using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                await WaitAsync(() => !PrivateReturnPending(guest), "the simulated engine exit to release the private save", cleanup.Token);
+                if (PrivateReturnPending(guest))
+                {
+                    // On a failed test, close the double as the real engine would
+                    // quit. Otherwise a held Windows lease can hide the test error.
+                    guestGame.Feed("CSystem::Quit invoked");
+                    using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    await WaitAsync(() => !PrivateReturnPending(guest), "the simulated engine exit to release the private save", cleanup.Token);
+                }
+                hostPipe.BeginShutdown();
+                guestPipe.BeginShutdown();
+                if (pauseAfterJoin || relayEofWorldRecovery is not null || f4 == F4Probe.HostReturn) Call(guest, "LoadSequenceOnExit");
+                stop.Cancel();
+                await InvokeAsync(host, "Wo123OnDisconnectAsync");
+                await InvokeAsync(guest, "Wo123OnDisconnectAsync");
+                try { await Task.WhenAll(hostRead, guestRead).WaitAsync(TimeSpan.FromSeconds(5)); }
+                finally
+                {
+                    Get<FileSystemWatcher?>(host, "_savesWatcher")?.Dispose();
+                    Get<FileSystemWatcher?>(guest, "_savesWatcher")?.Dispose();
+                }
             }
-            hostPipe.BeginShutdown();
-            guestPipe.BeginShutdown();
-            if (pauseAfterJoin || relayEofWorldRecovery is not null || f4 == F4Probe.HostReturn) Call(guest, "LoadSequenceOnExit");
-            stop.Cancel();
-            await InvokeAsync(host, "Wo123OnDisconnectAsync");
-            await InvokeAsync(guest, "Wo123OnDisconnectAsync");
-            try { await Task.WhenAll(hostRead, guestRead).WaitAsync(TimeSpan.FromSeconds(5)); }
             finally
             {
-                Get<FileSystemWatcher?>(host, "_savesWatcher")?.Dispose();
-                Get<FileSystemWatcher?>(guest, "_savesWatcher")?.Dispose();
+                if (verifyBaseline)
+                    await Task.WhenAll(InvokeAsync(host, "Wo213StopWriterAsync"), InvokeAsync(guest, "Wo213StopWriterAsync"));
             }
         }
     }
