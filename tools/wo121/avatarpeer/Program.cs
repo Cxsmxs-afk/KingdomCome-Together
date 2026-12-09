@@ -125,7 +125,7 @@ static partial class P
                 IOException or UnauthorizedAccessException => "io-or-join",
                 _ => ex.GetType().Name
             };
-            if (ex is FormatException && (a.Contains(BaselineFlag) || a.Contains(DialogFlag))) Console.Error.WriteLine(ex.Message);
+            if (ex is FormatException && (a.Contains(BaselineFlag) || a.Contains(DialogFlag) || a.Contains(CancelRejoinFlag))) Console.Error.WriteLine(ex.Message);
             Console.Error.WriteLine($"BOT-T4 role=joiner complete=0 reason={reason}");
             return 1;
         }
@@ -151,7 +151,7 @@ static partial class P
         using var lease = visible is null ? null : new Mutex(false, $"kcdmp-t4-visible-{port}-{lane}", out created);
         if (lease != null && !created) throw new IOException("Scene lane already active.");
         using var bindLog = bot?.BindLog is string path ? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete) : null;
-        BotPlan? plan = bot is null || bot.DialogVotes || visible != null ? null : bot.Scenario is string scenario
+        BotPlan? plan = bot is null || bot.DialogVotes || bot.CancelRejoin || visible != null ? null : bot.Scenario is string scenario
             ? ReadBotPlan(File.ReadLines(scenario)) : DefaultBotPlan(bot.Origin ?? (0, 0, 0));
         Guid rangedClass = bot is not null && plan?.Steps.Any(step => step.F[0] is "ranged" or "bow_equip") == true
             ? FindBotRangedClass(bot) : Guid.Empty;
@@ -186,6 +186,11 @@ static partial class P
         BotContext? botContext = null;
         if (bot is not null)
         {
+            if (bot.CancelRejoin)
+            {
+                uint first = (uint)Random.Shared.Next(1, int.MaxValue);
+                return await RunCancelRejoinProbeAsync(st, myId, first, first + 1, hard);
+            }
             if (bot.DialogVotes)
             {
                 var context = await PrepareBotAsync(st, myId, needsOrigin: false, token: hard, dialogOnly: true);
@@ -935,21 +940,21 @@ static partial class P
     }
 
     static readonly SemaphoreSlim WriteLock = new(1, 1);
-    static async Task Send(NetworkStream stream, byte[] packet, CancellationToken token = default)
+    static async Task Send(Stream stream, byte[] packet, CancellationToken token = default)
     {
         await WriteLock.WaitAsync(token);
         try { await stream.WriteAsync(packet, token); }
         finally { WriteLock.Release(); }
     }
 
-    static async Task<(byte, byte[])> ReadPacket(NetworkStream s, CancellationToken ct)
+    static async Task<(byte, byte[])> ReadPacket(Stream s, CancellationToken ct)
     {
         var h = new byte[3]; await ReadExact(s, h, ct);
         int len = BinaryPrimitives.ReadUInt16LittleEndian(h.AsSpan(1));
         var b = new byte[len]; await ReadExact(s, b, ct);
         return (h[0], b);
     }
-    static async Task ReadExact(NetworkStream s, byte[] b, CancellationToken ct)
+    static async Task ReadExact(Stream s, byte[] b, CancellationToken ct)
     {
         int got = 0; while (got < b.Length) { int n = await s.ReadAsync(b.AsMemory(got), ct); if (n <= 0) throw new IOException("closed"); got += n; }
     }

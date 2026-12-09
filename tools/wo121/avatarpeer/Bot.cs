@@ -14,20 +14,22 @@ static partial class P
     private const string BaselineEnv = "KCDMP_TEST_BASELINE_EVENTS";
     private const string BaselineFlag = "--test-baseline-events";
     private const string DialogFlag = "--dialog-votes";
+    private const string CancelRejoinFlag = "--cancel-rejoin";
+    private const string CancelRejoinEnv = "KCDMP_TEST_CANCEL_REJOIN";
     private static readonly Guid BotSwingRow = Guid.Parse("3e27732b-b152-4a27-97d2-1ebba717a588");
     private static readonly HashSet<string> BotVerbs = new(StringComparer.Ordinal)
     {
         "stand", "move", "curve", "strafe", "state", "attack", "block_impulse", "hit", "hit_reaction",
         "vitals", "death", "respawned", "ranged", "appearance", "bow_equip", "activity", "ride", "draw", "sheathe"
     };
-    private static readonly string[] BotOptions = ["--bind-log", "--test-bot", "--self-test", "--origin", "--bow-class", "--ranged-kind", "--tables-pak", "--duration", "--wire-version", BaselineFlag, DialogFlag];
+    private static readonly string[] BotOptions = ["--bind-log", "--test-bot", "--self-test", "--origin", "--bow-class", "--ranged-kind", "--tables-pak", "--duration", "--wire-version", BaselineFlag, DialogFlag, CancelRejoinFlag];
     private static readonly string[] BotValueOptions =
         ["--bind-log", "--scenario", "--host", "--port", "--name", "--origin", "--bow-class", "--ranged-kind", "--tables-pak", "--duration", "--wire-version"];
 
     private sealed record BotPlan(IReadOnlyList<Step> Steps, double End);
-    private sealed record BotContext(byte Host, uint World, (float X, float Y, float Z)? Origin);
+    private sealed record BotContext(byte Host, uint World, (float X, float Y, float Z)? Origin, WorldRunOffer? Run = null);
     private sealed record BotOptionsParsed(string? Scenario, IPAddress Address, int Port, string Name, TimeSpan Duration,
-        (float X, float Y, float Z)? Origin, string? Tables, Guid RangedClass, RangedWeaponKind RangedKind, string WireVersion, bool DialogVotes, string? BindLog);
+        (float X, float Y, float Z)? Origin, string? Tables, Guid RangedClass, RangedWeaponKind RangedKind, string WireVersion, bool DialogVotes, string? BindLog, bool CancelRejoin);
     private sealed class BotRoleException() : IOException("Start the host before the T4 joiner.");
 
     private static uint PlannedHostMs(uint start, double seconds) => unchecked(start + (uint)(seconds * 1000));
@@ -54,13 +56,14 @@ static partial class P
     private static BotOptionsParsed ParseBotOptions(string[] args)
     {
         var fields = new Dictionary<string, string>(StringComparer.Ordinal);
-        bool baseline = false, dialog = false;
+        bool baseline = false, dialog = false, cancelRejoin = false;
         for (int index = 0; index < args.Length; index++)
         {
             string key = args[index];
             if (key == "--test-bot") continue;
             if (key == BaselineFlag && !baseline) { baseline = true; continue; }
             if (key == DialogFlag && !dialog) { dialog = true; continue; }
+            if (key == CancelRejoinFlag && !cancelRejoin) { cancelRejoin = true; continue; }
             if (!BotValueOptions.Contains(key) || index + 1 == args.Length || args[index + 1].StartsWith("--", StringComparison.Ordinal)
                 || !fields.TryAdd(key, args[++index]))
                 throw new FormatException("Unknown, duplicate or incomplete T4 option.");
@@ -70,6 +73,10 @@ static partial class P
         if (dialog && fields.Keys.Any(key => key is "--scenario" or "--origin" or "--bow-class" or "--ranged-kind" or "--tables-pak"))
             throw new FormatException("Dialogue votes use the Host’s live conversation, without a separate route or ranged plan.");
 
+
+        if (cancelRejoin && (Environment.GetEnvironmentVariable(CancelRejoinEnv) != "1" || dialog ||
+            fields.Keys.Any(k => k is "--scenario" or "--bind-log" or "--origin" or "--bow-class" or "--ranged-kind" or "--tables-pak")))
+            throw new FormatException("Cancel/rejoin requires KCDMP_TEST_CANCEL_REJOIN=1 and no presentation or dialogue options.");
         string address = fields.GetValueOrDefault("--host", "127.0.0.1");
         if (!IPAddress.TryParse(address, out var loopback) || !IPAddress.IsLoopback(loopback))
             throw new FormatException("T4 requires a numeric loopback relay address.");
@@ -84,9 +91,10 @@ static partial class P
         string name = fields.GetValueOrDefault("--name", visible ? scene! : "t4-bot-joiner");
         if (name.Length is < 1 or > 32 || !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
             throw new FormatException("Bot name requires 1–32 ASCII letters, digits, hyphens or underscores.");
-        double duration = Time(fields.GetValueOrDefault("--duration", scene is VisibleAction.LongTraining or VisibleAction.Companion ? "255" : visible ? "60" : "300"));
+        double duration = Time(fields.GetValueOrDefault("--duration", cancelRejoin ? "240" : scene is VisibleAction.LongTraining or VisibleAction.Companion ? "255" : visible ? "60" : "300"));
         int visibleLimit = scene is VisibleAction.LongTraining or VisibleAction.Companion ? 285 : 90;
         if (visible && duration > visibleLimit) throw new FormatException($"Visible action has a {visibleLimit}-second hard limit.");
+        if (cancelRejoin && duration > 240) throw new FormatException("Cancel/rejoin has a 240-second hard limit.");
         if (duration is < 1 or > 900) throw new FormatException("Duration must be 1–900 seconds.");
 
         (float X, float Y, float Z)? origin = null;
@@ -107,7 +115,7 @@ static partial class P
         };
         return new(fields.GetValueOrDefault("--scenario"), loopback, port, name, TimeSpan.FromSeconds(duration), origin,
             fields.GetValueOrDefault("--tables-pak"), rangedClass, rangedKind,
-            BotWireVersion(fields.GetValueOrDefault("--wire-version", ReleaseVersionInfo.Wire)), dialog, bindLog);
+            BotWireVersion(fields.GetValueOrDefault("--wire-version", ReleaseVersionInfo.Wire)), dialog, bindLog, cancelRejoin);
     }
 
     private static Guid FindBotRangedClass(BotOptionsParsed options)
@@ -309,24 +317,65 @@ static partial class P
         type == Protocol.PlayerStateDown && body.Length == Protocol.PlayerStateDownPayloadLen &&
         ((body[^1] & Protocol.PlayerStateFlagUnconscious) != 0 || BinaryPrimitives.ReadSingleLittleEndian(body.AsSpan(1)) <= 0);
 
-    private static async Task<BotContext> PrepareBotAsync(NetworkStream stream, byte myId, bool needsOrigin, CancellationToken token,
-        bool dialogOnly = false, int offsetX = 3)
+    private sealed record CancelAttempt(char Label, uint Id, BotContext? Previous)
+    {
+        public void Note(string stage) => Console.WriteLine($"BOT-T4-REJOIN attempt={Label} join=0x{Id:x8} {stage}");
+    }
+    private sealed class CancelAttemptRefused(byte reason) : IOException("Host refused the diagnostic join.")
+    {
+        public byte Reason { get; } = reason;
+    }
+
+    private static async Task<int> RunCancelRejoinProbeAsync(Stream stream, byte myId, uint first, uint second, CancellationToken token)
+    {
+        var a = await PrepareBotAsync(stream, myId, false, token, cancel: new('A', first, null));
+        try
+        {
+            await PrepareBotAsync(stream, myId, false, token, cancel: new('B', second, a));
+            Console.WriteLine("BOT-T4-REJOIN result=second-transfer-verified gameplay=not-tested");
+            return 0;
+        }
+        catch (CancelAttemptRefused ex)
+        {
+            string reason = Protocol.JoinReasonName(ex.Reason);
+            // The host can send Resumed before clearing its previous attempt.
+            // Neither this response nor a fixed delay can certify teardown.
+            string result = reason switch
+            {
+                "another-join" => "inconclusive-host-still-closing",
+                "previous-save-unresolved" => "save-fence-refused",
+                _ => "second-join-refused"
+            };
+            Console.WriteLine($"BOT-T4-REJOIN result={result} reason={reason} gameplay=not-tested");
+            return reason == "another-join" ? 2 : 1;
+        }
+    }
+
+    private static async Task<BotContext> PrepareBotAsync(Stream stream, byte myId, bool needsOrigin, CancellationToken token,
+        bool dialogOnly = false, int offsetX = 3, CancelAttempt? cancel = null)
     {
         string staging = Directory.CreateTempSubdirectory("kcdmp-t4-").FullName;
         WorldReceiver? receiver = null;
-        uint joinId = (uint)Random.Shared.Next(1, int.MaxValue);
-        bool requested = false, ready = false, resumed = false;
-        byte? host = null;
+        uint joinId = cancel?.Id ?? (uint)Random.Shared.Next(1, int.MaxValue);
+        bool requested = false, ready = false, resumed = false, cancelSent = false, hostRefused = false;
+        byte? host = cancel?.Previous?.Host;
         var epochs = new Dictionary<byte, (uint World, uint Join)>();
         var positions = new Dictionary<byte, (float X, float Y, float Z)>();
         try
         {
+            async Task Request()
+            {
+                await Send(stream, WorldReceiver.BuildRequest(joinId), token);
+                requested = true;
+                cancel?.Note("stage=request-sent");
+            }
+            if (cancel?.Previous is not null) await Request(); // same stream and assigned guest role
             // Keep one pending frame read across heartbeat ticks, including partial headers/chunks.
             var read = ReadPacket(stream, token);
             long lastHeartbeat = Stopwatch.GetTimestamp();
             while (!token.IsCancellationRequested)
             {
-                if (requested && Stopwatch.GetElapsedTime(lastHeartbeat).TotalSeconds >= 2)
+                if (cancel is null && requested && Stopwatch.GetElapsedTime(lastHeartbeat).TotalSeconds >= 2)
                 {
                     await Send(stream, dialogOnly ? BotDialogPing() : PositionCodec.BuildPosition(0, 0, 0, 0, false, true, null), token);
                     lastHeartbeat = Stopwatch.GetTimestamp();
@@ -336,16 +385,12 @@ static partial class P
                 if (type == Protocol.CombatRole && payload.Length == 1)
                 {
                     if (payload[0] != 0) throw new BotRoleException();
-                    if (!requested)
-                    {
-                        await Send(stream, WorldReceiver.BuildRequest(joinId), token);
-                        requested = true;
-                    }
+                    if (!requested) await Request();
                 }
                 else if (Wo206Rules.TryReadEpochFrame(type, payload, out byte source, out uint world, out uint join, out string why)
                     && world != 0 && source != myId && why != Wo206Rules.Ack)
                 {
-                    if (source == host && receiver is not null && receiver.HostWorldEpoch != world)
+                    if (source == host && (receiver?.HostWorldEpoch ?? cancel?.Previous?.World) is uint pinned && pinned != world)
                         throw new IOException("Host changed world during the T4 join.");
                     epochs[source] = (world, join);
                     if (source == host) await Send(stream, BotEpochAck(world, join), token);
@@ -353,6 +398,8 @@ static partial class P
                 else if (type == Protocol.Ghost && PositionCodec.TryDecodeGhost(payload, out var ghost) && ghost.GhostId != myId &&
                     !ghost.IsStale && float.IsFinite(ghost.X) && float.IsFinite(ghost.Y) && float.IsFinite(ghost.Z))
                     positions[ghost.GhostId] = (ghost.X + offsetX, ghost.Y, ghost.Z);
+                else if (cancel is not null && type == Protocol.Disconnect)
+                    throw new IOException("Host/relay connection changed during the cancel probe.");
                 else if (Protocol.IsJoinDown(type, payload.Length) && payload[1] == myId &&
                     BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(2)) == joinId && payload[0] != myId)
                 {
@@ -365,21 +412,40 @@ static partial class P
                     if (type == Protocol.JoinAbortDown) throw new IOException("Host aborted the T4 join.");
                     if (type == Protocol.JoinStatusDown && JoinStatusCodec.TryDecode(body, out byte state, out byte reason, out _))
                     {
-                        if (state == Protocol.JoinStateRefused) throw new IOException("Host refused the T4 join.");
+                        if (state == Protocol.JoinStateRefused)
+                        {
+                            if (cancel is null) throw new IOException("Host refused the T4 join.");
+                            hostRefused = true;
+                            cancel.Note($"stage=refused reason={Protocol.JoinReasonName(reason)}");
+                            throw new CancelAttemptRefused(reason);
+                        }
                         if (state == Protocol.JoinStateResumed)
                         {
-                            if (!ready || reason != Protocol.JoinReasonId("ready"))
-                                throw new IOException("Host did not resume the verified T4 join.");
+                            if (cancel is null)
+                            {
+                                if (!ready || reason != Protocol.JoinReasonId("ready"))
+                                    throw new IOException("Host did not resume the verified T4 join.");
+                            }
+                            else
+                            {
+                                if (!cancelSent || reason != Protocol.JoinReasonId("cancel"))
+                                    throw new IOException("Host did not confirm the requested diagnostic cancel.");
+                                cancel.Note("stage=resume-confirmed reason=cancel");
+                            }
                             resumed = true;
                         }
                     }
                     else if (type == Protocol.WorldOfferDown)
                     {
-                        if (receiver is not null || !epochs.TryGetValue(from, out var offered))
-                            throw new IOException("Duplicate T4 offer or missing host world epoch.");
+                        uint epoch = epochs.TryGetValue(from, out var offered) ? offered.World : cancel?.Previous?.World ?? 0;
+                        if (receiver is not null || epoch == 0 || cancel?.Previous is { } previous && previous.World != epoch)
+                            throw new IOException("Duplicate T4 offer or missing/changed host world epoch.");
                         var offer = WorldOffer.TryDecode(body, out _)
                             ?? throw new IOException("Invalid T4 world offer.");
-                        receiver = new WorldReceiver(staging, joinId, from, offer) { HostWorldEpoch = offered.World };
+                        if (cancel?.Previous is { } prior && prior.Run != offer.Run)
+                            throw new IOException("Host run scope changed before the second offer.");
+                        receiver = new WorldReceiver(staging, joinId, from, offer) { HostWorldEpoch = epoch };
+                        cancel?.Note($"stage=offer world={epoch} save_seq={offer.WorldSavedSeq}");
                     }
                     else if (type == Protocol.WorldChunkDown)
                     {
@@ -392,22 +458,31 @@ static partial class P
                         {
                             var (ok, _, _) = receiver.Finish();
                             if (!ok) throw new IOException("T4 save verification failed.");
-                            await Send(stream, receiver.BuildDone(), token);
-                            await Send(stream, WorldReceiver.BuildReady(joinId, receiver.Offer.WorldSavedSeq), token);
-                            ready = true;
+                            if (cancel is not null)
+                            {
+                                await Send(stream, WorldReceiver.BuildAbort(from, joinId, Protocol.JoinAbortJoinerCancel), token);
+                                cancelSent = true;
+                                cancel.Note($"stage=cancel-sent transfer=verified bytes={receiver.Received} done=0 ready=0");
+                            }
+                            else
+                            {
+                                await Send(stream, receiver.BuildDone(), token);
+                                await Send(stream, WorldReceiver.BuildReady(joinId, receiver.Offer.WorldSavedSeq), token);
+                                ready = true;
+                            }
                         }
                     }
                 }
 
                 if (resumed && receiver is not null && host is byte accepted &&
                     (!needsOrigin || positions.ContainsKey(accepted)))
-                    return new(accepted, receiver.HostWorldEpoch, positions.TryGetValue(accepted, out var at) ? at : null);
+                    return new(accepted, receiver.HostWorldEpoch, positions.TryGetValue(accepted, out var at) ? at : null, receiver.Offer.Run);
                 read = ReadPacket(stream, token);
             }
             token.ThrowIfCancellationRequested();
             throw new IOException("T4 join did not complete.");
         }
-        catch (Exception ex) when (requested && !resumed && !token.IsCancellationRequested && ex is IOException)
+        catch (Exception ex) when (requested && !resumed && !cancelSent && !hostRefused && !token.IsCancellationRequested && ex is IOException)
         {
             try { await Send(stream, WorldReceiver.BuildAbort(Protocol.JoinTargetHost, joinId, Protocol.JoinAbortProtocol), token); }
             catch (IOException) { }
@@ -481,6 +556,7 @@ static partial class P
             }
             catch (FormatException) { }
             TestBotDialogue();
+            TestBotCancelRejoinAsync().GetAwaiter().GetResult();
             Console.WriteLine("BOT-T4 role=joiner selftest=PASS");
             return 0;
         }
