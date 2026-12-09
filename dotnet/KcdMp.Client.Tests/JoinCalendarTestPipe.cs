@@ -107,6 +107,13 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
                         if (await server.ReadAtLeastAsync(payload, payload.Length, false, ct) != payload.Length)
                             break;
                         var (type, body) = Reply(header[0], seq++, payload);
+                        if (header[0] == 0x23 && payload is [15, ..])
+                        {
+                            string requested = payload.Length == 9
+                                ? BinaryPrimitives.ReadUInt64LittleEndian(payload.AsSpan(1)).ToString("X16")
+                                : "missing";
+                            Console.WriteLine($"[calendar-double] WO137/15 requested={requested} current={_loadGeneration:X16} phase={_loadPhase} flags=0x{_loadFlags:X2} replyType=0x{type:X2} seq={body[1]}");
+                        }
                         byte[] frame = [type, (byte)body.Length, (byte)(body.Length >> 8), .. body];
                         await server.WriteAsync(frame, ct);
                         await server.FlushAsync(ct);
