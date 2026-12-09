@@ -584,10 +584,12 @@ public partial class GameBridge
             using var input = new MemoryStream(header, writable: false);
             using var xml = System.Xml.XmlReader.Create(input, new System.Xml.XmlReaderSettings
                 { DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null });
-            var description = System.Xml.Linq.XElement.Load(xml);
-            if (description.Name != "C_SaveGameDescription" || (string?)description.Attribute("SaveType") != "ManualSave" ||
-                !ushort.TryParse((string?)description.Attribute("SaveId"), NumberStyles.None, CultureInfo.InvariantCulture, out var id) ||
-                id != slot.Idx || (string?)description.Attribute("QuestNameOverride") != "kct_jms_" + nonce.ToString("N")) return null;
+            // WHS uses Cry-XML child names such as wh::S_ModInfo and a trailing NUL.
+            // Only the bounded root start tag carries the transfer identity.
+            if (xml.MoveToContent() != System.Xml.XmlNodeType.Element || xml.Name != "C_SaveGameDescription" ||
+                xml.NamespaceURI.Length != 0 || xml.GetAttribute("SaveType") != "ManualSave" ||
+                !ushort.TryParse(xml.GetAttribute("SaveId"), NumberStyles.None, CultureInfo.InvariantCulture, out var id) ||
+                id != slot.Idx || xml.GetAttribute("QuestNameOverride") != "kct_jms_" + nonce.ToString("N")) return null;
             var image = new byte[checked((int)file.Length)];
             prefix.CopyTo(image);
             header.CopyTo(image, prefix.Length);

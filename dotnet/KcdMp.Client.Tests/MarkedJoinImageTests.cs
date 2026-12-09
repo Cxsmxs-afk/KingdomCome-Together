@@ -67,7 +67,7 @@ public class MarkedJoinImageTests
             {
                 var xml = new XElement("C_SaveGameDescription", new XAttribute("QuestNameOverride", marker),
                     new XAttribute("SaveId", id), new XAttribute("SaveType", type));
-                return WhsSave.Deflate(Encoding.UTF8.GetBytes(xml.ToString()), raw.Raw, raw.FooterTail);
+                return WhsSave.Deflate(JoinCalendarTestEngine.CryDescription(xml), raw.Raw, raw.FooterTail);
             }
             byte[]? Observe(byte[] image, int slot)
             {
@@ -84,6 +84,16 @@ public class MarkedJoinImageTests
             Assert.Null(Observe(Image(tag, 44), 43));
             Assert.Null(Observe(Image(tag, 43, "AutoSave"), 43));
             Assert.Null(Observe(Image("kct_jms_" + Guid.NewGuid().ToString("N"), 43), 43));
+            var child = new XElement("C_SaveGameDescription", new XElement("Spoof",
+                new XAttribute("QuestNameOverride", tag), new XAttribute("SaveId", 43), new XAttribute("SaveType", "ManualSave")));
+            Assert.Null(Observe(WhsSave.Deflate(JoinCalendarTestEngine.CryDescription(child), raw.Raw, raw.FooterTail), 43));
+            var duplicate = Encoding.UTF8.GetBytes($"<C_SaveGameDescription SaveId='43' SaveId='43' SaveType='ManualSave' QuestNameOverride='{tag}'/>");
+            Assert.Null(Observe(WhsSave.Deflate(duplicate, raw.Raw, raw.FooterTail), 43));
+            var corrupt = (byte[])own.Clone();
+            corrupt[^60] ^= 1;
+            string path = Path.Combine(folder, "save043.whs");
+            File.WriteAllBytes(path, corrupt);
+            Assert.Null(GameBridge.ReadMarkedJoinImage(root, path, nonce, null));
             Assert.Equal(own, offered);
         }
         finally { Directory.Delete(root, true); }

@@ -158,6 +158,14 @@ internal sealed class JoinCalendarTestEngine : IAsyncDisposable
         }
     }
 
+    internal static byte[] CryDescription(System.Xml.Linq.XElement root)
+    {
+        var usedMods = new System.Xml.Linq.XElement("UsedMods", new System.Xml.Linq.XElement("SyntheticMod"));
+        root.Add(usedMods);
+        string header = root.ToString().Replace("<SyntheticMod />", "<wh::S_ModInfo Name=\"Fixture\" />");
+        return System.Text.Encoding.UTF8.GetBytes(header + "\0");
+    }
+
     public bool ModelIdentify { get; set; }
     public void PublishHostSave() => PublishManual(null, true);
 
@@ -176,7 +184,7 @@ internal sealed class JoinCalendarTestEngine : IAsyncDisposable
             description.SetAttributeValue("SaveId", index);
             description.SetAttributeValue("SaveType", "ManualSave");
             description.SetAttributeValue("QuestNameOverride", "kct_jms_" + tag.ToString("N"));
-            bytes = WhsSave.Deflate(System.Text.Encoding.UTF8.GetBytes(description.ToString()), container.Raw, container.FooterTail);
+            bytes = WhsSave.Deflate(CryDescription(description), container.Raw, container.FooterTail);
             Feed($"Writing {container.Raw.Length} bytes to file '%USER%/saves/playline0/save{index:D3}.whs'...");
             Feed($"Sending E_MMI_SaveGameRequestEnd for savegame type ManualSave, questNameOverride: 'kct_jms_{tag:N}'");
             Feed("Saving process ended with result: success.");
