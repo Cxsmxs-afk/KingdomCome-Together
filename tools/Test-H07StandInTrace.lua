@@ -51,3 +51,43 @@ returnsBody=false
 assert(KCD2MP_W131StandIn("Guard",0,0,0,0,0))
 sample("unknown",true)
 print("H07 stand-in trace controls passed")
+
+-- Opaque lightuserdata, as returned by the engine. The closures keep the
+-- two upvalue slots alive; neither their address text nor a name maps a handle.
+local function slot()
+    local x = 0
+    return function() return x end
+end
+local first, second = slot(), slot()
+local handle, alias = debug.upvalueid(first,1), debug.upvalueid(second,1)
+assert(type(handle)=="userdata" and not rawequal(handle,alias))
+local function handleCase(mode, expected)
+    KCD2MP_NpcTrace("identity-off")
+    entity=nil; KCD2MP.w131.standins={}; KCD2MP.w131.standinLastAt=-10
+    local oldSpawn=XGenAIModule.SpawnEntity
+    XGenAIModule.SpawnEntity=function()
+        oldSpawn()
+        entity.id=handle
+        if mode=="alias" or mode=="wrong" or mode=="unresolved" then return alias end
+        return handle
+    end
+    local calls=0
+    System.GetEntity=function(id)
+        calls=calls+1
+        if rawequal(id,handle) then return entity end
+        if mode=="alias" then return entity end
+        if mode=="wrong" then return {id=alias} end
+    end
+    assert(KCD2MP_W131StandIn("Guard",0,0,0,0,0))
+    assert(calls==1,"spawn handle must be resolved directly once")
+    local eid=assert(tostring(handle):match("(%x+)%s*$"))
+    KCD2MP.npcPuppets.Guard.idHex=eid
+    assert(KCD2MP_NpcTrace("identity Guard "..eid))
+    assert(last:find("standin="..expected,1,true),last)
+    XGenAIModule.SpawnEntity=oldSpawn
+end
+handleCase("valid","exact-owned")
+handleCase("wrong","unknown")
+handleCase("unresolved","unknown")
+handleCase("alias","unknown")
+print("Opaque handle and alias controls passed")

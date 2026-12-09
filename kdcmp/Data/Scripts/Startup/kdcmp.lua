@@ -7119,13 +7119,20 @@ function KCD2MP_W131StandIn(name, x, y, z, rot, flags)
         -- Diagnostic evidence only. The normal spawn path also accepts a name lookup;
         -- it cannot establish provenance when the engine returns no concrete body.
         local scope = KCD2MP.w136.loadSequence
-        if ok and kind == "exact" and rawequal(spawned, e) and scope and scope.enabled
+        if ok and kind == "exact" and scope and scope.enabled
             and scope.session and scope.generation
             and scope.phase == 5 and scope.flags == 0 and KCD2MP.w137 and KCD2MP.w137.active
             and KCD2MP.w137.joiner and not KCD2MP.w137.host then
-            local entry = w.standins[name]
-            entry.traceBody = setmetatable({e}, {__mode="v"})
-            entry.traceSession, entry.traceGeneration = scope.session, scope.generation
+            local sameBody = type(spawned) == "table" and rawequal(spawned, e)
+            if type(spawned) == "userdata" then
+                local resolved, body = pcall(System.GetEntity, spawned)
+                sameBody = resolved and rawequal(body, e) and rawequal(spawned, e.id)
+            end
+            if sameBody then
+                local entry = w.standins[name]
+                entry.traceBody = setmetatable({e}, {__mode="v"})
+                entry.traceSession, entry.traceGeneration = scope.session, scope.generation
+            end
         end
         pcall(function() e:SetWorldAngles({ x = 0, y = 0, z = tonumber(rot) or 0 }) end)
         mp_log(string.format("WO131-STANDIN spawn npc=%s soul=%s class=%s kind=%s eid=%s token=%s at=(%.1f,%.1f,%.1f) -- the host spawned it, this world never did",
