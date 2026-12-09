@@ -628,6 +628,7 @@ public class RelayTableGateTests : IClassFixture<RelayFixture>
     {
         var (host, joiner) = await HostAndJoinerAsync();
         await using var _h = host; await using var _j = joiner;
+        await using var witness = await Peer.ConnectAsync(_relay.TcpPort, "death-witness");
         long stripped = Drops("0x30:fatal-not-host"), refused = Drops("0x14:not-host");
         var body = new byte[2 + Protocol.NpcDamageFixedTail];
         body[0] = 1; body[1] = (byte)'n';
@@ -638,6 +639,8 @@ public class RelayTableGateTests : IClassFixture<RelayFixture>
         Assert.Equal(0, delivered[^1] & Protocol.NpcDamageFlagFatal);
         Assert.NotEqual(0, delivered[^1] & Protocol.NpcDamageFlagAttributed);
         Assert.Equal(12f, BitConverter.ToSingle(delivered, 1 + 2 + 4));
+        var observed = await ArrivesAsync(witness, Protocol.NpcDamageDown, 1 + body.Length, joiner.Id);
+        Assert.Equal(delivered, observed);
         await joiner.SendRawAsync(Frame(Protocol.DeathUp, new byte[Protocol.DeathUpPayloadLen]));
         await joiner.SendRawAsync(Frame(Protocol.Ping, new byte[Protocol.PingPayloadLen]));
         await joiner.ReadUntilAsync(Protocol.Pong, Wait);
@@ -647,6 +650,7 @@ public class RelayTableGateTests : IClassFixture<RelayFixture>
         await host.SendRawAsync(Frame(Protocol.NpcDamageUp, body));
         var fatal = await ArrivesAsync(joiner, Protocol.NpcDamageDown, 1 + body.Length, host.Id);
         Assert.NotEqual(0, fatal[^1] & Protocol.NpcDamageFlagFatal);
+        Assert.Equal(fatal, await ArrivesAsync(witness, Protocol.NpcDamageDown, 1 + body.Length, host.Id));
     }
     private static async Task OpenPresentationAsync(Peer peer, ushort capabilities = Protocol.LinkCapPresentationTime)
     {
