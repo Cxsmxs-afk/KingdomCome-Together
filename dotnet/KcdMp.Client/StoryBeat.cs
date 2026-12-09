@@ -206,7 +206,7 @@ public static class StoryBeat
     /// catch-up hazard window. Distinct on purpose: grep "CATCHUP-HAZARD".
     /// </summary>
     public static string CatchupHazardTag(string beat, string who, string where, TimeSpan sinceFire) =>
-        $" [CATCHUP-HAZARD during catch-up {beat} (fired {where} by {who} {sinceFire.TotalSeconds:F1}s ago)]";
+        FormattableString.Invariant($" [CATCHUP-HAZARD during catch-up {beat} (fired {where} by {who} {sinceFire.TotalSeconds:F1}s ago)]");
 
     /// <summary>Builds the 0x37 payload: [kind:1][len:1][text utf8].</summary>
     public static byte[] BuildUpPayload(byte kind, string text)

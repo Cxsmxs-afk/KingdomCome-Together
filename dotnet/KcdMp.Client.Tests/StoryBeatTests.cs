@@ -1,6 +1,7 @@
 // Copyright (C) 2026 the Kingdom Come: Together contributors (AUTHORS). SPDX-License-Identifier: GPL-3.0-only
 // GPLv3 section 7 additional terms: NOTICE. This project's own code only; Kingdom Come: Deliverance II and its
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
+using System.Globalization;
 using KcdMp.Wire;
 using static KcdMp.Client.StoryBeat;
 
@@ -205,16 +206,27 @@ public class StoryBeatTests
         Assert.True(StoryBeat.IsValidBeatPath("q." + new string('a', Protocol.MaxStoryBeatTextLen - 2)));
     }
 
-    [Fact]
-    public void CatchupHazardTag_is_distinct_and_names_beat_actor_and_age()
+    [Theory]
+    [InlineData("de-DE")]
+    [InlineData("en-US")]
+    public void CatchupHazardTag_is_distinct_and_names_beat_actor_and_age(string culture)
     {
-        string tag = StoryBeat.CatchupHazardTag("finale.01_initAndStart_Mikes_Kozlik_Sam_Dog", "Alice", "by a peer", TimeSpan.FromSeconds(12.34));
-        Assert.Contains("CATCHUP-HAZARD", tag);
-        Assert.Contains("finale.01_initAndStart_Mikes_Kozlik_Sam_Dog", tag);
-        Assert.Contains("Alice", tag);
-        Assert.Contains("by a peer", tag);
-        Assert.Contains("12.3s ago", tag);
-        Assert.StartsWith(" [", tag);
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+            string tag = StoryBeat.CatchupHazardTag("finale.01_initAndStart_Mikes_Kozlik_Sam_Dog", "Alice", "by a peer", TimeSpan.FromSeconds(12.34));
+            Assert.Contains("CATCHUP-HAZARD", tag);
+            Assert.Contains("finale.01_initAndStart_Mikes_Kozlik_Sam_Dog", tag);
+            Assert.Contains("Alice", tag);
+            Assert.Contains("by a peer", tag);
+            Assert.Contains("12.3s ago", tag);
+            Assert.StartsWith(" [", tag);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
     }
 
     [Fact]
