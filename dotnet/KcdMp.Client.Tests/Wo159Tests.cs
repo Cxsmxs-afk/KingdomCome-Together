@@ -319,6 +319,6 @@ public class Wo159Tests : IDisposable
         Assert.Equal("Your host is watching the prologue (about 7 min left). You'll join as soon as it ends or they skip it.", Wo159Rules.DeferredText("prologue", 7));
         Assert.Equal("Your host is busy, you'll join in a moment.", Wo159Rules.DeferredText("combat", 0));
         Assert.Equal("prologue", KcdMp.Wire.Protocol.JoinReasonName(KcdMp.Wire.Protocol.JoinReasonId("prologue")));
-        Assert.Equal(KcdMp.Wire.Protocol.JoinBusyReasons.Length - 1, KcdMp.Wire.Protocol.JoinReasonId("prologue"));   // appended: old ids unchanged
+        Assert.Equal((byte)34, KcdMp.Wire.Protocol.JoinReasonId("prologue"));   // stable wire ID; later reasons may be appended
     }
 }
