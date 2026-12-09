@@ -106,7 +106,7 @@ public static class Wo202Rules
             : f.Port.Contains("abort", StringComparison.OrdinalIgnoreCase) ? "was aborted"
             : f.Port.Contains("fail", StringComparison.OrdinalIgnoreCase) ? "failed" : "marked the player as having walked away";
         string kind = SourceKind(f.Class);
-        string ran = f.RanMs >= 0 ? $" after {f.RanMs / 60000.0:F1} min" : "";
+        string ran = f.RanMs >= 0 ? FormattableString.Invariant($" after {f.RanMs / 60000.0:F1} min") : "";
         string cause = kind switch
         {
             "timer" => $"its timer '{PathTail(f.SourcePath)}' ran out{ran}",

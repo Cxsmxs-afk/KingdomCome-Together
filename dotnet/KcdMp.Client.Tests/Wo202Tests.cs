@@ -2,6 +2,7 @@
 // GPLv3 section 7 additional terms: NOTICE. This project's own code only; Kingdom Come: Deliverance II and its
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Text;
 using KcdMp.Wire;
 using Xunit;
@@ -61,8 +62,10 @@ public class Wo202Tests
         return b.ToArray();
     }
 
-    [Fact]
-    public void QuestFail_TheHiredHandsCase_ReadsAndIsSaidPlainly()
+    [Theory]
+    [InlineData("de-DE")]
+    [InlineData("en-US")]
+    public void QuestFail_TheHiredHandsCase_ReadsAndIsSaidPlainly(string culture)
     {
         // session B, 19:15:52: the hired hand's timer ran out 7.7 min after Semine's order (the hired hand frozen after a join)
         var p = FailReply(false, 3, 1200, 1, 5, true, 460_000, "Barbora.trosecko.zbranePanaSemina.h.boj_v_tabore.getPacholek", "SetCanceled",
@@ -73,7 +76,14 @@ public class Wo202Tests
         Assert.Equal(5, f.New);
         Assert.True(f.Cascade);
         Assert.Equal("timer", Wo202Rules.SourceKind(f.Class));
-        string words = Wo202Rules.FailInWords(f, 2);
+        string words;
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+            words = Wo202Rules.FailInWords(f, 2);
+        }
+        finally { CultureInfo.CurrentCulture = previous; }
         Assert.Contains("boj_v_tabore.getPacholek was cancelled", words);
         Assert.Contains("its timer 'pacholek.timerUtek' ran out after 7.7 min", words);
         Assert.Contains("2 mod event(s) in that window", words);
