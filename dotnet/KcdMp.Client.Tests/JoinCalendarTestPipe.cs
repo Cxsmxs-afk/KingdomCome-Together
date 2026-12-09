@@ -33,6 +33,7 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
     private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _calendar = new();
     private long? _armedWorldMs, _loadedWorldMs, _verifiedWorldMs;
+    private double _armedRatio;
     private int _snapshotWhileHeld;
     private int _armRequests;
     private bool _held;
@@ -86,7 +87,12 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
 
     public void ObserveMainMenu()
     {
-        lock (_calendar) _loadedWorldMs = null;
+        ClearFollower();
+    }
+
+    private void ClearFollower()
+    {
+        lock (_calendar) _armedWorldMs = _loadedWorldMs = null;
     }
 
     // The bridge may cancel a physical write during teardown before this fixture is disposed.
@@ -220,7 +226,11 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
         byte[] body = ReplyBody(seq, 9, 17);
         body[4] = 1;
         BinaryPrimitives.WriteInt64LittleEndian(body.AsSpan(5), HostWorldMs);
-        BinaryPrimitives.WriteDoubleLittleEndian(body.AsSpan(13), _held ? 0 : HostRatio);
+        // The synthetic Gameplay event applies the armed follower. A host has no
+        // applied follower and reports its ordinary rate unless the host is held.
+        lock (_calendar)
+            BinaryPrimitives.WriteDoubleLittleEndian(body.AsSpan(13),
+                _held ? 0 : _loadedWorldMs.HasValue ? _armedRatio : HostRatio);
         ClockReplyTrace?.Invoke(FormattableString.Invariant(
             $"[calendar-double] guest op=9 seq={seq} gen={_loadGeneration} phase={_loadPhase} world_ms={BinaryPrimitives.ReadInt64LittleEndian(body.AsSpan(5))} ratio={BinaryPrimitives.ReadDoubleLittleEndian(body.AsSpan(13))}"));
         return body;
@@ -230,6 +240,8 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
     {
         byte[] body = ReplyBody(seq, 10, 17);
         long worldMs = BinaryPrimitives.ReadInt64LittleEndian(request[2..]);
+        double ratio = BinaryPrimitives.ReadDoubleLittleEndian(request[10..]);
+        bool valid = worldMs is >= 0 and <= HostCalendar.MaxWorldMs && ratio is >= 0 and <= HostRatio;
         lock (_calendar)
         {
             switch (request[1])
@@ -238,6 +250,9 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
                     _armedWorldMs = _loadedWorldMs = null;
                     break;
                 case 1:
+                    if (!valid || !_loadedWorldMs.HasValue) break;
+                    _armedWorldMs = _loadedWorldMs = worldMs;
+                    _armedRatio = ratio;
                     body[4] = 1;
                     BinaryPrimitives.WriteInt64LittleEndian(body.AsSpan(13), worldMs);
                     break;
@@ -246,8 +261,9 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
                     BeforeCalendarArm?.Invoke();
                     // The real mode 2 accepts a new latch in an already loaded world.
                     // The old Gameplay receipt cannot verify that newly armed latch.
-                    if (!_failCalendarArm && worldMs is >= 0 and <= HostCalendar.MaxWorldMs)
+                    if (!_failCalendarArm && valid)
                     {
+                        _armedRatio = ratio;
                         _armedWorldMs = worldMs;
                         _loadedWorldMs = null;
                         body[4] = 2;
@@ -357,7 +373,9 @@ internal sealed class JoinCalendarTestPipe : IAsyncDisposable
         {
             _loadPhase = request[1];
             _loadFlags = request[2];
-            _loadGeneration = BinaryPrimitives.ReadUInt64LittleEndian(request[5..]);
+            ulong generation = BinaryPrimitives.ReadUInt64LittleEndian(request[5..]);
+            if (generation != _loadGeneration) ClearFollower();
+            _loadGeneration = generation;
             SetHold((_loadFlags & 3) != 0 && !_refuseHold, BinaryPrimitives.ReadUInt16LittleEndian(request[3..]));
         }
         byte[] body = ReplyBody(seq, request[0], 14);

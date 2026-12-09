@@ -1,4 +1,6 @@
 // Copyright (C) 2026 the Kingdom Come: Together contributors (AUTHORS). SPDX-License-Identifier: GPL-3.0-only
+using System.Buffers.Binary;
+
 namespace KcdMp.Client.Tests;
 
 public sealed class JoinCalendarTestPipeTests
@@ -12,6 +14,7 @@ public sealed class JoinCalendarTestPipeTests
         request[0] = 10;
         request[1] = 2;
         System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(request.AsSpan(2), 12345);
+        BinaryPrimitives.WriteDoubleLittleEndian(request.AsSpan(10), JoinCalendarTestPipe.HostRatio);
         pipe.Reply(0x26, 1, request);
         pipe.ObserveGameplayStarted();
         request[1] = 3;
@@ -22,6 +25,51 @@ public sealed class JoinCalendarTestPipeTests
         pipe.ObserveMainMenu();
         pipe.Reply(0x26, 4, request);
         Assert.Contains("result=0 after_ms=0", lines[3]);
+    }
+
+    [Theory]
+    [InlineData(0d)]
+    [InlineData(3d)]
+    public async Task Guest_snapshot_reads_applied_rate_only_until_latch_is_retired(double rate)
+    {
+        await using var pipe = new JoinCalendarTestPipe(startServer: false);
+        byte[] request = new byte[18];
+        request[0] = 10;
+        BinaryPrimitives.WriteInt64LittleEndian(request.AsSpan(2), JoinCalendarTestPipe.HostWorldMs);
+        BinaryPrimitives.WriteDoubleLittleEndian(request.AsSpan(10), rate);
+        byte Follow(byte mode)
+        {
+            request[1] = mode;
+            return pipe.Reply(0x26, 1, request).Body[4];
+        }
+        double ReadRate() => BinaryPrimitives.ReadDoubleLittleEndian(pipe.Reply(0x26, 2, [9]).Body.AsSpan(13));
+
+        Assert.Equal(2, Follow(2));
+        Assert.Equal(JoinCalendarTestPipe.HostRatio, ReadRate());
+        pipe.ObserveGameplayStarted();
+        Assert.Equal(1, Follow(3));
+        Assert.Equal(rate, ReadRate());
+        var load = new byte[17];
+        load[0] = CombatPipe.LoadSequenceOp;
+        load[1] = (byte)WorldLoadPhase.Reconstruct;
+        BinaryPrimitives.WriteUInt64LittleEndian(load.AsSpan(5), 1);
+        pipe.Reply(0x2B, 3, load);
+        Assert.Equal(0, Follow(3));
+        Assert.Equal(JoinCalendarTestPipe.HostRatio, ReadRate());
+
+        Follow(2);
+        pipe.ObserveGameplayStarted();
+        Assert.Equal(rate, ReadRate());
+        Follow(0);
+        Assert.Equal(0, Follow(3));
+        Assert.Equal(JoinCalendarTestPipe.HostRatio, ReadRate());
+
+        Follow(2);
+        pipe.ObserveGameplayStarted();
+        pipe.ObserveMainMenu();
+        pipe.ObserveGameplayStarted();
+        Assert.Equal(0, Follow(3));
+        Assert.Equal(JoinCalendarTestPipe.HostRatio, ReadRate());
     }
 
     [Theory]
