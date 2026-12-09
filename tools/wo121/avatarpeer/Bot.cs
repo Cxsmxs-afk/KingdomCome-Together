@@ -365,7 +365,9 @@ static partial class P
         {
             async Task Request()
             {
-                await Send(stream, WorldReceiver.BuildRequest(joinId), token);
+                var request = cancel is null ? WorldReceiver.BuildRequest(joinId)
+                    : WorldReceiver.BuildRequest(joinId, Protocol.JoinQuestVersion);
+                await Send(stream, request, token);
                 requested = true;
                 cancel?.Note("stage=request-sent");
             }

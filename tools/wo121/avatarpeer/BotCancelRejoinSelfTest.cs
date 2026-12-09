@@ -43,6 +43,14 @@ static partial class P
         const uint a = 41, b = 42;
         const byte host = 0, me = 1;
         static uint Id(byte[] frame) => BinaryPrimitives.ReadUInt32LittleEndian(frame.AsSpan(4));
+        static bool HostAcceptsRequest(byte[] frame)
+        {
+            if (frame.Length < 3 || BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(1)) != frame.Length - 3)
+                return false;
+            byte[] downPayload = [me, .. frame.AsSpan(3)];
+            return Protocol.TrySplitJoinDown(downPayload, out _, out byte target, out _, out var body)
+                && target == Protocol.JoinTargetHost && body.Length == 1 && body[0] == Protocol.JoinQuestVersion;
+        }
         static byte[] Down(byte down, byte[] up) =>
             [down, unchecked((byte)(up.Length - 2)), (byte)((up.Length - 2) >> 8), host, .. up.AsSpan(3).ToArray()];
         static byte[] Status(uint id, byte state, string reason) =>
@@ -84,6 +92,8 @@ static partial class P
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             int result = await RunCancelRejoinProbeAsync(stream, me, a, b, deadline.Token);
             var requests = stream.Sent.Where(p => p.Frame[0] == Protocol.JoinRequestUp).ToArray();
+            if (requests.Any(p => !HostAcceptsRequest(p.Frame)))
+                throw new InvalidOperationException("Cancel/rejoin request failed the host join-quest-version contract.");
             var aborts = stream.Sent.Where(p => p.Frame[0] == Protocol.JoinAbortUp).Select(p => p.Frame).ToArray();
             if (result != expected || requests.Length != 2 || Id(requests[0].Frame) != a || Id(requests[1].Frame) != b
                 || requests[1].ReadThrough != beforeResume.Length + resumed.Length || aborts.Length != (admitted ? 2 : 1)
