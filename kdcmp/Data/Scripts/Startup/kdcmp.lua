@@ -31492,6 +31492,8 @@ local ok, err = pcall(function()
     System.AddCCommand("mp_npc_sync",    'KCD2MP_EnableNpcSync(%line)', "WO-32: stream nearby NPCs to peers (world authority only): mp_npc_sync on|off")
     System.AddCCommand("mp_npc_proximity", 'KCD2MP_EnableNpcProximity(%line)', "WO-60: non-authority claims NPCs near its own player (default on). off = pre-WO-60 host-only tracking: mp_npc_proximity on|off")
     -- WO-102: argless toggle pairs (the console drops arguments) + status.
+    System.AddCCommand("mp_npc_handoff_on",  'KCD2MP_EmitEvent("wo102_toggle", "npc_handoff on")', "Request NPC handoff (requires host and proven NPC origin; see agent result)")
+    System.AddCCommand("mp_npc_handoff_off", 'KCD2MP_EmitEvent("wo102_toggle", "npc_handoff off")', "Keep NPC handoff disabled")
     System.AddCCommand("mp_authority_host_on",  'KCD2MP_Wo102Set("authority_host", true)',  "WO-102: the damage-authority holder owns EVERY NPC permanently; no claims, no proximity, no expiry. Off = the 0.23.2 claim model")
     System.AddCCommand("mp_authority_host_off", 'KCD2MP_Wo102Set("authority_host", false)', "WO-102: back to the 0.23.2 per-NPC claim model (WO-39/WO-60), exactly")
     System.AddCCommand("mp_pos_native_on",      'KCD2MP_Wo102Set("pos_native", true)',      "WO-102: the agent reads position/rotation/riding over the DLL pipe instead of the kcd.log line")

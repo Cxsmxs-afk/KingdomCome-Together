@@ -4484,6 +4484,23 @@ public partial class GameBridge(ClientConfig config)
                                          float health, byte flags, CancellationToken ct,
                                          bool asClaim = false)
     {
+        // Lua normally suppresses guest claims here already. Recheck the policy at the
+        // transport too: a legacy claim may still be queued when the host mode changes.
+        RelayWriteScope? claimScope = null;
+        if (asClaim)
+        {
+            if (!ReferenceEquals(stream, _wo122Stream) || ct.IsCancellationRequested ||
+                (_hostAuthority && !_isDamageAuthority && JoinerSharedEffective)) return;
+            var load = LoadSequenceCapture();
+            uint world = _w206.World;
+            bool authority = _isDamageAuthority;
+            claimScope = new RelayWriteScope(() =>
+                !ReferenceEquals(stream, _wo122Stream) || ct.IsCancellationRequested ||
+                world != _w206.World || load.Token.IsCancellationRequested || authority != _isDamageAuthority
+                    ? "claim-scope-changed"
+                    : _hostAuthority && !_isDamageAuthority && JoinerSharedEffective ? "host-only" : null,
+                _ => { }, () => { });
+        }
         if (!asClaim && !_isDamageAuthority)
         {
             Console.WriteLine($"[npcsync] not the world authority -- discarding state for '{npcName}'");
@@ -4514,7 +4531,7 @@ public partial class GameBridge(ClientConfig config)
         _w209NpcIn.AddOrUpdate(npcName, 1, (_, n) => n + 1);   // WO-209: the host's side of the minute line (samples sent per NPC)
         if ((flags & Protocol.NpcStateFlagResync) != 0) _resyncEmitted++;
         if (!asClaim) Wo132NoteNpcState(npcName, flags);   // WO-132: a drawn NPC's combat state is watched
-        try { await WritePacketAsync(stream, packet, ct); if (!asClaim) { _stats.NpcStateOut++; Wo127NoteSent(npcName); } }   // WO-110 Phase 6: a SENT packet, not a hand-off
+        try { await WriteScopedPacketAsync(stream, packet, ct, claimScope); if (!asClaim) { _stats.NpcStateOut++; Wo127NoteSent(npcName); } }   // WO-110 Phase 6: a SENT packet, not a hand-off
         catch (Exception ex) { Console.WriteLine($"[npcsync] send failed: {ex.Message}"); }
     }
 
@@ -7435,6 +7452,13 @@ public partial class GameBridge(ClientConfig config)
                 bool on = tp[1].Equals("on", StringComparison.OrdinalIgnoreCase);
                 switch (tp[0])
                 {
+                    case "npc_handoff":
+                        // Local console request only. No owner capability or provenance
+                        // receipt exists in this protocol, so never publish or latch it.
+                        string result = !_wo122Connected || _wo122Stream is null || !H21Hosting ? "requires-current-host"
+                            : tp[1] == "off" ? "off" : tp[1] == "on" ? "npc-origin-unproven" : "invalid-value";
+                        Console.WriteLine($"MP-NPC-HANDOFF effective=off reason={result}");
+                        return;
                     case "authority_host": _hostAuthority = on; break;
                     case "pos_native":
                         _posNative = on;
