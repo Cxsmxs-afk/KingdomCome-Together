@@ -227,7 +227,7 @@ public class RelayTableGateTests : IClassFixture<RelayFixture>
     private static byte[] JoinBody(int len, byte target)
     {
         var b = new byte[len];
-        if (len > 0) b[0] = target;   // [target][joinId:4 = 0][the rest zero: the relay never reads past the target]
+        if (len > 0) b[0] = target;
         return b;
     }
 
@@ -248,7 +248,14 @@ public class RelayTableGateTests : IClassFixture<RelayFixture>
 
         foreach (int len in new[] { row.Min, row.Max })
         {
-            await tx.SendRawAsync(Frame(row.Up, JoinBody(len, target)));
+            var body = JoinBody(len, target);
+            if (len == row.Max && row.Down is Protocol.JoinStatusDown or Protocol.JoinerReadyDown)
+            {
+                // The extended envelopes carry the V1 manifest or its digest receipt.
+                body[Protocol.JoinHeaderLen] = Protocol.JoinQuestManifest;
+                body[Protocol.JoinHeaderLen + 1] = Protocol.JoinQuestVersion;
+            }
+            await tx.SendRawAsync(Frame(row.Up, body));
             var d = await ArrivesAsync(rx, row.Down, len + 1, tx.Id);
             Assert.Equal(target, d[1]);
         }
