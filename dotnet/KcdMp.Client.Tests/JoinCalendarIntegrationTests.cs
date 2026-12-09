@@ -517,7 +517,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
                 Assert.True(bootstrapAtOffer?.ReadyForJoin(Environment.TickCount64, joinId));
             }
 
-            AssertReady(await hostLink.Ready.WaitAsync(ct), guestPeer.Id, joinId);
+            AssertReady(await hostLink.Ready.WaitAsync(ct), guestPeer.Id, hostPeer.Id, joinId, Volatile.Read(ref guestLink.LastManifest));
             await WaitAsync(() => Get<object?>(host, "_hostJoin") is null && Get<string>(guest, "_joinUiState") == "in",
                 "the host finished the join and the guest entered the world", ct);
             await guestGame.WaitForJoinedNotificationAsync(ct);
@@ -1058,12 +1058,36 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
         guestWire.WithholdFrozenSnapshots = false;
     }
 
-    private static void AssertReady(byte[] payload, byte guest, uint joinId)
+    [Fact]
+    public void Ready_receipt_belongs_to_the_manifest_observed_by_the_guest()
     {
-        Assert.True(Protocol.TrySplitJoinDown(payload, out byte source, out _, out uint readyId, out var body));
-        Assert.Equal(guest, source);
-        Assert.Equal(joinId, readyId);
-        Assert.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(body));
+        const byte host = 4, guest = 5;
+        byte[] manifest = new byte[46];
+        manifest[0] = Protocol.JoinQuestManifest;
+        manifest[1] = Protocol.JoinQuestVersion;
+        BinaryPrimitives.WriteUInt32LittleEndian(manifest.AsSpan(2), 7);
+        BinaryPrimitives.WriteUInt32LittleEndian(manifest.AsSpan(10), 1);
+        byte[] received = [host, guest, 7, 0, 0, 0, .. manifest];
+        byte[] ready = [guest, host, 7, 0, 0, 0, Protocol.JoinQuestManifest, Protocol.JoinQuestVersion, .. SHA256.HashData(manifest)];
+        AssertReady(ready, guest, host, 7, received);
+        received[^1] ^= 1;
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertReady(ready, guest, host, 7, received));
+    }
+
+    private static void AssertReady(byte[] payload, byte guest, byte host, uint joinId, byte[]? manifestPayload)
+    {
+        Assert.True(Protocol.TrySplitJoinDown(payload, out byte source, out byte target, out uint readyId, out var body));
+        Assert.Equal((guest, host, joinId), (source, target, readyId));
+        Assert.True(Protocol.ValidJoinHandoffBody(Protocol.JoinerReadyDown, body));
+        Assert.Equal(Protocol.JoinQuestReadyBytes, body.Length);
+        Assert.NotNull(manifestPayload);
+        Assert.True(Protocol.TrySplitJoinDown(manifestPayload, out source, out target, out uint manifestId, out var manifest));
+        Assert.Equal((host, guest, joinId), (source, target, manifestId));
+        Assert.True(Protocol.ValidJoinHandoffBody(Protocol.JoinStatusDown, manifest));
+        Assert.Equal(Protocol.JoinQuestManifest, manifest[0]);
+        Assert.Equal(joinId, BinaryPrimitives.ReadUInt32LittleEndian(manifest[2..]));
+        Assert.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(manifest[10..]));
+        Assert.Equal(SHA256.HashData(manifest), body[2..].ToArray());
     }
 
     private static async Task AssertResumeAfterRejectedCommandAsync(JoinCalendarTestEngine game, CancellationToken ct)
@@ -1272,6 +1296,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
         public volatile bool WithholdFrozenSnapshots;
         public bool WithholdWorldTransfer { get; init; }
         public volatile uint ProbeCalendarEpoch;
+        public byte[]? LastManifest;
         public Task<byte[]> Ready => _ready.Task;
         public Action? BeforeFirstOffer { get; set; }
         public Func<ReplayPacket, bool>? DropIncoming { get; set; }
@@ -1301,6 +1326,9 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
                     await wire.ReadExactlyAsync(body, ct);
                     packet = new ReplayPacket(header[0], body);
                 }
+                if (packet.Type == Protocol.JoinStatusDown && packet.Payload.Length >= 1 + Protocol.JoinHeaderLen + 46 &&
+                    packet.Payload[1 + Protocol.JoinHeaderLen] == Protocol.JoinQuestManifest)
+                    Volatile.Write(ref LastManifest, packet.Payload);
                 if (packet.Type == Protocol.JoinerReadyDown)
                 {
                     _ready.TrySetResult(packet.Payload);
