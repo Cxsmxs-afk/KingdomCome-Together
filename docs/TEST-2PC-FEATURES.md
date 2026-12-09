@@ -182,3 +182,19 @@ Erst nach einem echten Reload und erneutem Host-Play den Befehl wiederholen.
 Für diese beiden physischen Zeilen den obigen Offline-Aufruf um
 `--host-probe` ergänzen. Höchstens acht aktivierte Versuche pro DLL-Prozess.
 Bei Ablehnung oder fehlender zweiter Probe bleibt der Vergleich offen.
+
+Vor dem Solo-Aufruf den Host-Agenten samt Shared-World-Rolle **vor** einem
+regulären Laden der isolierten Testwelt verbinden. Im selben Lauf auf
+`MP-W206 host: a load`, die Identifikation `MP-HENRY host: world … henry=on`
+und den aktuellen Agentzustand `role=host gen=G world=W phase=Play link_hold=0`
+mit G und W jeweils ungleich null warten. Eine zusätzliche Speicherung ist
+hierfür nicht vorgesehen. Bleibt W null, endet die Vorbereitung ohne Probe.
+
+Vor dem Konsolenaufruf im vorhandenen lokalen Lua-Lesezugang des Harness
+`KCD2MP.w137.host == true`, `KCD2MP.w137.joiner == false` sowie die
+**tatsächlich gelesene** Tabelle `KCD2MP.w136.loadSequence` prüfen:
+enabled, phase 5, flags 0, generation gleich G (als Dezimalzeichenfolge),
+session des aktuellen Publishers und positive aktuelle revision. Bei fehlendem
+Readback oder einem zwischenzeitlichen Rollen-/Loadwechsel abbrechen.
+Der Agent vergleicht Publisher und Revision bei der Anfrage erneut.
+`w137.active=false` ist beim alleinigen Host erwartbar.

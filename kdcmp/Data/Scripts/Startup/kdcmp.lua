@@ -3605,7 +3605,7 @@ function KCD2MP_NpcTrace(arg)
         local scope = KCD2MP.w136 and KCD2MP.w136.loadSequence
         local role = KCD2MP.w137
         if not guid or not scope or not scope.enabled or scope.phase ~= 5 or scope.flags ~= 0
-            or not role or not role.active or not role.host or role.joiner then
+            or not role or role.host ~= true or role.joiner ~= false then
             mp_log("MP-NPCPROV host-probe-refused=input-or-scope"); return false
         end
         KCD2MP_EmitEvent("npc_host_probe", scope.session .. " " .. scope.revision .. " " .. scope.generation .. " " .. guid)

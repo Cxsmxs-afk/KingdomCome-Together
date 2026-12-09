@@ -6285,13 +6285,15 @@ public partial class GameBridge(ClientConfig config)
         if (name == "npc_host_probe")
         {
             var fields = arg.Split(' ');
+            var scope = _worldLoad.Current;
             if (fields.Length == 4 && _combatRoleApplied && _isDamageAuthority && fields[0] == _loadPublisherId &&
                 long.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out var revision) &&
                 revision == Interlocked.Read(ref _loadLuaRevision) &&
-                ulong.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out var world) &&
-                world != 0 && world == _worldLoad.Current.Generation && _worldLoad.Current.Phase == WorldLoadPhase.Play &&
+                ulong.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out var generation) &&
+                generation != 0 && generation == scope.Generation && scope.HostWorld != 0 &&
+                scope.Phase == WorldLoadPhase.Play && !scope.LinkHeld &&
                 Regex.IsMatch(fields[3], @"\A[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}\z"))
-                _ = _combat.NpcHostProbeAsync(fields[3], world);
+                _ = _combat.NpcHostProbeAsync(fields[3], generation);
             return;
         }
 

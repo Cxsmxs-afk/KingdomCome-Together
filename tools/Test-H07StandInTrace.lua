@@ -99,7 +99,19 @@ KCD2MP_EmitEvent = function(name, arg)
 end
 local command = "host-probe 12345678-90ab-cdef"
 assert(not KCD2MP_NpcTrace(command)) -- still the guest
-KCD2MP.w137.host, KCD2MP.w137.joiner = true, false
+KCD2MP.w137.active = false -- the real solo host has no quest-mirror partner
+KCD2MP.w137.host, KCD2MP.w137.joiner = false, false
+assert(not KCD2MP_NpcTrace(command))
+KCD2MP.w137.host = true
+scope.phase = 2; assert(not KCD2MP_NpcTrace(command)); scope.phase = 5
+-- A delayed publication must never restore Play over a newer load.
+assert(load(assert(source:match("(function KCD2MP_LoadSequence%b().-\nend)"))))()
+scope.session = string.rep("a",32)
+scope.revision = 4
+scope.phase = 2
+assert(not KCD2MP_LoadSequence(scope.session,3,scope.generation,5,0))
+assert(not KCD2MP_NpcTrace(command))
+scope.phase = 5
 assert(not KCD2MP_NpcTrace("host-probe 12345678-90ab"))
 scope.flags = 1; assert(not KCD2MP_NpcTrace(command)); scope.flags = 0
 assert(calls == 0 and KCD2MP_NpcTrace(command) and calls == 1)
