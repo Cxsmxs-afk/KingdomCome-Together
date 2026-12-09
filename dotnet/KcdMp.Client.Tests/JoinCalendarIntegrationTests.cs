@@ -205,7 +205,8 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
         await using var observerD = extraPeers >= 2 ? await ReplayPeer.ConnectAsync(relay.Port, "D", ct) : null;
         Assert.NotEqual(hostPeer.Id, guestPeer.Id);
         byte[] hello = Protocol.BuildLinkHelloUp(Protocol.LinkCapWorldSync);
-        bool useRelayWriter = verifyBaseline || f4 is F4Probe.NoOwnExitWithMenuProbe
+        bool useRelayWriter = verifyBaseline || probe == JoinProbe.UnrelatedAutoSave
+            || f4 is F4Probe.NoOwnExitWithMenuProbe
             or F4Probe.SupersededMenuProbe or F4Probe.RetainedTimer or F4Probe.RetainedHandle;
         if (!useRelayWriter)
         {
