@@ -2,7 +2,7 @@
 -- GPLv3 section 7 additional terms: NOTICE. This project's own code only; Kingdom Come: Deliverance II and its
 -- content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
 -- WO-202 synthetic test: the Lua halves of WO-202, against the real kdcmp.lua under MoonSharp (the engine stubbed, a fake clock).
---   (a) the switches: each its own console command, all on       (b) II.3 a dead body still upright is laid down by the ragdoll
+--   (a) the switches: each its own console command, all on       (b) II.3 the legacy name-only finisher refuses without looking up or writing a body
 --   (c) II.3 a load clears the announced death marks              (d) VI the mark key marks once, the partner sees "Marked"
 --   (e) VI the whole outfit in one call                           (f) V.3 a key taken goes out once; a partner's key is made once
 --   (g) II.2 the early release says the partner is loading       (h) V.3 a chest unlock in is refused outside a joiner session
@@ -145,20 +145,30 @@ do
     check("a: mp_w202_status registered", CCMDS["mp_w202_status"] ~= nil)
 end
 
--- (b) II.3: a body the engine reads dead but still upright is laid down by the game's own ragdoll; a living one is never touched
+-- (b) II.3: an older agent supplies only a name, even when a dead body with that name exists.
 do
     clearLog()
     local e = mkEntity("d_bandit", 10, 10, 0)
-    local rag = 0
-    e.RagDollize = function(self, slot) rag = rag + 1 end
-    e.dead = false
-    check("b: a living body is refused", KCD2MP_W202DeathFall("d_bandit") == false and rag == 0, lastLog("WO202-DEATHFALL"))
+    local lookups, writes = 0, 0
+    local lookup = System.GetEntityByName
+    System.GetEntityByName = function(name)
+        lookups = lookups + 1
+        return lookup(name)
+    end
+    e.RagDollize = function() writes = writes + 1 end
+    local function checkRefused(label, name)
+        local result = KCD2MP_W202DeathFall(name)
+        check(label, result == false and lookups == 0 and writes == 0,
+              string.format("result=%s lookups=%d ragdoll_writes=%d", tostring(result), lookups, writes))
+    end
+    checkRefused("b: living target", "d_bandit")
     e.dead = true
-    check("b: a dead upright body gets the ragdoll", KCD2MP_W202DeathFall("d_bandit") == true and rag == 1, lastLog("WO202-DEATHFALL"))
+    checkRefused("b: dead upright target", "d_bandit")
     KCD2MP_W202Set("death_engine_only", "off")
-    check("b: the switch off: nothing", KCD2MP_W202DeathFall("d_bandit") == false and rag == 1)
+    checkRefused("b: switch off", "d_bandit")
     KCD2MP_W202Set("death_engine_only", "on")
-    check("b: no body: refused", KCD2MP_W202DeathFall("nobody_here") == false)
+    checkRefused("b: absent target", "nobody_here")
+    System.GetEntityByName = lookup
 end
 
 -- (c) II.3: a load (the dead timer chain's restart) clears the announced death marks with the seen ones
