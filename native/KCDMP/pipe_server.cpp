@@ -1295,6 +1295,7 @@ bool ingest(ReaderContext& input, const uint8_t* bytes, size_t n) {
     },[](pipecontrol::Frame& f){
         f.loadStamp = loadsequence::stamp();
         f.readerTick=GetTickCount64();f.readerGeneration=wo216::lifecycle_generation();f.readerLife=p4::life_edge_tick();f.readerGameplay=wo216::lifecycle_gameplay();
+        if (f.type == kAvatarEvent) f.avatarBindingLimit = wo215::binding_watermark();
         if (f.type == kNpcSamples || f.type == pipecontrol::kEdge) {
             f.readerQpc = edge_qpc();
             f.readerObservation = wo216::lifecycle_observation_stamp();
@@ -2081,7 +2082,8 @@ void dispatch_frame(HANDLE h, uint64_t generation, const pipecontrol::Frame& inc
                 break;
             }
             case kAvatarEvent: {
-                const uint8_t r = kcdmp::motion::on_avatar_event(body, len);
+                const uint8_t r = kcdmp::motion::on_avatar_event(body, len, incoming.avatarBindingLimit,
+                    incoming.readerLife, incoming.readerGeneration, generation + 1);
                 send_result(h, r == 0, seq, r);
                 break;
             }

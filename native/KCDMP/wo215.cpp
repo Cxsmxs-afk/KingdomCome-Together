@@ -1643,6 +1643,10 @@ Rp replay_frame(Route& r, const RouteIn& in, const float body[3], int& used) {
     return Rp::Routed;
 }
 
+// NPC bindings are published in strictly increasing order on Main.
+static std::atomic<uint64_t> g_bindingWatermark{0};
+uint64_t binding_watermark() { return g_bindingWatermark.load(); }
+
 uint64_t published_binding(uint32_t eid) {
     std::lock_guard<std::mutex> lock(g_ordMu);
     const auto slot = g_routeBindings.find(eid);
@@ -1662,6 +1666,7 @@ bool publish_route_binding(uint32_t eid, uint64_t binding) {
         g_ended.erase(eid);
     }
     slot.generation = binding;
+    g_bindingWatermark.store(binding);
     return true;
 }
 

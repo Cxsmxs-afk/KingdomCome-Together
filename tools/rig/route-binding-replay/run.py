@@ -11,7 +11,7 @@ stop = source.index("if (stop_order(o.kind)) {", source.index("void ai_drain()")
 sections = {
     "@STOP@": source[stop:source.index(" else if (o.kind == kOrdCancelAny)", stop)],
     "@RESERVATIONS@": source[source.index("struct RouteBindingSlot"):source.index("bool stop_order(")],
-    "@PUBLICATION@": source[source.index("bool publish_route_binding("):source.index("RouteOut route_frame_inner(const RouteIn& in);")],
+    "@PUBLICATION@": source[source.index("static std::atomic<uint64_t> g_bindingWatermark"):source.index("RouteOut route_frame_inner(const RouteIn& in);")],
 }
 def run(template, replacements):
     code = (here / template).read_text()

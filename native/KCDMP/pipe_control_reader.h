@@ -25,7 +25,7 @@ struct Frame {
     uint64_t readerTick = 0, readerGeneration = 0, readerLife = 0;
     bool readerGameplay = false;
     int64_t readerQpc = 0;
-    uint64_t readerObservation = 0, loadStamp = 0;
+    uint64_t readerObservation = 0, loadStamp = 0, avatarBindingLimit = 0;
 };
 inline bool header_payload_allowed(uint8_t type, size_t n) {
     return n <= kNormalPayload || ((type == kBatch || type == kSamples) && n <= kLargePayload) ||

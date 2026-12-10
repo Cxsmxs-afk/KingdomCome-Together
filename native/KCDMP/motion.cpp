@@ -362,7 +362,7 @@ void on_update_tags(void* actor) {
 // sender's requested velocity), so they are classed (gait::speed_class).
 
 // Pending avatar events (pipe thread -> main thread).
-struct PendingEvent { uint8_t kind; uint32_t eid; uint64_t binding = 0, connection = 0; };
+struct PendingEvent { uint8_t kind; uint32_t eid; uint64_t binding = 0, connection = 0, life = 0, generation = 0; };
 std::mutex g_evMutex;
 std::vector<PendingEvent> g_events;
 struct FigureJump { uint64_t binding; void* ent = nullptr; double acceptedAt = 0; bool airborne = false; };
@@ -1606,14 +1606,19 @@ void rearm_nudge(uint32_t eid, const char* why) {
          b.key.c_str(), why ? why : "?");
 }
 
-uint8_t on_avatar_event(const uint8_t* body, size_t len) {
+uint8_t on_avatar_event(const uint8_t* body, size_t len, uint64_t bindingLimit,
+                        uint64_t life, uint64_t generation, uint64_t connection) {
     if (len != 5) return 8;
     PendingEvent e{ body[0], 0 };
     std::memcpy(&e.eid, body + 1, 4);
     if (e.kind == 1) {
-        e.connection = pipe::observation_connection();
+        e.connection = connection;
+        e.life = life;
+        e.generation = generation;
         e.binding = wo215::published_binding(e.eid);
-        if (!e.connection || !e.binding) return 5;
+        if (!connection || connection != pipe::observation_connection() || !e.binding ||
+            e.binding > bindingLimit || life != p4::life_edge_tick() ||
+            generation != wo216::lifecycle_generation()) return 5;
     }
     std::lock_guard<std::mutex> lock(g_evMutex);
     if (g_events.size() < 64) g_events.push_back(e);
@@ -2035,7 +2040,8 @@ void tick() {
         // Only this attached figure's current actor may receive the request.
         if (!ent || it == g_bodies.end() || !it->second.avatar || it->second.ent != ent) continue;
         Body& b = it->second;
-        if (e.connection != pipe::observation_connection() || !current_jump_binding(e.eid, e.binding)) continue;
+        if (e.connection != pipe::observation_connection() || e.life != p4::life_edge_tick() ||
+            e.generation != wo216::lifecycle_generation() || !current_jump_binding(e.eid, e.binding)) continue;
         if (holders::of(e.eid) == holders::Holder::Driver) {
             const auto scope = jump_scope(e.eid, ent);
             if (scope.actor == b.actor && scope.actor && scope.connection == e.connection)

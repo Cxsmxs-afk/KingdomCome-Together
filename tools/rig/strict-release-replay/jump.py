@@ -10,8 +10,12 @@ def part(start, end):
     i = src.index(start)
     return src[i:src.index(end, i)]
 
+server = (root / "native/KCDMP/pipe_server.cpp").read_text()
+stamp = server.split("f.loadStamp = loadsequence::stamp();", 1)[1].split("if (f.type == kNpcSamples", 1)[0]
+dispatch = server.split("case kAvatarEvent: {", 1)[1].split("send_result", 1)[0]
 code = """
 #include "motion_remote_rules.h"
+#include "pipe_control_reader.h"
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -22,7 +26,12 @@ namespace kcdmp::pipe {uint64_t observation_connection(){return connection;}}
 int calls=0;
 int entity, actor;
 namespace engine { void* entity_by_id(uint32_t){return &entity;} }
-namespace wo215 { uint64_t published_binding(uint32_t){return token;} }
+uint64_t life=1;
+uint64_t GetTickCount64(){return 1;}
+namespace wo216 { uint64_t lifecycle_generation(){return 1;} bool lifecycle_gameplay(){return true;} }
+namespace p4 { uint64_t life_edge_tick(){return life;} }
+constexpr uint8_t kAvatarEvent=0x17;
+namespace wo215 { uint64_t binding_watermark(){return token;} uint64_t published_binding(uint32_t){return token;} }
 namespace npcdrive {
 double now_s(){return 1;}
 uint64_t activity_binding(const char*,uint32_t& eid){eid=42;return token;}
@@ -45,7 +54,23 @@ int main(int argc,char**argv){
     g_bodies[42]=Body{};
     uint8_t frame[]={1,42,0,0,0};
     if(scenario=="missing")token=0;
-    auto result=on_avatar_event(frame,5);
+    pipecontrol::Reader reader;
+    auto stamp=[](pipecontrol::Frame& f){ """ + stamp + """ };
+    auto control=[](pipecontrol::Frame&){return false;};
+    uint8_t header[]={kAvatarEvent,5,0};
+    if(!reader.feed(header,1,control,stamp))return 1;
+    if(scenario=="reader-life")++life;
+    if(scenario=="partial-bind")++token;
+    if(!reader.feed(header+1,2,control,stamp) || !reader.feed(frame,5,control,stamp))return 1;
+    if(scenario=="queued-bind")++token;
+    pipecontrol::Frame incoming;
+    if(!reader.pop(&incoming))return 1;
+    auto body=incoming.body.data();auto len=incoming.body.size();
+    uint64_t generation=0;
+    """ + dispatch.replace("kcdmp::motion::","") + """
+    auto result=r;
+    bool stale=scenario=="reader-life" || scenario=="partial-bind" || scenario=="queued-bind";
+    if(stale && result && g_events.empty())return 0;
     if(scenario=="missing")return !result || !g_events.empty();
     if(result || g_events.size()!=1)return 1;
     if(scenario=="connection")++connection;
@@ -62,6 +87,6 @@ int main(int argc,char**argv){
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp)/"jump"
     subprocess.run([os.environ.get("CXX","c++"),"-std=c++17","-I",str(root/"native/KCDMP"),"-x","c++","-","-o",str(exe)],input=code,text=True,check=True)
-    failures=[s for s in ("own","before-main","before-submit","missing","connection") if subprocess.run([exe,s]).returncode]
-    print("Jump queue:", failures or "5/5 passed")
+    failures=[s for s in ("own","before-main","before-submit","missing","connection","reader-life","partial-bind","queued-bind") if subprocess.run([exe,s]).returncode]
+    print("Jump queue:", failures or "8/8 passed")
     raise SystemExit(bool(failures))
