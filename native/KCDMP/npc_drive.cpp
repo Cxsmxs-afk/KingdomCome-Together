@@ -385,6 +385,7 @@ struct Puppet {
     uint64_t acquiredWuid = 0;  // Read from the accepted local entity, never from the peer.
     uint64_t acquiredLoad = 0;
     double nextCleanupProbe = 0;
+    bool drainWaitReported = false;
     bool superseded = false;
     bool strictReleasePending = false;
     uint64_t receipt = 0, receiptLoad = 0, receiptConnection = 0;
@@ -543,6 +544,7 @@ bool drop(std::unordered_map<std::string, Puppet>::iterator it, uint8_t reason, 
     if (it->second.superseded) {
         // Bind publication already excluded an active outgoing driver and
         // superseded its route. An EID-only cleanup here would address B.
+        rptimeline::forget(it->second.eid, it->second.playoutBinding);
         g_bound.erase(it);
         return true;
     }
@@ -554,7 +556,7 @@ bool drop(std::unordered_map<std::string, Puppet>::iterator it, uint8_t reason, 
          it->second.eid, static_cast<unsigned long long>(it->second.writes));
     motion::body_released(it->second.key.c_str(), it->second.eid);   // WO-121: gait/combat hand the body back
     rpmeasure::forget(it->second.eid);
-    rptimeline::forget(it->second.eid);
+    rptimeline::forget(it->second.eid, it->second.playoutBinding);
     timelineactions::forget(it->second.eid);
     rpctrl::forget(it->second.eid);
     if (tell) notify_drop(reason, it->second.name);
@@ -639,7 +641,7 @@ void push_sample(const InSample& in, double now) {
             if (inserted == rptimeline::Ingest::Restarted) {
                 const auto body = g_bound.find(key);
                 if (body != g_bound.end()) {
-                    rptimeline::forget(body->second.eid);
+                    rptimeline::forget(body->second.eid, body->second.playoutBinding);
                     body->second.timed = false;
                 }
             }
@@ -1683,11 +1685,11 @@ void tick() {
             body.blendPending = true;
             body.blendWhy = "load-sequence";
             if (body.superseded) continue;
+            rptimeline::forget(body.eid, body.playoutBinding);
             if (!owns_cleanup_target(body)) {
                 body.pendingDrop = kEntityGone;
                 continue;
             }
-            rptimeline::forget(body.eid);
             rpctrl::forget(body.eid);
         }
     }
@@ -1698,7 +1700,14 @@ void tick() {
             if (body.superseded) continue;
             if (!owns_cleanup_target(body)) {
                 if (bodydrive::pending(body.eid, body.playoutBinding) ||
-                    wo215::route_pending(body.eid, body.playoutBinding)) stopped = false;
+                    wo215::route_pending(body.eid, body.playoutBinding)) {
+                    stopped = false;
+                    if (!body.drainWaitReported) {
+                        body.drainWaitReported = true;
+                        logf("MP-NPCWRITE event=load-drain-wait reason=unconfirmed-old-movement eid=0x%X binding=%llu",
+                             body.eid, static_cast<unsigned long long>(body.playoutBinding));
+                    }
+                }
                 continue;
             }
             stopped = stop_movement(body.eid, "load-sequence", body.playoutBinding) && stopped;
@@ -1911,7 +1920,7 @@ void tick() {
         const bool useTimeline = measure && rptimeline::enabled() && s.timed && s.timed->live(nowMs) &&
                                  (s.lastUntimedQpc <= s.lastTimedQpc || s.timed->fresh(nowMs));
         if (p.timed != useTimeline) {
-            if (p.timed) rptimeline::forget(p.eid);
+            if (p.timed) rptimeline::forget(p.eid, p.playoutBinding);
             p.timed = useTimeline;
             p.haveLast = p.havePrev = false;
             p.blendPending = true;
@@ -1919,7 +1928,7 @@ void tick() {
         }
         // H15 live pose and H17 observations use the same confirmed binding.
         auto timed = useTimeline ? s.timed->render(nowMs, local_ms(p.poseBoundAt)) : rptimeline::Output{};
-        if (useTimeline) rptimeline::note_target(p.eid, measuredPeer, timed.targetHostMs);
+        if (useTimeline) rptimeline::note_target(p.eid, measuredPeer, timed.targetHostMs, p.playoutBinding);
         const uint8_t flags = timed.ready() ? timed.source.flags : s.flags;
         motion::State2 timelineState{};
         const bool haveTimelineState = timed.source.stateHostMs != 0;
@@ -2196,7 +2205,7 @@ void tick() {
                 // The engine's previous update is observable here. A request
                 // alone is not evidence that it reached this timeline pose.
                 if (rpctrl::distance(observed, pose) <= 0.15f && std::fabs(wrap_pi(yaw_of(e) - pose[3])) <= 0.20f) {
-                    rptimeline::note_pose(p.eid, measuredPeer, timed);
+                    rptimeline::note_pose(p.eid, measuredPeer, timed, p.playoutBinding);
                     if (reachedSample && reachedSample->sourceId == measuredPeer) {
                         rpmeasure::note_pose(measuredPeer, p.eid, reachedSample->reader, reachedSample->senderMs,
                                              static_cast<uint32_t>(local_ms(now)), 0.0, false);
@@ -2390,7 +2399,7 @@ void tick() {
         if (wrote && hardRelocation) p.relocation.consume();
         if (useTimeline && !seatPlace && matched && pose[0] == streamX && pose[1] == streamY &&
             std::fabs(wrap_pi(pose[3] - timed.yaw)) < 0.001f)
-            rptimeline::note_pose(p.eid, measuredPeer, timed);
+            rptimeline::note_pose(p.eid, measuredPeer, timed, p.playoutBinding);
         if (seatPlace && (wrote || !p.blendPending)) p.pendingSeatPlace = false;
         if (wrote && measure && p.curValid) {
             const double dx = static_cast<double>(pose[0]) - p.curRead[0];

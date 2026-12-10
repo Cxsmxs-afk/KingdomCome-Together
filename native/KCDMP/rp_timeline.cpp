@@ -11,6 +11,7 @@ namespace {
 
 struct Body {
     uint32_t eid = 0;
+    uint64_t binding = 0;
     Frame display{};
     uint64_t poseCount = 0, late = 0, lastReport = 0;
     uint64_t rangedHostMs = 0;
@@ -31,12 +32,13 @@ void clear() {
     g_skew.reset();
 }
 
-Body& body_for(uint32_t eid, uint8_t peer) {
+Body& body_for(uint32_t eid, uint8_t peer, uint64_t binding) {
     auto& row = g_bodies[peer];
-    if (row.eid == eid) return row;
+    if (row.eid == eid && row.binding == binding) return row;
     const auto previousLate = row.eid == 0 ? row.late : 0;
     row = {};
     row.eid = eid;
+    row.binding = binding;
     row.late = previousLate;
     row.display.lifecycle = g_receiver.lifecycle;
     row.display.connection = g_receiver.connection;
@@ -82,14 +84,14 @@ void note_received(uint8_t peer, uint64_t hostMs) {
     ++g_bodies[peer].late;
 }
 
-void note_target(uint32_t eid, uint8_t peer, uint64_t targetHostMs) {
-    if (!g_enabled || !eid || !targetHostMs) return;
-    body_for(eid, peer).display.targetHostMs = targetHostMs;
+void note_target(uint32_t eid, uint8_t peer, uint64_t targetHostMs, uint64_t binding) {
+    if (!g_enabled || !eid || !binding || !targetHostMs) return;
+    body_for(eid, peer, binding).display.targetHostMs = targetHostMs;
 }
 
-void note_pose(uint32_t eid, uint8_t peer, const Output& sample) {
-    if (!g_enabled || !eid || !sample.ready() || !same_receiver()) return;
-    auto& row = body_for(eid, peer);
+void note_pose(uint32_t eid, uint8_t peer, const Output& sample, uint64_t binding) {
+    if (!g_enabled || !eid || !binding || !sample.ready() || !same_receiver()) return;
+    auto& row = body_for(eid, peer, binding);
     row.display.targetHostMs = sample.targetHostMs;
     g_total.buffer_ms = row.buffer = sample.bufferMs;
     row.extrap = (std::max)(row.extrap, sample.extrapMs);
@@ -119,11 +121,11 @@ void note_action_pose(uint64_t actionHostMs, uint64_t appliedPoseHostMs) {
     g_skew.add(static_cast<uint32_t>(skew));
 }
 
-void forget(uint32_t eid) {
-    if (!eid) return;
+void forget(uint32_t eid, uint64_t binding) {
+    if (!eid || !binding) return;
     for (size_t i = 0; i < g_bodies.size(); ++i) {
         auto& row = g_bodies[i];
-        if (row.eid != eid) continue;
+        if (row.eid != eid || row.binding != binding) continue;
         if (row.poseCount && same_receiver()) report(row, static_cast<uint8_t>(i));
         row = {};
     }

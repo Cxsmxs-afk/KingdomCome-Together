@@ -21,10 +21,10 @@ bool enabled();
 void configure(bool on);
 bool synchronize(rpmeasure::ReceiverScope receiver);
 void note_received(uint8_t peer, uint64_t hostMs);
-void note_target(uint32_t eid, uint8_t peer, uint64_t targetHostMs);
-void note_pose(uint32_t eid, uint8_t peer, const Output& sample);
+void note_target(uint32_t eid, uint8_t peer, uint64_t targetHostMs, uint64_t binding);
+void note_pose(uint32_t eid, uint8_t peer, const Output& sample, uint64_t binding);
 void note_action_pose(uint64_t actionHostMs, uint64_t appliedPoseHostMs);
-void forget(uint32_t eid);
+void forget(uint32_t eid, uint64_t binding);
 Frame frame(uint32_t eid, uint8_t peer);
 Counts snapshot();
 
