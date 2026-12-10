@@ -1126,12 +1126,7 @@ public partial class ClientHandler
 	// Called under _lock before returning the wire ID to the pool.
 	private void ClearNpcClaimsLocked(ClientSession client)
 	{
-		if (client == _sessionHost) _previewNpcs.Clear();
-		else
-		{
-			foreach (var npc in _previewNpcs.Values)
-				if (npc.Session == client || npc.Pending?.Candidate == client) npc.Fence();
-		}
+		DepartPreviewSession(client);
 		var now = DateTime.UtcNow;
 		var mine = new List<string>();
 		foreach (var kv in _npcClaims)

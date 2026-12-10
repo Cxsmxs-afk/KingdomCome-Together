@@ -72,7 +72,8 @@ public sealed class NpcHandoffSequenceTests
         Assert.True(router.CommitHandoff(old, back));
         Assert.True(router.AbortHandoff(next, other.Value));
         Assert.False(router.AbortHandoff(next, other.Value));
-        Assert.Null(router.BeginHandoff(old, next, second, lifetime));
+        var retry = router.BeginHandoff(old, next, second, lifetime)!.Value;
+        Assert.True(router.AbortHandoff(old, retry));
         var returned = first with { Epoch = back.Generation };
         var expiring = router.BeginHandoff(old, next, returned, lifetime)!.Value;
         Assert.True(router.QuiescedHandoff(old, expiring));
@@ -101,7 +102,45 @@ public sealed class NpcHandoffSequenceTests
         Assert.False(router.CommitHandoff(old, c));
         Assert.False(router.CommitHandoff(replacement, c));
         var counts = Assert.IsType<HandoffPreviewCounts>(router.GetNpcClaimCounters().HandoffPreview);
-        Assert.Equal(new HandoffPreviewCounts(7, 5, 2, 1, 4, false), counts);
+        Assert.Equal(new HandoffPreviewCounts(8, 5, 2, 2, 4, false), counts);
         Assert.Equal(ClientHandler.NpcRoute.Broadcast, router.RouteNpcState(replaceOldHost ? replacement : old, "fixture", false, 0, 0, 0));
     }
+    [Fact]
+    public void Expired_unquiesced_claim_and_guest_departure_allow_only_the_current_host_epoch()
+    {
+        using var log = new LoggerConfiguration().CreateLogger();
+        var cfg = new ConfigurationBuilder().Build();
+        var clock = new Clock();
+        var router = new ClientHandler(log, cfg) { PreviewClock = clock };
+        var runner = new ClientSessionRunner(log, cfg, router, new TcpBroadcastService(cfg, router), new SessionManager(log));
+        ClientSession Connect(string name, bool host = false)
+        {
+            var peer = runner.Create(new RelayConnection(Stream.Null, name, host, "fixture", () => {}, name));
+            router.AddClient(peer);
+            var ready = typeof(ClientHandler).GetMethod("TryMarkReady", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            Assert.True((bool)ready.Invoke(router, [peer, name, null])!);
+            return peer;
+        }
+        var host = Connect("host", true);
+        var guest = Connect("guest");
+        var other = Connect("other");
+        Assert.True(router.ObserveHostAnnouncement(host, 1, Guid.NewGuid()));
+        var owner = router.RegisterPreviewNpc(host, 1, new(42))!.Value;
+        var lifetime = TimeSpan.FromSeconds(1);
+        var expired = router.BeginHandoff(host, guest, owner, lifetime)!.Value;
+        clock.Tick += lifetime.Ticks;
+        Assert.False(router.QuiescedHandoff(host, expired));
+        var transfer = router.BeginHandoff(host, guest, owner, lifetime)!.Value;
+        Assert.True(router.QuiescedHandoff(host, transfer));
+        Assert.True(router.CommitHandoff(host, transfer));
+        router.RemoveClient(guest);
+        var stale = owner with { Epoch = transfer.Generation };
+        Assert.Null(router.BeginHandoff(host, other, stale, lifetime));
+        // No intervening registration or transaction in this isolated router.
+        var returned = stale with { Epoch = transfer.Generation + 1 };
+        var next = router.BeginHandoff(host, other, returned, lifetime)!.Value;
+        Assert.False(router.QuiescedHandoff(guest, next));
+        Assert.True(router.QuiescedHandoff(host, next));
+    }
+
 }

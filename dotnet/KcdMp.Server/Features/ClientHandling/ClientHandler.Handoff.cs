@@ -17,7 +17,12 @@ public partial class ClientHandler
         public PreviewOwner Owner = owner;
         public ClientSession? Session = session;
         public PendingHandoff? Pending;
-        // Losing a transaction cannot by itself establish a safe writer.
+        public void AbandonPending()
+        {
+            if (Pending?.Quiesced == true) Session = null;
+            Pending = null;
+        }
+
         public void Fence() { Session = null; Pending = null; }
     }
 
@@ -33,7 +38,26 @@ public partial class ClientHandler
 
     private void Expire(PreviewNpc npc)
     {
-        if (npc.Pending is { } p && PreviewClock.GetElapsedTime(p.Start) >= p.Lifetime) npc.Fence();
+        if (npc.Pending is { } p && PreviewClock.GetElapsedTime(p.Start) >= p.Lifetime) npc.AbandonPending();
+    }
+
+    private void DepartPreviewSession(ClientSession client)
+    {
+        if (client == _sessionHost) { _previewNpcs.Clear(); return; }
+        foreach (var npc in _previewNpcs.Values)
+        {
+            if (npc.Session == client)
+            {
+                npc.Fence();
+                if (_sessionHost is { } host && PreviewHost(host, npc.Owner.World) &&
+                    host.AnnouncedRunId == npc.Owner.HostRun && _previewSerial < ulong.MaxValue)
+                {
+                    npc.Owner = npc.Owner with { Epoch = ++_previewSerial };
+                    npc.Session = host;
+                }
+            }
+            else if (npc.Pending?.Candidate == client) npc.AbandonPending();
+        }
     }
 
     private HandoffPreviewCounts? PreviewCountsLocked()
@@ -115,7 +139,7 @@ public partial class ClientHandler
         {
             if (CurrentPreview(ticket) is not { Pending: {} p } npc ||
                 (sender != _sessionHost && sender != npc.Session && sender != p.Candidate)) return false;
-            npc.Fence();
+            npc.AbandonPending();
             ++_previewAborts;
             return true;
         }
