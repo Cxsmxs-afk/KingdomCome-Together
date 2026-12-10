@@ -7,10 +7,26 @@ int npcprov_tests(int* passed) {
     int failures = 0;
     auto check = [&](bool ok) { if (ok) ++*passed; else ++failures; };
     HostProbeBudget budget;
-    check(!budget.admit(0));
-    check(!budget.admit(2));
-    for (int i = 0; i < 8; ++i) check(budget.admit(1));
-    check(!budget.admit(1));
+    unsigned dispatches = 0, selections = 0, exhausted = 0;
+    auto attempt = [&](unsigned names, bool onMain, bool completed) {
+        return budget.dispatch(names, [&](bool& started) {
+            ++dispatches;
+            started = onMain;
+            return completed;
+        }, [&](std::string_view reason) {
+            selections += reason == "selection";
+            exhausted += reason == "budget";
+        });
+    };
+    check(!attempt(0, true, true));
+    check(!attempt(2, true, true));
+    check(dispatches == 0 && selections == 1);
+    for (int i = 0; i < 12; ++i) check(!attempt(1, false, false)); // queue cancelled before Main
+    check(!attempt(1, true, false)); // caller timed out while Main was already running
+    for (int i = 0; i < 7; ++i) check(attempt(1, true, true));
+    check(!attempt(1, true, true));
+    check(!attempt(1, true, true));
+    check(dispatches == 20 && exhausted == 1);
     Selection selection{};
     for (auto bad : {"", "a,,b", ",a", "a,", "a,b,c,d,e", "a,a", "a b", "a*b"})
         check(!selection.parse(bad) && selection.index("a") < 0);

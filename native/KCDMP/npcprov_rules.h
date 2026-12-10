@@ -12,13 +12,24 @@
 namespace kcdmp::npcprov {
 class HostProbeBudget {
     std::atomic<unsigned> attempts{0};
+    std::atomic<unsigned> reported{0};
 public:
-    bool admit(unsigned selectedNames) {
-        if (selectedNames != 1) return false;
+    // Reserve before posting. A timeout after Main started cannot return its slot:
+    // that probe can still finish after the reader has replied.
+    template<class Dispatch, class Report>
+    bool dispatch(unsigned selectedNames, Dispatch run, Report report) {
+        const bool selected = selectedNames == 1;
         auto used = attempts.load(std::memory_order_relaxed);
-        while (used < 8) {
-            if (attempts.compare_exchange_weak(used, used + 1, std::memory_order_relaxed)) return true;
+        while (selected && used < 8) {
+            if (!attempts.compare_exchange_weak(used, used + 1, std::memory_order_relaxed)) continue;
+            bool started = false;
+            const bool ran = run(started);
+            if (!ran && !started) attempts.fetch_sub(1, std::memory_order_relaxed);
+            return ran;
         }
+        const unsigned bit = selected ? 2 : 1;
+        if (!(reported.fetch_or(bit, std::memory_order_relaxed) & bit))
+            report(selected ? "budget" : "selection");
         return false;
     }
 };
