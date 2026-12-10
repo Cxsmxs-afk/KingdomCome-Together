@@ -46,6 +46,7 @@ bool on();                                                          // mp_holder
 Holder set(uint32_t eid, const char* npc, Holder h, double now);
 bool handover(uint32_t eid, const char* npc, Holder h, double now, uint64_t binding = 0);
 Holder of(uint32_t eid);                                            // None: not a bound copy
+bool forget(uint32_t eid, uint64_t binding);
 bool forget(uint32_t eid);                                         // after an unbind, retain this frame's observed setter
 bool begin_drain(uint32_t eid, Holder holder, uint64_t binding = 0);                     // only a release may mutate the outgoing controller
 bool engine_stopped(uint32_t eid, Holder holder, uint64_t binding = 0);                   // engine evidence cannot retire an executing permit

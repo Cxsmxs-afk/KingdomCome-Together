@@ -162,6 +162,14 @@ public:
         return true;
     }
 
+    // Local retirement after a proven replacement. Never acknowledges an engine stop.
+    bool forget(uint32_t eid, uint64_t binding) {
+        if (!binding) return false;
+        const auto it = bodies_.find(eid);
+        if (it == bodies_.end() || it->second.binding != binding) return true;
+        return forget(eid);
+    }
+
     bool begin_drain(uint32_t eid, Holder holder, uint64_t binding = 0) {
         const auto it = bodies_.find(eid);
         if (it == bodies_.end() || it->second.binding != binding || it->second.holder != holder || !engine_request(holder)) return false;

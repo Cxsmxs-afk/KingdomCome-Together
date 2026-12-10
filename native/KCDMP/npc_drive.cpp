@@ -544,7 +544,12 @@ bool drop(std::unordered_map<std::string, Puppet>::iterator it, uint8_t reason, 
     if (it->second.superseded) {
         // Bind publication already excluded an active outgoing driver and
         // superseded its route. An EID-only cleanup here would address B.
-        rptimeline::forget(it->second.eid, it->second.playoutBinding);
+        const auto& body = it->second;
+        if (!holders::forget(body.eid, body.playoutBinding)) return false;
+        const auto playout = g_playoutByEid.find(body.eid);
+        if (playout != g_playoutByEid.end() && playout->second.binding == body.playoutBinding)
+            g_playoutByEid.erase(playout);
+        rptimeline::forget(body.eid, body.playoutBinding);
         g_bound.erase(it);
         return true;
     }
