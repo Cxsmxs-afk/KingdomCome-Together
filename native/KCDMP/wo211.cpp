@@ -4,6 +4,8 @@
 // WO-211: the 0.63.9 beta patch's native half (wo211.h).
 #include "wo211.h"
 #include "receipt_discovery.h"
+#include "reader_binding.h"
+#include "pipe_server.h"
 #include "wo211_rules.h"
 #include "wo208.h"
 #include "wo203.h"
@@ -155,8 +157,11 @@ uint8_t op(uint8_t opc, const uint8_t* body, size_t len, uint8_t* out, size_t ca
             char value[2]{};
             return GetEnvironmentVariableA("KCDMP_TEST_RECEIPT_DISCOVERY", value, sizeof value) == 1 && value[0] == '1';
         }();
-        if (offerReceipts && len > 1)
-            return receiptdiscovery::answer(body, len, out, cap, outLen) ? wo163::kROk : wo163::kRBadRequest;
+        if (offerReceipts && len > 1) {
+            static receiptdiscovery::Consent consent;
+            return consent.answer(readerbinding::hit.connection, pipe::observation_connection(), GetTickCount64(),
+                                  body, len, out, cap, outLen) ? wo163::kROk : wo163::kRBadRequest;
+        }
         if (offerReceipts && len == 1 && cap >= sizeof receiptdiscovery::offer) {
             // Preserve the normal text after a bounded capability prefix.
             constexpr size_t prefix = sizeof receiptdiscovery::offer - 1;

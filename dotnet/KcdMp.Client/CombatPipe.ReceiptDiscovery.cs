@@ -31,7 +31,7 @@ public sealed partial class CombatPipe
             bool agreed = await CheckReceiptStatusAsync(Current, async (body, ct) =>
                 (await SendAndAwaitAsync(Wo163, body, Wo163Reply, ct, exactSequence: true, requiredPipe: source.Pipe)).Body,
                 ReplyDeadline);
-            if (Current()) Console.WriteLine($"MP-RECEIPT discovery={(agreed ? "v1" : "unavailable")}");
+            if (Current()) Console.WriteLine($"MP-RECEIPT discovery={(agreed ? "v2" : "unavailable")}");
             return agreed;
         });
     }
@@ -46,12 +46,17 @@ public sealed partial class CombatPipe
             if (!current()) return false;
             var ad = await exchange([op], timeout.Token).WaitAsync(timeout.Token);
             if (!current() || ad is not [1, _, op, 0, ..] ||
-                !ad.AsSpan(4).StartsWith("w211 receipt_offer=1 w211 bits="u8)) return false;
-            byte[] challenge = [op, .. "RCP?"u8, 1, .. RandomNumberGenerator.GetBytes(16)];
+                !ad.AsSpan(4).StartsWith("w211 receipt_offer=2 w211 bits="u8)) return false;
+            byte[] challenge = [op, .. "RCP?"u8, 2, .. RandomNumberGenerator.GetBytes(16)];
             var ack = await exchange(challenge, timeout.Token).WaitAsync(timeout.Token);
-            return current() && !timeout.IsCancellationRequested && ack is { Length: 25 } &&
-                ack is [1, _, op, 0, ..] && ack.AsSpan(4, 5).SequenceEqual("RCP!\x01"u8) &&
-                ack.AsSpan(9).SequenceEqual(challenge.AsSpan(6));
+            if (!current() || timeout.IsCancellationRequested || !Matches(ack, (byte)'!')) return false;
+            challenge[4] = (byte)'C';
+            var accepted = await exchange(challenge, timeout.Token).WaitAsync(timeout.Token);
+            return current() && !timeout.IsCancellationRequested && Matches(accepted, (byte)'A');
+
+            bool Matches(byte[]? reply, byte stage) => reply is { Length: 25 } &&
+                reply is [1, _, op, 0, (byte)'R', (byte)'C', (byte)'P', _, 2, ..] &&
+                reply[7] == stage && reply.AsSpan(9).SequenceEqual(challenge.AsSpan(6));
         }
         catch (OperationCanceledException) { return false; }
         catch (IOException) { return false; }

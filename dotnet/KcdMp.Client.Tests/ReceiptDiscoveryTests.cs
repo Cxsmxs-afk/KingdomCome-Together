@@ -5,7 +5,9 @@ namespace KcdMp.Client.Tests;
 public sealed class ReceiptDiscoveryTests
 {
     [Theory]
-    [InlineData("both", true, 2)]
+    [InlineData("both", true, 3)]
+    [InlineData("discovery-v1", false, 1)]
+    [InlineData("replace-at-confirm", false, 3)]
     [InlineData("old-dll", false, 1)]
     [InlineData("dll-off", false, 1)]
     [InlineData("wrong-version", false, 2)]
@@ -23,13 +25,19 @@ public sealed class ReceiptDiscoveryTests
             if (request.Length == 1)
             {
                 if (mode == "replace-after-offer") current = false;
-                string ad = mode is "old-dll" or "dll-off" ? "w211 bits=0" : "w211 receipt_offer=1 w211 bits=0";
+                string ad = mode is "old-dll" or "dll-off" ? "w211 bits=0" : mode == "discovery-v1" ? "w211 receipt_offer=1 w211 bits=0" : "w211 receipt_offer=2 w211 bits=0";
                 return Task.FromResult<byte[]?>([1,0,144,0,..Encoding.ASCII.GetBytes(ad)]);
             }
             Assert.Equal(22, request.Length);
-            Assert.True(request.AsSpan(1,5).SequenceEqual("RCP?\x01"u8));
+            if (calls == 3)
+            {
+                Assert.True(request.AsSpan(1,5).SequenceEqual("RCPC\x02"u8));
+                if (mode == "replace-at-confirm") current=false;
+                return Task.FromResult<byte[]?>([1,2,144,0,.. "RCPA"u8,2,..request.AsSpan(6)]);
+            }
+            Assert.True(request.AsSpan(1,5).SequenceEqual("RCP?\x02"u8));
             if (mode == "replace-before-ack") current = false;
-            byte[] reply = [1,1,144,0,.. "RCP!"u8,1,..request.AsSpan(6)];
+            byte[] reply = [1,1,144,0,.. "RCP!"u8,2,..request.AsSpan(6)];
             if (mode == "wrong-version") reply[8]++;
             if (mode == "wrong-challenge") reply[9]++;
             return Task.FromResult<byte[]?>(reply);
