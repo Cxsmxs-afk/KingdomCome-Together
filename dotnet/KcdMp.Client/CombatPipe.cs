@@ -214,7 +214,6 @@ public sealed partial class CombatPipe : IAsyncDisposable
     /// <summary>WO-118: the DLL's native writer stopped a bound puppet on its own (reason, name).</summary>
     public Func<byte, string, Task>? OnNpcDropped { get; set; }
 
-    /// <summary>WO-118 Phase 5: a trace CSV was written (rows, path; rows 0 = nothing recorded).</summary>
     public Func<uint, string, Task>? OnNpcTraceDone { get; set; }
 
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -825,6 +824,7 @@ public sealed partial class CombatPipe : IAsyncDisposable
     public Task<PipeResult> NpcHostProbeAsync(string guid, ulong generation)
         => SendForResultAsync(0x08, Encoding.ASCII.GetBytes(FormattableString.Invariant($"!npcprov/{guid}/{generation}")), default);
 
+    /// <summary>WO-118 Phase 5: a trace CSV was written (rows, path; rows 0 = nothing recorded).</summary>
     public Task<PipeResult> NpcTraceAsync(string name, ushort seconds, CancellationToken ct = default)
         => SendForResultAsync(NpcTrace, NativeNpcCodec.BuildTrace(name, seconds), ct);
 

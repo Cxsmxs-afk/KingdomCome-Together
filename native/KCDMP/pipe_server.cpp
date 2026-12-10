@@ -2213,17 +2213,16 @@ void dispatch_frame(HANDLE h, uint64_t generation, const pipecontrol::Frame& inc
                     auto end = arg.data() + arg.size();
                     auto parsed = std::from_chars(arg.data(), end, world);
                     if (!world || parsed.ec != std::errc{} || parsed.ptr != end) { send_result(h, false, seq); break; }
+                    static npcprov::HostProbeBudget budget;
+                    if (!budget.admit(npcprov::selected().count)) {
+                        send_result(h, false, seq);
+                        break;
+                    }
                     bool ok = false;
                     const auto stamp = incoming.loadStamp;
                     const auto lifecycle = incoming.readerGeneration;
                     const bool ran = run_sync_bounded<bool>([=](bool& result) {
                         const auto& selection = npcprov::selected();
-                        static unsigned attempts = 0; // Main only
-                        if (selection.count != 1 || attempts >= 8) {
-                            logf("MP-NPCPROV host-probe-refused reason=selection-or-budget");
-                            return;
-                        }
-                        ++attempts;
                         auto current = [&] {
                             return g_connected && generation == g_connGen.load() && wo216::lifecycle_role() == 1 &&
                                 wo216::lifecycle_generation() == lifecycle &&

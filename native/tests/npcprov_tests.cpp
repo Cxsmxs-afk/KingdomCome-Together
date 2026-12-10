@@ -6,6 +6,11 @@ using namespace kcdmp::npcprov;
 int npcprov_tests(int* passed) {
     int failures = 0;
     auto check = [&](bool ok) { if (ok) ++*passed; else ++failures; };
+    HostProbeBudget budget;
+    check(!budget.admit(0));
+    check(!budget.admit(2));
+    for (int i = 0; i < 8; ++i) check(budget.admit(1));
+    check(!budget.admit(1));
     Selection selection{};
     for (auto bad : {"", "a,,b", ",a", "a,", "a,b,c,d,e", "a,a", "a b", "a*b"})
         check(!selection.parse(bad) && selection.index("a") < 0);

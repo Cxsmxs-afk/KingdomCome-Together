@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "load_sequence_rules.h"
+#include <atomic>
 #include <cstddef>
 #include <charconv>
 #include <cstdint>
@@ -9,6 +10,18 @@
 #include <string_view>
 
 namespace kcdmp::npcprov {
+class HostProbeBudget {
+    std::atomic<unsigned> attempts{0};
+public:
+    bool admit(unsigned selectedNames) {
+        if (selectedNames != 1) return false;
+        auto used = attempts.load(std::memory_order_relaxed);
+        while (used < 8) {
+            if (attempts.compare_exchange_weak(used, used + 1, std::memory_order_relaxed)) return true;
+        }
+        return false;
+    }
+};
 struct Selection {
     char names[4][64]{};
     unsigned count = 0;
