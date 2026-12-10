@@ -457,6 +457,10 @@ def up(cid, *, manual_confirm=False):
     bad = user_folder_refusal(cid)
     if bad:
         rig.say('NOT STARTING %s: %s' % (cid, bad)); rig.note('refused-real-saves', copy=cid, why=bad); return 1
+    problem = mirror.startup_shadow_problem(p['root'])
+    if problem:
+        rig.say('NOT STARTING:', problem)
+        return 1
     exe = os.path.join(p['root'], rig.EXE_REL)
     argv = [exe] + ([] if cid == 'A' else ['-multi_inst'])
     t0 = time.time()

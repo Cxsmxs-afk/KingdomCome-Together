@@ -15,6 +15,8 @@ if os.name != 'nt':
     ctypes.windll = types.SimpleNamespace(kernel32=Mock(), user32=Mock(), psapi=Mock())
     ctypes.WINFUNCTYPE = ctypes.CFUNCTYPE
 
+import mirror
+import zipfile
 import pair
 
 
@@ -164,6 +166,40 @@ class SoloLifecycleTests(unittest.TestCase):
             with self.subTest(tcp=tcp):
                 dll.write_bytes('|'.join(('Tcp:LoopbackOnly', tcp, 'HTTP loopback ready on {Url}.')).encode('utf-16-le'))
                 self.assertTrue(pair.loopback_supported(str(executable)))
+
+
+class StartupShadowTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.data = self.root / "Mods/kdcmp/Data"
+        self.loose = self.data / "Scripts/Startup/kdcmp.lua"
+        self.loose.parent.mkdir(parents=True)
+        with zipfile.ZipFile(self.data / "kdcmp.pak", "w") as pak:
+            pak.writestr("Scripts/Startup/kdcmp.lua", b"current")
+
+    def test_stale_shadow_refuses_host_launch(self):
+        self.loose.write_bytes(b"outdated")
+        with patch.object(pair, "solo_guard"), patch.object(pair, "plan", return_value={"root": str(self.root)}), \
+             patch.object(pair, "state", return_value={}), patch.object(pair, "user_folder_refusal", return_value=None), \
+             patch.object(pair.procs, "start", side_effect=AssertionError("reached process start")):
+            self.assertEqual(1, pair.up("A"))
+        self.assertEqual(b"outdated", self.loose.read_bytes())
+
+    def test_absent_or_identical_shadow_allowed(self):
+        self.assertIsNone(mirror.startup_shadow_problem(self.root))
+        self.loose.write_bytes(b"current")
+        self.assertIsNone(mirror.startup_shadow_problem(self.root))
+
+    def test_ambiguous_or_unreadable_pak_refused(self):
+        self.loose.write_bytes(b"current")
+        path = self.data / "kdcmp.pak"
+        with zipfile.ZipFile(path, "a") as pak:
+            pak.writestr("scripts/startup/kdcmp.lua", b"current")
+        self.assertTrue(mirror.startup_shadow_problem(self.root))
+        path.write_bytes(b"broken")
+        self.assertTrue(mirror.startup_shadow_problem(self.root))
 
 
 if __name__ == '__main__':

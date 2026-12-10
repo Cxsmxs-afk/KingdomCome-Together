@@ -19,7 +19,7 @@ KingdomCome2_B; a second instance gets "(1)" appended by the engine) and its own
     python tools/rig/mirror.py verify   [A|B|all]
     python tools/rig/mirror.py profile  [A|B|all]   seed the copies' own profiles (their user folders only)
 """
-import json, os, re, shutil, sys
+import hashlib, json, os, re, shutil, sys, zipfile
 
 INSTALL = os.environ.get('KCD2MP_INSTALL', r'D:\SteamLibrary\steamapps\common\KCD2Mod')
 LINKED = ('Data', 'Localization', 'Engine', 'Bin')
@@ -153,14 +153,37 @@ def create(cid):
     return linked
 
 
+def startup_shadow_problem(root):
+    """Compare a loose startup override to the installed mirror PAK before launch."""
+    data = os.path.join(root, 'Mods', 'kdcmp', 'Data')
+    member = 'Scripts/Startup/kdcmp.lua'
+    try:
+        try:
+            loose = open(os.path.join(data, *member.split('/')), 'rb')
+        except FileNotFoundError:
+            return None
+        with loose, zipfile.ZipFile(os.path.join(data, 'kdcmp.pak')) as pak:
+            entries = [entry for entry in pak.infolist()
+                       if entry.filename.replace(chr(92), '/').casefold() == member.casefold()]
+            if len(entries) != 1:
+                return 'startup Lua missing or ambiguous in mirror PAK'
+            with pak.open(entries[0]) as packed:
+                if hashlib.file_digest(loose, 'sha256').digest() != hashlib.file_digest(packed, 'sha256').digest():
+                    return 'loose startup Lua differs from mirror PAK'
+    except (OSError, RuntimeError, zipfile.BadZipFile, EOFError) as exc:
+        return 'cannot verify mirror startup Lua: ' + type(exc).__name__
+    return None
+
+
 def verify(cid):
     """Every linked file still one file with the install's, unchanged since creation; no file added under a linked folder
     of either root. Returns a list of problems (empty = pass)."""
     b = COPIES[cid]['root']
     p = os.path.join(b, LIST)
-    if not os.path.exists(p): return []   # never created: nothing linked
+    shadow = startup_shadow_problem(b)
+    if not os.path.exists(p): return [shadow] if shadow else []
     with open(p, encoding='utf-8') as f: lst = json.load(f)
-    bad = []
+    bad = [shadow] if shadow else []
     for rel, st in lst.items():
         pa, pb = os.path.join(INSTALL, rel), os.path.join(b, rel)
         if not os.path.exists(pa) or not os.path.exists(pb): bad.append('missing ' + rel); continue

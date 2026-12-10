@@ -222,6 +222,10 @@ def restore_profile_a():
 def up_a():
     st = load_state()
     if procs.matches(st.get('a')): say('copy A already up', st['a']['pid']); return 0
+    problem = mirror.startup_shadow_problem(mirror.ROOT_A)
+    if problem:
+        say('NOT STARTING:', problem)
+        return 1
     exe = os.path.join(mirror.ROOT_A, EXE_REL)
     argv = [exe] + (A_WINDOWED if os.environ.get('KCDMP_RIG_A_WINDOWED', '1') == '1' else [])
     keep_profile_a()
