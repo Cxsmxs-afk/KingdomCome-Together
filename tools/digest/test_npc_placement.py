@@ -15,6 +15,8 @@ class PlacementCliTests(unittest.TestCase):
         entity = f'<Entity Name="Test_A" EntityClass="NPC" EntityId="42" EntityGuid="{guid}" EditorLayer="test"/>'
         cases = [
             ("unique", soul, entity, True),
+            ("case-shadow", soul, entity + entity.replace("Test_A", "test_a").replace(guid, "12345678-90ab-cdee"), False),
+            ("guid-shadow", soul, entity + entity.replace("Test_A", "Other").replace(guid, guid.upper()), False),
             ("same-name-wrong-guid", soul, entity.replace(guid, "12345678-90ab-cdee"), False),
             ("same-guid-wrong-name", soul, entity.replace("Test_A", "Other"), False),
             ("duplicate-guid", soul, entity + entity.replace("Test_A", "Other"), False),
@@ -38,6 +40,29 @@ class PlacementCliTests(unittest.TestCase):
                     self.assertEqual(report["scope"], "static-placement-only")
                     self.assertEqual(report["live_binding"], "unverified")
                     self.assertEqual(report.get("entity_guid"), guid if success else None)
+
+    def test_other_authored_layer(self):
+        with tempfile.TemporaryDirectory() as temp:
+            level = Path(temp)
+            layers = level / "Layers"
+            layers.mkdir()
+            layer = layers / "a.lyr"
+            guid = "12345678-90ab-cdef"
+            row = f"<Soul><Name>Test_A</Name><EntityGuid>{guid}</EntityGuid></Soul>"
+            layer.write_text(row)
+            pak = level / "level.pak"
+            with zipfile.ZipFile(pak, "w") as archive:
+                archive.writestr("objects_mission0.xml", f'<Entity Name="Test_A" EntityGuid="{guid}"/>')
+            nested = layers / "village"
+            nested.mkdir()
+            for other, success in [(row.replace("Test_A", "Other").replace(guid, "12345678-90ab-cdee"), True),
+                                   (row.replace("Test_A", "test_a").replace(guid, "12345678-90ab-cdee"), False),
+                                   (row.replace("Test_A", "Other").replace(guid, guid.upper()), False)]:
+                (nested / "B.LYR").write_text(other)
+                run = subprocess.run([sys.executable, Path(__file__).with_name("npc_placement.py"),
+                                      layer, pak, "Test_A"], capture_output=True, text=True)
+                self.assertEqual(run.returncode == 0, success)
+                self.assertEqual(json.loads(run.stdout)["layer_scope"], "level-layers")
 
     def test_solo_host_reload(self):
         from test_npc_provenance import log

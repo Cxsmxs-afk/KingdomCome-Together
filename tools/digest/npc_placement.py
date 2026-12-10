@@ -2,6 +2,7 @@
 """Check one authored Soul against objects_mission0.xml in the supplied level.pak."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
@@ -17,7 +18,8 @@ class Invalid(ValueError):
 
 class Rows:
     """Stream XML, retaining only the current Soul or Entity start attributes."""
-    def __init__(self, name, guid=None):
+    def __init__(self, name, guid=None, *, mission=False):
+        self.mission = mission
         self.name = name
         self.guid = guid
         self.tree = None
@@ -31,13 +33,13 @@ class Rows:
         self.depth += 1
         if self.depth > 128:
             raise Invalid("xml-depth-limit")
-        if self.guid is not None:
+        if self.mission:
             if tag == "Entity":
-                named = attrs.get("Name") == self.name
-                ref = attrs.get("EntityGuid") == self.guid
+                named = attrs.get("Name", "").casefold() == self.name.casefold()
+                ref = attrs.get("EntityGuid", "").lower() == self.guid.lower()
                 self.names += named
                 self.refs += ref
-                self.matches += named and ref
+                self.matches += attrs.get("Name") == self.name and ref
             return
         if tag == "Soul":
             if self.tree is not None:
@@ -59,12 +61,15 @@ class Rows:
             self.tree.close()
             self.tree = None
             names = row.findall("Name")
-            if any(item.text == self.name for item in names):
+            refs = row.findall("EntityGuid")
+            if self.guid:
+                self.refs += sum((item.text or "").lower() == self.guid.lower() for item in refs)
+            if any((item.text or "").casefold() == self.name.casefold() for item in names):
                 self.names += 1
-                refs = row.findall("EntityGuid")
                 if len(names) != 1 or len(names[0]) or len(refs) != 1 or len(refs[0]):
                     raise Invalid("ambiguous-soul-fields")
-                self.selected = refs[0].text
+                if names[0].text == self.name:
+                    self.selected = refs[0].text
 
 
 def scan(stream, rows, limit):
@@ -77,7 +82,27 @@ def scan(stream, rows, limit):
     parser.close()
 
 
-def verify(layer, pak, name):
+def layer_inventory(layer, pak):
+    root = next((p for p in layer.resolve().parents if p.name.casefold() == "layers"), None)
+    if root is None:
+        return "single-layer", [layer]
+    if root.parent != pak.resolve().parent:
+        raise Invalid("different-level-roots")
+
+    def fail(error):
+        raise error
+
+    files = []
+    for directory, dirs, names in os.walk(root, onerror=fail):
+        if any((Path(directory) / d).is_symlink() for d in dirs):
+            raise Invalid("linked-layer-directory")
+        files.extend(Path(directory) / n for n in names if n.lower().endswith(".lyr"))
+    if layer.resolve() not in files:
+        raise Invalid("layer-outside-inventory")
+    return "level-layers", files
+
+
+def verify(layer, pak, name, inventory):
     souls = Rows(name)
     with layer.open("rb") as stream:
         scan(stream, souls, 8 << 20)
@@ -86,7 +111,13 @@ def verify(layer, pak, name):
     guid = souls.selected or ""
     if not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}", guid) or int(guid.replace("-", ""), 16) == 0:
         raise Invalid("invalid-entity-guid")
-    objects = Rows(name, guid)
+    authored = Rows(name, guid)
+    for item in inventory:
+        with item.open("rb") as stream:
+            scan(stream, authored, 8 << 20)
+    if (authored.names, authored.refs) != (1, 1):
+        raise Invalid("layer-placement-not-unique")
+    objects = Rows(name, guid, mission=True)
     with zipfile.ZipFile(pak) as archive:
         members = [i for i in archive.infolist() if i.filename.lower() == "objects_mission0.xml"]
         if len(members) != 1:
@@ -152,7 +183,9 @@ def main():
         parser.error("--host-log and --host-lines must be supplied together")
     result = {"scope": "static-placement-only", "live_binding": "unverified"}
     try:
-        result["entity_guid"] = verify(args.layer, args.pak, args.name)
+        result["layer_scope"], inventory = layer_inventory(args.layer, args.pak)
+        result["layers_checked"] = len(inventory)
+        result["entity_guid"] = verify(args.layer, args.pak, args.name, inventory)
         if args.host_log is not None:
             result["scope"] = "solo-host-body-observation"
             result["host_observation"] = compare_host(args.host_log, args.host_lines, args.name, result["entity_guid"],
