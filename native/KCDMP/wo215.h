@@ -30,7 +30,11 @@ bool on(uint32_t bit);   // the agent's word, less the bench twin's
 bool route_armed();      // A.0's request was found on this build (and has not faulted)
 
 // ---- A: one bound body, one frame (main thread; npc_drive.cpp's writer asks before it writes) ----
+bool publish_route_binding(uint32_t eid, uint64_t binding);
+void forget_route_binding(uint32_t eid, uint64_t binding);
+
 struct RouteIn {
+    uint64_t binding = 0;
     uint32_t eid = 0;
     void* ent = nullptr;
     const char* name = nullptr;
@@ -52,7 +56,8 @@ enum class Verdict : uint8_t { Writer = 0, Routed = 1, Correct = 2, Draining = 3
 struct RouteOut { Verdict v = Verdict::Writer; wo215rules::WriterWhy why = wo215rules::WriterWhy::Off; };
 RouteOut route_frame(const RouteIn& in);
 // False while the AI thread still has a queued/live request or owes its stop confirmation. Main thread.
-bool route_release(uint32_t eid, const char* why);
+bool route_pending(uint32_t eid, uint64_t binding);
+bool route_release(uint32_t eid, const char* why, uint64_t binding = 0);
 // motion.cpp: the engine's own movement drives this body's gait (our pseudo-speed and velocity stay off it). Main thread.
 bool routed(uint32_t eid);
 // wo208.cpp: the copy's walk start and stop come from its own movement system (the owner never installs them). Main thread.

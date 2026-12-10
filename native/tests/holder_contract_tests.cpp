@@ -31,6 +31,50 @@ bool write_once(Table& table, uint32_t eid, Holder owner, const char* path, Clai
 
 int holder_contract_tests(int* passed) {
     int pass = 0, fail = 0;
+    {
+        Table t;
+        t.synchronize(kSession, 1);
+        constexpr uint64_t a = 11, b = 12;
+        HCHECK(t.select(kBody, Holder::Route, 1, a).selected);
+        auto call = t.acquire(kBody, Holder::Route, "movement", Claim::Held, a);
+        HCHECK(call && t.wrote(kBody, Holder::Route, "movement", call));
+        HCHECK(!t.supersede_route(kBody, a, true));
+        HCHECK(!t.engine_stopped(kBody, Holder::Route, a));
+        HCHECK(t.select(kOther, Holder::Writer, 1).selected);
+        t.finish(kBody, call);
+        HCHECK(!t.select(kBody, Holder::Route, 1, b).selected);
+        HCHECK(t.supersede_route(kBody, a, true));
+        HCHECK(t.select(kBody, Holder::Writer, 1).selected);
+        HCHECK(t.select(kBody, Holder::Route, 1, b).selected);
+        call = t.acquire(kBody, Holder::Route, "movement", Claim::Held, b);
+        HCHECK(call && t.wrote(kBody, Holder::Route, "movement", call));
+        t.finish(kBody, call);
+        HCHECK(!t.engine_stopped(kBody, Holder::Route, a));
+        HCHECK(!t.engine_stopped(kBody, Holder::Route));
+        HCHECK(t.supersede_route(kBody, a, true));
+        HCHECK(!t.select(kBody, Holder::Writer, 2).selected);
+        HCHECK(!t.acquire(kBody, Holder::Route, "movement", Claim::Release, a));
+        HCHECK(t.engine_stopped(kBody, Holder::Route, b));
+        HCHECK(t.select(kBody, Holder::Writer, 2).selected);
+    }
+    {
+        Table t;
+        t.synchronize(kSession, 1);
+        HCHECK(t.select(kBody, Holder::Driver, 0, 51).selected);
+        auto permit = t.acquire(kBody, Holder::Driver, "controller", Claim::Held, 51);
+        HCHECK(permit && t.wrote(kBody, Holder::Driver, "controller", permit));
+        t.finish(kBody, permit);
+        HCHECK(!t.select(kBody, Holder::Driver, 1, 52).selected);
+        HCHECK(!t.supersede_route(kBody, 51, false));
+        HCHECK(!t.begin_drain(kBody, Holder::Driver, 52));
+        HCHECK(t.begin_drain(kBody, Holder::Driver, 51));
+        HCHECK(t.engine_stopped(kBody, Holder::Driver, 51));
+        HCHECK(t.supersede_route(kBody, 51, false));
+        HCHECK(t.select(kBody, Holder::Driver, 2, 52).selected);
+        HCHECK(!t.engine_stopped(kBody, Holder::Driver, 51));
+        HCHECK(!t.begin_drain(kBody, Holder::Driver, 51));
+        HCHECK(t.acquire(kBody, Holder::Driver, "controller", Claim::Held, 52));
+    }
     Claims claims;
     HCHECK(decide(claims) == Holder::Writer);
     claims.activity = true;

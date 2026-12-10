@@ -1,0 +1,65 @@
+// Offline double for the engine task table used by the production AI callback.
+#include <atomic>
+#include <cstdio>
+#include <mutex>
+#include <unordered_map>
+#include "holder_rules.h"
+#include "wo215_rules.h"
+using namespace kcdmp::wo215rules;
+using Holder = kcdmp::holders::Holder;
+namespace holders {
+kcdmp::holders::Table table;
+bool engine_stopped(uint32_t eid, Holder h, uint64_t binding) {
+    return table.engine_stopped(eid,h,binding);
+}
+bool forget(uint32_t eid) { return table.forget(eid); }
+}
+struct Lease { uint32_t seq; Holder owner; bool stopping; uint64_t binding; };
+std::mutex g_ordMu;
+std::unordered_map<uint32_t,Lease> g_leases;
+@RESERVATIONS@
+@RETIRE@
+@LIVE@
+std::unordered_map<uint32_t,LiveOrder> g_ourId;
+std::unordered_map<uint32_t,double> g_ended;
+std::atomic<unsigned> c_endedSeen{0};
+struct { bool capArmed = true; } g_api;
+std::atomic<bool> g_armed{true};
+namespace loadsequence {
+enum class Access { Live };
+uint64_t current = 4;
+bool allows(uint64_t stamp, Access) { return stamp == current; }
+}
+int body, task, reads;
+void* task_manager() { return &task; }
+void tasks_by_wuid(void*,std::unordered_map<uint64_t,void*>* tasks) { (*tasks)[22] = &task; }
+void* npc_of(uint32_t) { ++reads; return &body; }
+constexpr int kNpcWuid=0,kTaskId=1;
+bool rd(void*,int,uint64_t* w) { *w=22; return true; }
+bool rd(void*,int,uint32_t* id) { *id=kNoRequest; return true; }
+@ENDED@
+int main() {
+    constexpr uint32_t eid=42;
+    constexpr uint64_t a=1,b=2;
+    holders::table.synchronize({1,1},1);
+    if (!holders::table.select(eid,Holder::Route,0,b).selected) return 2;
+    auto permit=holders::table.acquire(eid,Holder::Route,"task",kcdmp::holders::Claim::Held,b);
+    if (!permit || !holders::table.wrote(eid,Holder::Route,"task",permit)) return 2;
+    holders::table.finish(eid,permit);
+    g_routeBindings[eid]={b,false};
+    g_leases[eid]={12,Holder::Route,false,b};
+    g_ourId[eid]={8,11,&body,Holder::Route,a,&body,4,22};
+    ended_ai(1);
+    bool stale=g_ourId.empty() && reads==0 && !c_endedSeen && g_ended.empty() &&
+        g_leases.at(eid).binding==b && !holders::table.select(eid,Holder::Writer,1).selected;
+    g_ourId[eid]={9,12,&body,Holder::Route,b,&body,3,22};
+    ended_ai(2);
+    bool staleLoad=g_ourId.count(eid) && g_leases.count(eid) && g_ended.empty();
+    g_ourId.at(eid).loadStamp=4;
+    ended_ai(3);
+    ended_ai(4);
+    bool current=g_ourId.empty() && g_leases.empty() && c_endedSeen==1 &&
+        g_ended.count(eid) && holders::table.select(eid,Holder::Writer,2).selected;
+    std::printf("ended_ai late-A=%d stale-load=%d own-terminal-once=%d\n",stale,staleLoad,current);
+    return !(stale && staleLoad && current);
+}

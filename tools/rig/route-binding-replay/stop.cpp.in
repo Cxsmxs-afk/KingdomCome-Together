@@ -1,0 +1,63 @@
+
+#include <unordered_map>
+#include <cstdio>
+#include <cstdint>
+#include <mutex>
+#include <stdexcept>
+std::mutex g_ordMu; struct TestLease {int seq; uint64_t binding;}; std::unordered_map<int,TestLease> g_leases;
+#include "holder_rules.h"
+std::unordered_map<int,double> g_ended;
+namespace holders { kcdmp::holders::Table table; bool supersede_route(unsigned id,uint64_t b){return table.supersede_route(id,b,false);} }
+@RESERVATIONS@@PUBLICATION@
+enum class Holder { Route };
+struct Order {int kind=1,seq=3; Holder owner=Holder::Route; bool verifyingStop=false; unsigned long long binding=1;};
+struct Live {void* ent; int id; unsigned long long binding; void* npc=nullptr; uint64_t loadStamp=4,wuid=22;};
+std::unordered_map<int,Live> g_ourId;
+int cancels,retries,retired; bool confirmed,checkFlight,fault,busyBind,otherBind;
+enum class StopResult { Gone, Stopped };
+StopResult cancel_request(void*,int,bool,bool){++cancels;if(checkFlight){busyBind=!publish_route_binding(1,2); otherBind=publish_route_binding(2,8);} if(fault)throw std::runtime_error("injected");return confirmed?StopResult::Gone:StopResult::Stopped;}
+namespace holders { enum class Claim { Release }; struct P{operator bool(){return true;}void wrote(){}}; P may_place(int,Holder,const char*,Claim,uint64_t){return {};}}
+bool retire_lease(int,int,Holder,uint64_t){++retired;return true;}
+void retry_stop(int,const Order&){++retries;}
+bool stop_order(int){return true;}
+namespace loadsequence { enum class Access { Live }; bool allows(uint64_t s, Access){return s==4;} }
+constexpr int kNpcWuid=16;
+uint64_t observedWuid=22;
+bool rd(void*,int,uint64_t* out){ *out=observedWuid; return true;}
+void run(Order o,void* ent){int eid=1;void* npc=ent;const char* kPath="";const int kOrdStopPlain=7;do{
+@STOP@
+}while(false);}
+bool refresh_keeps_active_route() {
+    constexpr int eid = 17;
+    auto& t = holders::table;
+    using K = kcdmp::holders::Holder;
+    using C = kcdmp::holders::Claim;
+    t.synchronize({1,1},1);
+    if (!publish_route_binding(eid,21) || !t.select(eid,K::Route,0,21).selected) return false;
+    auto permit = t.acquire(eid,K::Route,"movement",C::Held,21);
+    if (!permit || !t.wrote(eid,K::Route,"movement",permit)) return false;
+    t.finish(eid,permit);
+    g_leases[eid] = {4,21};
+    if (publish_route_binding(eid,22) || t.select(eid,K::Writer,1).selected) return false;
+    if (!t.engine_stopped(eid,K::Route,21)) return false;
+    g_leases.erase(eid);
+    return publish_route_binding(eid,22) && t.select(eid,K::Writer,2).selected;
+}
+
+int main(){bool refresh=refresh_keeps_active_route();printf("active refresh blocks writer until done=%d\n",refresh);int body; Order a; publish_route_binding(1,1); g_ourId[1]={&body,9,2,&body};run(a,&body);
+bool safe=cancels==0 && retired==0 && retries==0 && g_ourId.count(1);
+printf("replacement: cancel=%d retire=%d retry=%d live=%zu\n",cancels,retired,retries,g_ourId.size());
+cancels=retries=retired=0;
+// New Puppet B has bound this same address; the AI still records A until it consumes the next order.
+publish_route_binding(1,2);g_leases[1]={3,1};g_ourId[1]={&body,9,1,&body};run(a,&body);
+bool beforeInstall=cancels==0 && !retries && !retired && !g_ourId.count(1) && !g_leases.count(1);
+printf("replacement before AI install: cancel=%d retry=%d\n",cancels,retries);
+cancels=retries=retired=0;publish_route_binding(1,3);a.binding=3;g_ourId[1]={&body,9,3,&body};checkFlight=true;run(a,&body);
+bool busy=cancels==1 && retries==1 && retired==0 && g_ourId.count(1);
+confirmed=true;a.verifyingStop=true;run(a,&body);bool done=cancels==2 && retired==1 && g_ourId.empty();
+printf("own busy=%d done=%d\n",busy,done);g_ourId[1]={&body,9,3,&body};fault=true;try{run(a,&body);}catch(const std::runtime_error&){} bool recovered=publish_route_binding(1,4);printf("bind_busy=%d independent=%d after_fault=%d\n",busyBind,otherBind,recovered);fault=false;checkFlight=false;confirmed=false;cancels=retries=retired=0;
+a.binding=4; g_ourId[1]={&body,9,4,&body,4,22};observedWuid=23;
+run(a,&body);
+bool recycled=cancels==0 && retries==1 && retired==0;
+printf("same address, new engine WUID: withheld=%d\n",recycled);
+return !(recycled&&refresh&&safe&&beforeInstall&&busy&&done&&busyBind&&otherBind&&recovered);}

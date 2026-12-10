@@ -6,6 +6,10 @@ import subprocess
 import tempfile
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--published-bind", action="store_true", help="Model a successor accepted by the mod before cleanup")
+    published = parser.parse_args().published_bind
     here = Path(__file__).resolve().parent
     native = here.parents[2] / "native" / "KCDMP"
     source = (native / "npc_drive.cpp").read_text()
@@ -19,9 +23,9 @@ def main():
         "@SILENCE@": between("        const double silentS = sIt", "        if (oneBind && silentS"),
         "@ENTITY@": between("        void* e = engine::entity_by_id(p.eid);", "        const Stream& s = sIt", source.index("        const double silentS = sIt")),
         "@REBIND@": between("    const auto existing = g_bound.find(key);", "    Puppet& p = g_bound[key];", source.index("uint8_t bind_main(")),
-        "@LOAD@": between("            rptimeline::forget(body.eid);", "    if (!loadsequence::allowed(loadStamp", source.index("    if (previousLoadStamp != loadStamp)")),
+        "@LOAD@": between("            if (body.superseded) continue;", "    if (!loadsequence::allowed(loadStamp", source.index("    if (previousLoadStamp != loadStamp)")),
         "@PLAYOUT_STORE@": between("        g_playoutByEid[p.eid] =", "        float pose[4];"),
-        "@DROP@": between("bool stop_movement(", "// WO-110 R6"),
+        "@DROP@": between("void supersede_previous_rows(", "// WO-110 R6"),
         "@RETRY@": between("    for (auto it = g_bound.begin();", "    const uint64_t loadStamp", source.index("void tick()")),
     }
     code = (here / "replay.cpp.in").read_text()
@@ -35,7 +39,7 @@ def main():
                        input=code, text=True, check=True)
         failed = False
         for case in ("own", "disconnect", "missing-stream", "stale-stream", "entity-gone", "rebind", "load-drain"):
-            result = subprocess.run([exe, case]).returncode
+            result = subprocess.run([exe, case, "published" if published else "engine-only"]).returncode
             if result not in (0, 1):
                 raise ValueError(f"{case} replay failed with status {result}")
             failed |= result == 1

@@ -44,11 +44,12 @@ bool on();                                                          // mp_holder
 // Publish a deliberate handover after the previous engine request has ended.
 // A reservation already executing for this body blocks the next owner.
 Holder set(uint32_t eid, const char* npc, Holder h, double now);
-bool handover(uint32_t eid, const char* npc, Holder h, double now);
+bool handover(uint32_t eid, const char* npc, Holder h, double now, uint64_t binding = 0);
 Holder of(uint32_t eid);                                            // None: not a bound copy
 bool forget(uint32_t eid);                                         // after an unbind, retain this frame's observed setter
-bool begin_drain(uint32_t eid, Holder holder);                     // only a release may mutate the outgoing controller
-bool engine_stopped(uint32_t eid, Holder holder);                   // engine evidence cannot retire an executing permit
+bool begin_drain(uint32_t eid, Holder holder, uint64_t binding = 0);                     // only a release may mutate the outgoing controller
+bool engine_stopped(uint32_t eid, Holder holder, uint64_t binding = 0);                   // engine evidence cannot retire an executing permit
+bool supersede_route(uint32_t eid, uint64_t binding);
 OwnerStats owner_stats();
 
 class [[nodiscard]] Permit {
@@ -60,7 +61,7 @@ class [[nodiscard]] Permit {
 
     Permit(uint32_t eid, Holder holder, const char* path, uint64_t lease)
         : eid_(eid), holder_(holder), path_(path), lease_(lease) {}
-    friend Permit may_place(uint32_t, Holder, const char*, Claim);
+    friend Permit may_place(uint32_t, Holder, const char*, Claim, uint64_t);
 
 public:
     Permit(const Permit&) = delete;
@@ -78,6 +79,6 @@ public:
 // static string identifying the actual path. Claim::Held requires a published
 // owner, for asynchronous/persistent movement requests. Holds are scoped
 // across the call, including timeout or reentrant engine callbacks.
-Permit may_place(uint32_t eid, Holder who, const char* path, Claim claim = Claim::Available);
+Permit may_place(uint32_t eid, Holder who, const char* path, Claim claim = Claim::Available, uint64_t binding = 0);
 
 } // namespace kcdmp::holders

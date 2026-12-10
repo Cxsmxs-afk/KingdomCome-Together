@@ -544,6 +544,7 @@ size_t tasks_by_wuid(void* mgr, std::unordered_map<uint64_t, void*>* out);
 std::atomic<uint32_t> c_planCancels{0};
 enum : uint8_t { kOutQueued = 1, kOutRefused = 2, kOutNoNpc = 3 };
 struct Order {
+    uint64_t binding = 0;
     uint8_t kind = 0;
     float target[3]{};
     int speed = 1;
@@ -556,8 +557,8 @@ struct Order {
     bool verifyingStop = false;
 };
 struct Outcome { uint32_t seq = 0; uint32_t id = kNoRequest; uint8_t what = 0; };
-struct Lease { uint32_t seq = 0; Holder owner = Holder::None; bool stopping = false; };
-struct LiveOrder { uint32_t id = kNoRequest, seq = 0; void* ent = nullptr; Holder owner = Holder::None; };
+struct Lease { uint32_t seq = 0; Holder owner = Holder::None; bool stopping = false; uint64_t binding = 0; };
+struct LiveOrder { uint32_t id = kNoRequest, seq = 0; void* ent = nullptr; Holder owner = Holder::None; uint64_t binding = 0; void* npc = nullptr; uint64_t loadStamp = 0, wuid = 0; };
 std::mutex g_ordMu;                                // protects messages and leases (never held across an engine call)
 std::unordered_map<uint32_t, Order> g_orders;      // eid -> the newest order not yet carried out
 std::unordered_map<uint32_t, Outcome> g_outcomes;  // eid -> the outcome of the newest order carried out (a request's, not a cancel's)
@@ -565,6 +566,33 @@ std::unordered_map<uint32_t, Lease> g_leases;      // queued, active or stopping
 std::atomic<bool> g_ordersPending{false};
 std::atomic<uint32_t> g_ordSeq{0}, c_aiTicks{0}, c_drained{0}, c_noNpcAi{0};
 std::unordered_map<uint32_t, LiveOrder> g_ourId;   // the last accepted request (AI update's thread only)
+
+// g_ordMu serializes publication with call admission, never with engine execution.
+struct RouteBindingSlot { uint64_t generation = 0; bool inCall = false; };
+std::unordered_map<uint32_t, RouteBindingSlot> g_routeBindings;
+
+class RouteCall {
+    uint32_t eid_;
+    uint64_t generation_;
+    bool entered_ = false;
+public:
+    RouteCall(uint32_t eid, uint64_t generation) : eid_(eid), generation_(generation) {
+        if (!generation) return;
+        std::lock_guard<std::mutex> lock(g_ordMu);
+        auto slot = g_routeBindings.find(eid);
+        if (slot != g_routeBindings.end() && slot->second.generation == generation && !slot->second.inCall)
+            entered_ = slot->second.inCall = true;
+    }
+    RouteCall(const RouteCall&) = delete;
+    bool allowed() const { return !generation_ || entered_; }
+    ~RouteCall() {
+        if (!entered_) return;
+        std::lock_guard<std::mutex> lock(g_ordMu);
+        auto slot = g_routeBindings.find(eid_);
+        if (slot != g_routeBindings.end() && slot->second.generation == generation_)
+            slot->second.inCall = false;
+    }
+};
 
 bool stop_order(uint8_t kind) { return kind == kOrdCancel || kind == kOrdStopPlain; }
 
@@ -577,29 +605,34 @@ uint32_t submit_order(uint32_t eid, Order& o) {
     }
     const double now = now_s();
     std::lock_guard<std::mutex> l(g_ordMu);
+    if (o.binding) {
+        const auto slot = g_routeBindings.find(eid);
+        if (slot == g_routeBindings.end() || slot->second.generation != o.binding) return 0;
+    }
     auto lease = g_leases.find(eid);
     o.seq = g_ordSeq.fetch_add(1, std::memory_order_relaxed) + 1;
     if (!o.seq) o.seq = g_ordSeq.fetch_add(1, std::memory_order_relaxed) + 1;
     if (o.kind == kOrdCancelAny) {
         if (lease != g_leases.end()) return 0;
     } else if (stop_order(o.kind)) {
-        if (lease == g_leases.end() || lease->second.owner != o.owner) return 0;
+        if (lease == g_leases.end() || lease->second.owner != o.owner || lease->second.binding != o.binding) return 0;
         if (lease->second.stopping) return lease->second.seq;
-        lease->second = {o.seq, o.owner, true};
+        lease->second = {o.seq, o.owner, true, o.binding};
     } else {
-        if (lease != g_leases.end() && (lease->second.owner != o.owner || lease->second.stopping)) return 0;
+        if (lease != g_leases.end() && (lease->second.owner != o.owner || lease->second.binding != o.binding || lease->second.stopping)) return 0;
         const Holder current = holders::of(eid);
         if (current != Holder::None && current != Holder::Writer && current != o.owner) return 0;
-        if (!holders::handover(eid, nullptr, o.owner, now)) return 0;
-        g_leases[eid] = {o.seq, o.owner, false};
+        if (!holders::handover(eid, nullptr, o.owner, now, o.binding)) return 0;
+        g_leases[eid] = {o.seq, o.owner, false, o.binding};
     }
     g_orders[eid] = o;
     g_ordersPending.store(true, std::memory_order_release);
     return o.seq;
 }
 
-uint32_t post_order(uint32_t eid, uint8_t kind, const float target[3], int speed, float yaw, Holder owner = Holder::Route) {
+uint32_t post_order(uint32_t eid, uint8_t kind, const float target[3], int speed, float yaw, Holder owner = Holder::Route, uint64_t binding = 0) {
     Order o;
+    o.binding = binding;
     o.kind = kind;
     if (target) std::memcpy(o.target, target, 12);
     o.speed = speed;
@@ -614,13 +647,15 @@ bool lease_current(uint32_t eid, uint32_t seq) {
     return it != g_leases.end() && it->second.seq == seq;
 }
 
-void retire_lease(uint32_t eid, uint32_t seq, Holder owner) {
+bool retire_lease(uint32_t eid, uint32_t seq, Holder owner, uint64_t binding) {
     std::lock_guard<std::mutex> l(g_ordMu);
     auto it = g_leases.find(eid);
-    if (it != g_leases.end() && it->second.seq == seq) {
-        if (holders::engine_stopped(eid, owner) && owner == Holder::Escort) holders::forget(eid);
-        g_leases.erase(it);
-    }
+    if (it == g_leases.end() || it->second.seq != seq || it->second.binding != binding) return false;
+    const bool stopped = holders::engine_stopped(eid, owner, binding);
+    if (binding && !stopped) return false;
+    if (stopped && owner == Holder::Escort) holders::forget(eid);
+    g_leases.erase(it);
+    return true;
 }
 
 bool motion_pending(uint32_t eid, Holder owner) {
@@ -689,10 +724,31 @@ void ai_drain() {
         void* ent = engine::entity_by_id(eid);
         void* npc = ent ? npc_of(eid) : nullptr;
         if (stop_order(o.kind)) {
+            RouteCall call(eid, o.binding);
             auto live = g_ourId.find(eid);
+            if (!call.allowed()) {
+                std::lock_guard<std::mutex> lock(g_ordMu);
+                auto lease = g_leases.find(eid);
+                if (lease != g_leases.end() && lease->second.seq == o.seq && lease->second.binding == o.binding)
+                    g_leases.erase(lease);
+                if (live != g_ourId.end() && live->second.binding == o.binding)
+                    g_ourId.erase(live);
+                continue;
+            }
+            if (o.binding && live != g_ourId.end() && live->second.binding != o.binding) continue;
+            if (o.binding && live != g_ourId.end()) {
+                const auto& own = live->second;
+                uint64_t wuid = 0;
+                if (!ent || ent != own.ent || !npc || npc != own.npc || !own.wuid ||
+                    !rd(npc, kNpcWuid, &wuid) || wuid != own.wuid ||
+                    !loadsequence::allows(own.loadStamp, loadsequence::Access::Live)) {
+                    retry_stop(eid, o);
+                    continue;
+                }
+            }
             bool stopped = live == g_ourId.end() || !ent || ent != live->second.ent;
             if (!stopped && npc) {
-                auto permit = holders::may_place(eid, o.owner, kPath, holders::Claim::Release);
+                auto permit = holders::may_place(eid, o.owner, kPath, holders::Claim::Release, o.binding);
                 if (permit) {
                     const auto result = cancel_request(npc, live->second.id, o.kind == kOrdStopPlain, o.verifyingStop);
                     if (result == StopResult::Stopped) permit.wrote();
@@ -707,8 +763,8 @@ void ai_drain() {
                 }
             }
             if (stopped) {
-                g_ourId.erase(eid);
-                retire_lease(eid, o.seq, o.owner);
+                if (retire_lease(eid, o.seq, o.owner, o.binding)) g_ourId.erase(eid);
+                else retry_stop(eid, o);
             } else retry_stop(eid, o);
         } else if (o.kind == kOrdCancelAny) {
             if (!loadsequence::allows(o.loadStamp, loadsequence::Access::Live)) continue;
@@ -738,11 +794,14 @@ void ai_drain() {
                 }
             }
         } else {
+            RouteCall installation(eid, o.binding);
+            if (!installation.allowed()) continue;
             oc.what = npc && ent == o.ent ? kOutRefused : kOutNoNpc;
             if (oc.what == kOutNoNpc) c_noNpcAi.fetch_add(1, std::memory_order_relaxed);
             else if (g_armed.load(std::memory_order_relaxed) && loadsequence::allows(o.loadStamp, loadsequence::Access::Live)) {
-                auto permit = holders::may_place(eid, o.owner, kPath, holders::Claim::Held);
-                if (permit) {
+                auto permit = holders::may_place(eid, o.owner, kPath, holders::Claim::Held, o.binding);
+                uint64_t wuid = 0;
+                if (permit && (!o.binding || (rd(npc, kNpcWuid, &wuid) && wuid))) {
                     bool uncertain = false;
                     oc.id = queue_request(npc, o.target, o.speed, o.kind == kOrdExact, o.yaw, o.kind == kOrdReplay ? &o.x : nullptr, o.kind == kOrdGoPlain, uncertain);
                     if (oc.id != kNoRequest || uncertain) {
@@ -750,12 +809,12 @@ void ai_drain() {
                         // live task. Keep the lease until the AI confirms it ended.
                         permit.wrote();
                         if (!uncertain) oc.what = kOutQueued;
-                        g_ourId[eid] = {oc.id, o.seq, ent, o.owner};
+                        g_ourId[eid] = {oc.id, o.seq, ent, o.owner, o.binding, npc, o.loadStamp, wuid};
                     }
                 }
             }
             // A refused replacement does not prove the previous request stopped.
-            if (oc.what != kOutQueued && g_ourId.count(eid) == 0) retire_lease(eid, o.seq, o.owner);
+            if (oc.what != kOutQueued && g_ourId.count(eid) == 0) retire_lease(eid, o.seq, o.owner, o.binding);
         }
         c_drained.fetch_add(1, std::memory_order_relaxed);
         if (!stop_order(o.kind) && o.kind != kOrdCancelAny) {
@@ -925,21 +984,28 @@ void ended_ai(double now) {
     static std::unordered_map<uint64_t, void*> s_tasks;
     tasks_by_wuid(mgr, &s_tasks);
     for (auto it = g_ourId.begin(); it != g_ourId.end();) {
+        RouteCall observation(it->first, it->second.binding);
+        if (!observation.allowed()) {
+            it = g_ourId.erase(it);
+            continue;
+        }
         void* npc = npc_of(it->first);
         uint64_t w = 0;
         uint32_t cur = kNoRequest;
         bool ended = false;
-        if (npc && rd(npc, kNpcWuid, &w)) {
+        if (npc && (!it->second.binding || it->second.npc == npc) && rd(npc, kNpcWuid, &w) &&
+            (!it->second.binding || (w && w == it->second.wuid))) {
             auto t = s_tasks.find(w);
             if (t != s_tasks.end() && rd(t->second, kTaskId, &cur)) ended = request_released(cur, it->second.id);
         }
-        if (ended) {
+        const bool currentLoad = !it->second.binding || loadsequence::allows(it->second.loadStamp, loadsequence::Access::Live);
+        if (ended && currentLoad && (!it->second.binding || retire_lease(it->first, it->second.seq, it->second.owner, it->second.binding))) {
+            if (!it->second.binding) retire_lease(it->first, it->second.seq, it->second.owner, 0);
             c_endedSeen.fetch_add(1, std::memory_order_relaxed);
             {
                 std::lock_guard<std::mutex> l(g_ordMu);
                 g_ended[it->first] = now;
             }
-            retire_lease(it->first, it->second.seq, it->second.owner);
             it = g_ourId.erase(it);
         } else ++it;
     }
@@ -955,6 +1021,7 @@ bool take_ended(uint32_t eid) {
 
 // ---------------------------------------------------------------------------------------------------- A.1-A.3: the route
 struct Route {
+    uint64_t binding = 0;
     uint32_t eid = 0;
     std::string name;
     uint32_t reqId = kNoRequest;
@@ -1053,14 +1120,15 @@ void count_cause(Route& r, wo216rules::Cause c, float distM, float thrM) {
 
 // Back to WO-215's way (walk-to-sample, the face): the replay's state is dropped; `cancel` ends the request in flight first.
 void replay_leave(Route& r, bool cancel) {
-    if (cancel && (r.active || r.pendingSeq)) post_order(r.eid, kOrdCancel, nullptr, 0, 0.0f);
+    if (cancel && (r.active || r.pendingSeq)) post_order(r.eid, kOrdCancel, nullptr, 0, 0.0f, Holder::Route, r.binding);
     parity_close(r);
     r.replay = false; r.replayed = false;
     r.active = false; r.exact = false; r.pendingSeq = 0; r.reqId = kNoRequest; r.correcting = false;
 }
 
-uint32_t post_replay(uint32_t eid, const wo216rules::RouteRec& L) {
+uint32_t post_replay(uint32_t eid, uint64_t binding, const wo216rules::RouteRec& L) {
     Order o;
+    o.binding = binding;
     o.kind = kOrdReplay;
     std::memcpy(o.target, L.goal, 12);
     o.speed = wo216rules::known_speed(L.speed) ? L.speed : 1;
@@ -1083,7 +1151,7 @@ bool player_pos(float out[3]) {
 }
 
 void release_route(Route& r, const char* why) {
-    post_order(r.eid, kOrdCancel, nullptr, 0, 0.0f);   // carried out at the AI update's entry
+    post_order(r.eid, kOrdCancel, nullptr, 0, 0.0f, Holder::Route, r.binding);   // carried out at the AI update's entry
     r.pendingSeq = 0;
     if (r.active) {
         c_releases.fetch_add(1, std::memory_order_relaxed);
@@ -1516,7 +1584,7 @@ Rp replay_frame(Route& r, const RouteIn& in, const float body[3], int& used) {
         else { c_writerFrames[static_cast<int>(WriterWhy::Correcting)].fetch_add(1, std::memory_order_relaxed); return Rp::Correct; }
     } else if (r.replayed && r.active && off > thr) {
         count_cause(r, drift_cause(in.now - r.stallEndAt), off, thr);
-        post_order(in.eid, kOrdCancel, nullptr, 0, 0.0f);   // the writer alone moves it back (no tug between the two)
+        post_order(in.eid, kOrdCancel, nullptr, 0, 0.0f, Holder::Route, in.binding);   // the writer alone moves it back (no tug between the two)
         r.pendingSeq = 0; r.active = false; r.exact = false; r.reqId = kNoRequest; r.correcting = true; r.replayed = false;
         parity_close(r);
         c_writerFrames[static_cast<int>(WriterWhy::Correcting)].fetch_add(1, std::memory_order_relaxed);
@@ -1543,7 +1611,7 @@ Rp replay_frame(Route& r, const RouteIn& in, const float body[3], int& used) {
         ++used;
         if (r.replayReq != L.reqId) parity_close(r);
         else if (r.replayed) c_rpReaims.fetch_add(1, std::memory_order_relaxed);   // the same request re-aimed on the host
-        r.pendingSeq = post_replay(in.eid, L);
+        r.pendingSeq = post_replay(in.eid, in.binding, L);
         r.orderAt = in.now;
         r.startSeen = false;
         r.replayed = true; r.replayReq = L.reqId; r.replaySeq = L.seq;
@@ -1565,12 +1633,35 @@ Rp replay_frame(Route& r, const RouteIn& in, const float body[3], int& used) {
     return Rp::Routed;
 }
 
+bool publish_route_binding(uint32_t eid, uint64_t binding) {
+    std::unique_lock<std::mutex> lock(g_ordMu, std::try_to_lock);
+    if (!lock || !eid || !binding) return false;
+    auto& slot = g_routeBindings[eid];
+    if (slot.inCall) return false;
+    if (slot.generation && slot.generation != binding) {
+        // Publication alone cannot prove that the preceding engine task ended.
+        const auto lease = g_leases.find(eid);
+        if (lease != g_leases.end() && lease->second.binding == slot.generation) return false;
+        if (!holders::supersede_route(eid, slot.generation)) return false;
+        g_ended.erase(eid);
+    }
+    slot.generation = binding;
+    return true;
+}
+
+void forget_route_binding(uint32_t eid, uint64_t binding) {
+    std::lock_guard<std::mutex> lock(g_ordMu);
+    auto slot = g_routeBindings.find(eid);
+    if (slot != g_routeBindings.end() && slot->second.generation == binding && !slot->second.inCall)
+        g_routeBindings.erase(slot);
+}
+
 RouteOut route_frame_inner(const RouteIn& in);
 RouteOut route_frame(const RouteIn& in) {
-    if (motion_stopping(in.eid)) return {Verdict::Draining, WriterWhy::Off};
+    if (!in.binding || motion_stopping(in.eid)) return {Verdict::Draining, WriterWhy::Off};
     RouteOut o = route_frame_inner(in);
     if (o.v != Verdict::Routed && motion_pending(in.eid, Holder::Route)) {
-        post_order(in.eid, kOrdCancel, nullptr, 0, 0.0f);
+        post_order(in.eid, kOrdCancel, nullptr, 0, 0.0f, Holder::Route, in.binding);
         o.v = Verdict::Draining;
     }
     auto it = g_routes.find(in.eid);
@@ -1589,7 +1680,7 @@ RouteOut route_frame_inner(const RouteIn& in) {
     static int s_used = 0;
     if (in.now != s_frameAt) { s_frameAt = in.now; s_used = 0; }   // one writer frame: every body of it shares its clock
     Route& r = g_routes[in.eid];
-    if (r.eid != in.eid) { r = Route{}; r.eid = in.eid; r.name = in.name ? in.name : "?"; }
+    if (r.eid != in.eid || r.binding != in.binding) { r = Route{}; r.eid = in.eid; r.binding = in.binding; r.name = in.name ? in.name : "?"; }
     const double dtSeen = r.lastSeenAt > 0 ? in.now - r.lastSeenAt : 0.0;
     r.lastSeenAt = in.now;
     // the AI update's answer to the newest request (made on its own thread): refused or no C_NPC -> the writer has it for 5 s
@@ -1712,7 +1803,7 @@ RouteOut route_frame_inner(const RouteIn& in) {
                  "cancelled, a new one from where the blend ends [body n=%u, all n=%u]", r.name.c_str(), off, thr, r.corrections, k);
         // the writer alone moves it back: the request in flight is cancelled, so the engine's movement and the writer never pull one body
         // two ways (a6: a hand-back after such a tug was a single-frame pull of 0.5-2.4 m); the route starts again from where the blend ends
-        post_order(in.eid, kOrdCancel, nullptr, 0, 0.0f);
+        post_order(in.eid, kOrdCancel, nullptr, 0, 0.0f, Holder::Route, in.binding);
         r.pendingSeq = 0;
         r.active = false;
         r.exact = false;
@@ -1740,7 +1831,7 @@ RouteOut route_frame_inner(const RouteIn& in) {
         if (due && budget_left(s_used)) {
             ++s_used;
             // posted: the AI update makes it on its own thread at its next entry (its answer comes back as an outcome)
-            r.pendingSeq = post_order(in.eid, kOrdWalk, tgt, speed_enum(g), in.newest[3]);
+            r.pendingSeq = post_order(in.eid, kOrdWalk, tgt, speed_enum(g), in.newest[3], Holder::Route, in.binding);
             if (gaitChanged) c_gaitChanges.fetch_add(1, std::memory_order_relaxed);
             c_gaitOrders[static_cast<int>(g)].fetch_add(1, std::memory_order_relaxed);
             if (!r.active || r.exact) {
@@ -1776,7 +1867,7 @@ RouteOut route_frame_inner(const RouteIn& in) {
             }
             if (due && budget_left(s_used)) {
                 ++s_used;
-                r.pendingSeq = post_order(in.eid, kOrdExact, in.newest, speed_enum(Gait::Walk), in.newest[3]);
+                r.pendingSeq = post_order(in.eid, kOrdExact, in.newest, speed_enum(Gait::Walk), in.newest[3], Holder::Route, in.binding);
                 r.active = true; r.exact = true;
                 r.lastOrderAt = in.now;
                 std::memcpy(r.orderPos, in.newest, 12);
@@ -1795,13 +1886,25 @@ RouteOut route_frame_inner(const RouteIn& in) {
     return out;
 }
 
-bool route_release(uint32_t eid, const char* why) {
+bool route_pending(uint32_t eid, uint64_t binding) {
+    std::lock_guard<std::mutex> lock(g_ordMu);
+    const auto it = g_leases.find(eid);
+    return binding && it != g_leases.end() && it->second.binding == binding;
+}
+
+bool route_release(uint32_t eid, const char* why, uint64_t binding) {
+    if (binding) {
+        std::lock_guard<std::mutex> lock(g_ordMu);
+        const auto slot = g_routeBindings.find(eid);
+        if (slot == g_routeBindings.end() || slot->second.generation != binding) return true;
+    }
     auto it = g_routes.find(eid);
     if (it != g_routes.end()) {
         release_route(it->second, why);
         g_routes.erase(it);
     }
-    post_order(eid, kOrdCancel, nullptr, 0, 0.0f);
+    post_order(eid, kOrdCancel, nullptr, 0, 0.0f, Holder::Route, binding);
+    if (binding) return !motion_pending(eid, Holder::Route);
     post_order(eid, kOrdCancel, nullptr, 0, 0.0f, Holder::Probe);
     return !motion_pending(eid, Holder::Route) && !motion_pending(eid, Holder::Probe);
 }

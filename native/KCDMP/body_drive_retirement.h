@@ -23,7 +23,7 @@ struct ControllerRequest {
     static constexpr double kQuarantineProbeS = 0.50;
 
     ControllerBinding binding;
-    uint64_t loadStamp = 0;
+    uint64_t loadStamp = 0, acquiredWuid = 0;
     double nextCheck = 0;
     unsigned stopCalls = 0;
     bool draining = false;

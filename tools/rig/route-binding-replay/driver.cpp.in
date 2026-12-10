@@ -1,0 +1,46 @@
+// Exercise production Driver admission/release and scoped Probe exclusion.
+#include <cstdio>
+#include <cstdint>
+#include <mutex>
+#include <unordered_map>
+#include "body_drive_retirement.h"
+using kcdmp::bodydrive::ControllerRequest;
+struct Drv { uint64_t binding; ControllerRequest request; };
+std::unordered_map<uint32_t,Drv> g_drv;
+int calls;
+bool confirmed;
+bool end_request(Drv& d,const char*) {
+    ++calls;
+    if (!confirmed) return false;
+    d.request = {};
+    return true;
+}
+@DRIVER@
+enum class Holder { Route, Probe };
+struct Slot { uint64_t generation; };
+std::mutex g_ordMu;
+std::unordered_map<uint32_t,Slot> g_routeBindings;
+std::unordered_map<uint32_t,int> g_routes;
+int routeCalls, probeCalls, probeChecks;
+enum { kOrdCancel };
+void release_route(int&,const char*) {}
+void post_order(uint32_t,int,void*,int,float,Holder h,uint64_t=0) {
+    if(h==Holder::Probe) ++probeCalls; else ++routeCalls;
+}
+bool motion_pending(uint32_t,Holder h) { if(h==Holder::Probe) ++probeChecks; return h==Holder::Probe; }
+@ROUTE_RELEASE@
+int main() {
+    int body;
+    auto& d=g_drv[42]; d.binding=2; d.request.binding={&body,&body,&body};
+    bool old=release(42,"old",1) && calls==0 && d.request.active();
+    bool busy=!ready_for_rebind(42) && ready_for_rebind(43) && !release(42,"own",2);
+    confirmed=true;
+    bool done=release(42,"own",2) && ready_for_rebind(42) && calls==2;
+    g_routeBindings[42]={2};
+    bool foreign=route_release(42,"old",1) && routeCalls==0 && probeCalls==0;
+    bool own=route_release(42,"own",2) && routeCalls==1 && probeCalls==0 && probeChecks==0;
+    bool legacy=!route_release(42,"legacy",0) && probeCalls==1 && probeChecks==1;
+    std::printf("driver stale=%d busy=%d done=%d route stale=%d own ignores probe=%d legacy=%d\n",
+                old,busy,done,foreign,own,legacy);
+    return !(old && busy && done && foreign && own && legacy);
+}

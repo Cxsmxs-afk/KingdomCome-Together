@@ -116,6 +116,7 @@ void read_knobs() {
 }
 
 struct Drv {
+    uint64_t binding = 0;
     uint32_t eid = 0;
     void* ent = nullptr;
     std::string name;
@@ -204,13 +205,17 @@ bool send(Drv& d, ControllerBinding binding, bool walking, const float to[3], fl
     using holders::Holder;
     const Holder current = holders::of(d.eid);
     if (taking && (current == Holder::None || current == Holder::Writer || current == Holder::Figure || current == Holder::Driver) &&
-        !holders::handover(d.eid, d.name.c_str(), Holder::Driver, now)) return false;
+        !holders::handover(d.eid, d.name.c_str(), Holder::Driver, now, d.binding)) return false;
     const auto claim = taking ? holders::Claim::Held : holders::Claim::Release;
     auto permit = holders::may_place(d.eid, Holder::Driver,
-        d.remote ? holders::kRemoteControllerSetter : "bodydrive::RequestMovement", claim);
+        d.remote ? holders::kRemoteControllerSetter : "bodydrive::RequestMovement", claim, d.binding);
     if (!permit || (taking && !loadsequence::allows(loadStamp, loadsequence::Access::Live))) return false;
     bool ok = false;
     if (attempted) *attempted = true;
+    if (taking && d.binding && !d.request.active()) {
+        d.request.acquiredWuid = actions::entity_wuid(d.ent);
+        if (!d.request.acquiredWuid) return false;
+    }
     if (taking) { d.request.binding = binding; d.request.loadStamp = loadStamp; }
     if (!call_request(g_fnRequest, binding.controller, req, &ok)) {
         permit.wrote();   // a fault can follow a partial request merge
@@ -246,7 +251,7 @@ bool end_request(Drv& d, const char* why) {
     const double now = npcdrive::now_s();
     request.draining = true;
     if (now < request.nextCheck) return false;
-    if (!request.ownerFenced && !(request.ownerFenced = holders::begin_drain(d.eid, holders::Holder::Driver))) {
+    if (!request.ownerFenced && !(request.ownerFenced = holders::begin_drain(d.eid, holders::Holder::Driver, d.binding))) {
         request.defer(now, RetirementCheck::Wait);
         if (!request.reported) logf("MP-H14-DRIVE eid=0x%X state=quarantined reason=holder-unverified attempts=%u", d.eid, request.stopCalls);
         request.reported = true;
@@ -264,7 +269,8 @@ bool end_request(Drv& d, const char* why) {
     const ControllerBinding current{entity, actor, controller_of(actor)};
     const auto check = request.observe(readable, current, loadsequence::allows(loadStamp, loadsequence::Access::Live));
     bool stopped = check == RetirementCheck::Removed || check == RetirementCheck::Replaced;
-    if (check == RetirementCheck::Stop) {
+    if (check == RetirementCheck::Stop && (!d.binding ||
+        (request.loadStamp == loadStamp && request.acquiredWuid && actions::entity_wuid(entity) == request.acquiredWuid))) {
         const float to[3]{};
         bool attempted = false;
         stopped = send(d, current, false, to, 0.0f, 0.0f, 0.0f, now, nullptr, &attempted);
@@ -276,7 +282,7 @@ bool end_request(Drv& d, const char* why) {
              request.stopCalls == ControllerRequest::kMaxStops ? "stop-unconfirmed" : "controller-unverified", request.stopCalls);
         request.reported = true;
     }
-    if (!stopped || !holders::engine_stopped(d.eid, holders::Holder::Driver)) return false;
+    if (!stopped || !holders::engine_stopped(d.eid, holders::Holder::Driver, d.binding)) return false;
     request = {};
     d.havePrev = false; d.wantPrev = 0.0f; d.noMoveSince = 0;
     const uint32_t k = c_ends.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -359,7 +365,7 @@ const bool kReg = wo203::reg_install("body_drive", &install) && wo203::reg_tick(
 bool armed() { return g_armed.load(std::memory_order_relaxed); }
 
 Remote remote_frame(const RemoteIn& in, float observed[3]) {
-    const auto writer = [&] { return release(in.eid, "remote controller handover") ? Remote::Writer : Remote::Draining; };
+    const auto writer = [&] { return release(in.eid, "remote controller handover", in.binding) ? Remote::Writer : Remote::Draining; };
     if (!g_armed.load(std::memory_order_relaxed) || !wo221::on(wo221::kBitRemoteController) || !in.ent ||
         !in.name || !rpctrl::finite_position(in.pose) || !std::isfinite(in.pose[3]) ||
         !std::isfinite(in.vx) || !std::isfinite(in.vy) || !std::isfinite(in.pace)) return writer();
@@ -368,11 +374,13 @@ Remote remote_frame(const RemoteIn& in, float observed[3]) {
     uint8_t lod = 0;
     if (g_lodKnown && (!rd(actor, kActorLodByte, &lod) || (lod & kActorLodBit))) return writer();
 
+    if (!in.binding) return Remote::Draining;
     Drv& d = g_drv[in.eid];
-    if (d.eid != in.eid || d.ent != in.ent || !d.remote) {
+    if (d.binding != in.binding && d.request.active()) return Remote::Draining;
+    if (d.binding != in.binding || d.eid != in.eid || d.ent != in.ent || !d.remote) {
         if (!end_request(d, "remote controller identity")) return Remote::Draining;
         d = Drv{};
-        d.eid = in.eid; d.ent = in.ent; d.name = in.name; d.remote = true;
+        d.eid = in.eid; d.ent = in.ent; d.name = in.name; d.remote = true; d.binding = in.binding;
     }
     if (d.request.draining) return writer();
     const double dt = d.lastAt > 0.0 ? in.now - d.lastAt : 0.0;
@@ -407,6 +415,7 @@ Remote remote_frame(const RemoteIn& in, float observed[3]) {
 }
 
 Out frame(const In& in) {
+    if (!in.binding) return Out::Draining;
     if (!g_armed.load(std::memory_order_relaxed) || !wo221::on(wo221::kBitDrive) || !in.name || !in.ent) return Out::Writer;
     read_knobs();
     if (g_k.only[0] && _stricmp(g_k.only, in.name) != 0) return Out::Writer;
@@ -430,6 +439,7 @@ Out frame(const In& in) {
     }
     const float hostMps = in.mps > 0.0f ? in.mps : 0.0f;
     auto found = g_drv.find(in.eid);
+    if (found != g_drv.end() && found->second.binding != in.binding && found->second.request.active()) return Out::Draining;
     if (found != g_drv.end() && (found->second.ent != in.ent || found->second.remote)) {
         if (!end_request(found->second, "NPC controller identity")) return Out::Draining;
         g_drv.erase(found);
@@ -484,7 +494,7 @@ Out frame(const In& in) {
         }
     }
     Drv& d = g_drv[in.eid];
-    if (d.eid != in.eid || d.ent != in.ent) { d = Drv{}; d.eid = in.eid; d.ent = in.ent; d.name = in.name; d.winStart = now; }
+    if (d.binding != in.binding || d.eid != in.eid || d.ent != in.ent) { d = Drv{}; d.binding = in.binding; d.eid = in.eid; d.ent = in.ent; d.name = in.name; d.winStart = now; }
     // a body given back for being off its NPC's way is the writer's until it is back on it
     if (d.lost) {
         if (err > kRetakeM) { d.lastAt = now; c_lostFrames.fetch_add(1, std::memory_order_relaxed); return Out::Writer; }
@@ -616,9 +626,20 @@ Out frame(const In& in) {
     return Out::Driven;
 }
 
-bool release(uint32_t eid, const char* why) {
+// Main publishes a new bind only after the previous controller request ends.
+bool pending(uint32_t eid, uint64_t binding) {
+    const auto it = g_drv.find(eid);
+    return binding && it != g_drv.end() && it->second.binding == binding && it->second.request.active();
+}
+
+bool ready_for_rebind(uint32_t eid) {
+    const auto it = g_drv.find(eid);
+    return it == g_drv.end() || !it->second.request.active();
+}
+
+bool release(uint32_t eid, const char* why, uint64_t binding) {
     auto it = g_drv.find(eid);
-    return it == g_drv.end() || end_request(it->second, why);
+    return it == g_drv.end() || (binding && it->second.binding != binding) || end_request(it->second, why);
 }
 
 bool driven(uint32_t eid) {

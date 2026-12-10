@@ -42,6 +42,7 @@ class Table {
         double since = 0;
         uint32_t handovers = 0;
         uint64_t selection = 0;
+        uint64_t binding = 0;
         uint64_t lease = 0;
         Holder leaseHolder = Holder::None;
         Claim leaseClaim = Claim::Available;
@@ -115,15 +116,24 @@ public:
         transient_.resize(retained);
     }
 
-    Selection select(uint32_t eid, Holder who, double now) {
+    Selection select(uint32_t eid, Holder who, double now, uint64_t binding = 0) {
         if (!eid || !valid(who)) return {};
         auto& body = bodies_[eid];
         const Holder was = body.holder;
         if (body.retired || body.draining) return {was};
-        if (was == who) return {was, true};
+        if (was == who) {
+            if (body.binding == binding) return {was, true};
+            // A finished driver's slot can serve a later accepted NPC bind.
+            // The old generation cannot acknowledge or drain the new request.
+            if (who != Holder::Driver || !binding || body.engineActive || body.lease) return {was};
+            body.binding = binding;
+            ++body.selection;
+            return {was, true};
+        }
         if (body.lease || body.engineActive) return {was};
         const double seconds = now - body.since;
         body.holder = who;
+        body.binding = binding;
         body.since = now;
         ++body.selection;
         if (was != Holder::None) {
@@ -152,25 +162,36 @@ public:
         return true;
     }
 
-    bool begin_drain(uint32_t eid, Holder holder) {
+    bool begin_drain(uint32_t eid, Holder holder, uint64_t binding = 0) {
         const auto it = bodies_.find(eid);
-        if (it == bodies_.end() || it->second.holder != holder || !engine_request(holder)) return false;
+        if (it == bodies_.end() || it->second.binding != binding || it->second.holder != holder || !engine_request(holder)) return false;
         it->second.draining = true;
         return true;
     }
 
-    bool engine_stopped(uint32_t eid, Holder holder) {
+    bool supersede_route(uint32_t eid, uint64_t binding, bool replacementProven) {
         const auto it = bodies_.find(eid);
-        if (it == bodies_.end()) return true;
+        if (!binding) return false;
+        if (it == bodies_.end() || it->second.binding != binding) return true;
+        if (it->second.holder == Holder::Driver)
+            return !it->second.engineActive && !it->second.lease && !it->second.draining;
+        if (it->second.holder != Holder::Route || it->second.lease || (it->second.engineActive && !replacementProven)) return false;
+        bodies_.erase(it);
+        return true;
+    }
+
+    bool engine_stopped(uint32_t eid, Holder holder, uint64_t binding = 0) {
+        const auto it = bodies_.find(eid);
+        if (it == bodies_.end()) return !binding;
         auto& body = it->second;
-        if (body.lease || body.holder != holder || !engine_request(holder)) return false;
+        if (body.binding != binding || body.lease || body.holder != holder || !engine_request(holder)) return false;
         body.engineActive = false;
         body.draining = false;
         if (body.retired) bodies_.erase(it);
         return true;
     }
 
-    uint64_t acquire(uint32_t eid, Holder who, std::string_view path, Claim claim) {
+    uint64_t acquire(uint32_t eid, Holder who, std::string_view path, Claim claim, uint64_t binding = 0) {
         ++stats_.checks;
         if (!eid || !valid(who) || path.empty() || !frame_) return deny();
         auto it = bodies_.find(eid);
@@ -180,7 +201,7 @@ public:
             remember_transient(eid, it->second);
         }
         auto& body = it->second;
-        if (((body.retired || body.draining) && claim != Claim::Release) || body.lease ||
+        if (body.binding != binding || ((body.retired || body.draining) && claim != Claim::Release) || body.lease ||
             (body.holder != who && (body.holder != Holder::None || claim != Claim::Available)) ||
             conflicts(body, who, path, frame_))
             return deny();

@@ -39,6 +39,7 @@
 #include "pose_ring.h"
 #include "combat_actions.h"
 #include "body_drive.h"
+#include "body_drive_retirement.h"
 #include "walk_holder.h"
 #include "hangover.h"
 #include "holders.h"
@@ -381,6 +382,10 @@ uint64_t g_lastBindingReceipt = 0;
 uint64_t g_lastPlayoutBinding = 0;
 struct Puppet {
     uint64_t playoutBinding = 0;
+    uint64_t acquiredWuid = 0;  // Read from the accepted local entity, never from the peer.
+    uint64_t acquiredLoad = 0;
+    double nextCleanupProbe = 0;
+    bool superseded = false;
     bool strictReleasePending = false;
     uint64_t receipt = 0, receiptLoad = 0, receiptConnection = 0;
     // WO-221 C (the insisting engine): when the engine last moved the written body over 2 m, how long the next hold is, until when the
@@ -504,16 +509,47 @@ void notify_drop(uint8_t reason, const std::string& name) {
 }
 
 std::unordered_set<uint32_t> g_driftBlocked;   // WO-209: bodies whose hold ended for drift -- no hold again until the body is back by its host NPC
-bool stop_movement(uint32_t eid, const char* why) {
-    const bool driverStopped = bodydrive::release(eid, why);
-    const bool routeStopped = wo215::route_release(eid, why);
+void supersede_previous_rows(const std::string& key, uint32_t eid) {
+    for (auto& row : g_bound) {
+        if (row.first != key && row.second.eid == eid) {
+            row.second.superseded = true;
+            row.second.pendingDrop = kEntityGone;
+        }
+    }
+}
+
+bool stop_movement(uint32_t eid, const char* why, uint64_t binding) {
+    const bool driverStopped = bodydrive::release(eid, why, binding);
+    const bool routeStopped = wo215::route_release(eid, why, binding);
     return driverStopped && routeStopped;
 }
 
+// Cleanup addresses several legacy slots by EID. Only use those slots while
+// the original local object and its independently read XGen key still agree.
+bool owns_cleanup_target(Puppet& p) {
+    const double now = now_s();
+    if (now < p.nextCleanupProbe) return false;
+    const uint64_t stamp = loadsequence::stamp();
+    if (p.acquiredWuid && !loadsequence::old_generation(p.acquiredLoad, stamp)) {
+        void* current = engine::entity_by_id(p.eid);
+        if (current && current == p.ent && actions::entity_wuid(current) == p.acquiredWuid &&
+            loadsequence::stamp() == stamp) return true;
+    }
+    p.nextCleanupProbe = now + bodydrive::ControllerRequest::kQuarantineProbeS;
+    return false;
+}
+
 bool drop(std::unordered_map<std::string, Puppet>::iterator it, uint8_t reason, bool tell) {
+    if (it->second.superseded) {
+        // Bind publication already excluded an active outgoing driver and
+        // superseded its route. An EID-only cleanup here would address B.
+        g_bound.erase(it);
+        return true;
+    }
     it->second.pendingDrop = reason;
     it->second.tellDrop = tell;
-    if (!stop_movement(it->second.eid, reason_name(reason)) || !holders::forget(it->second.eid)) return false;
+    if (!owns_cleanup_target(it->second)) return false;
+    if (!stop_movement(it->second.eid, reason_name(reason), it->second.playoutBinding) || !holders::forget(it->second.eid)) return false;
     logf("MP-NPCWRITE npc=%s event=drop reason=%s eid=0x%X writes=%llu", it->second.name.c_str(), reason_name(reason),
          it->second.eid, static_cast<unsigned long long>(it->second.writes));
     motion::body_released(it->second.key.c_str(), it->second.eid);   // WO-121: gait/combat hand the body back
@@ -532,6 +568,7 @@ bool drop(std::unordered_map<std::string, Puppet>::iterator it, uint8_t reason, 
     const auto playout = g_playoutByEid.find(it->second.eid);
     if (playout != g_playoutByEid.end() && playout->second.binding == it->second.playoutBinding)
         g_playoutByEid.erase(playout);   // WO-213 E.1
+    wo215::forget_route_binding(it->second.eid, it->second.playoutBinding);
     g_bound.erase(it);
     return true;
 }
@@ -1370,7 +1407,7 @@ bool begin_oneshot(uint32_t eid, uint16_t holdMs) {
             (stream != g_streams.end() && (stream->second.flags & (0x01 | 0x02 | 0x10))))
             return false;
         const double now = now_s();
-        if (!stop_movement(eid, "one-shot") || !holders::handover(eid, body.name.c_str(), holders::Holder::OneShot, now))
+        if (!stop_movement(eid, "one-shot", body.playoutBinding) || !holders::handover(eid, body.name.c_str(), holders::Holder::OneShot, now))
             return false;
         body.holdUntil = (std::max)(body.holdUntil, now + holdMs / 1000.0);
         body.haveLast = body.havePrev = false;
@@ -1424,6 +1461,7 @@ uint8_t bind_main(const BindRequest& req, uint64_t* accepted) {
     if (!req.on) {
         auto it = g_bound.find(key);
         if (req.strict) {
+            if (it != g_bound.end() && it->second.superseded) return kEntityGone;
             auto result = strict_release(req, it == g_bound.end() ? nullptr : &it->second,
                 [](uint32_t eid) { return engine::entity_by_id(eid); },
                 [](void* e) { return is_a(get_physics(e), g_vftLiving); },
@@ -1522,6 +1560,11 @@ uint8_t bind_main(const BindRequest& req, uint64_t* accepted) {
     if (g_lastPlayoutBinding == UINT64_MAX) return refuse(kTableFull, "playout binding exhausted");
     if (rebind && !sameBody && !drop(existing, kUnbound, false))
         return refuse(kOwnerBusy, "the previous body is still releasing its engine request");
+    const uint64_t nextBinding = g_lastPlayoutBinding + 1;
+    if (!bodydrive::ready_for_rebind(req.eid)) return refuse(kOwnerBusy, "previous driver request still active");
+    if (!wo215::publish_route_binding(req.eid, nextBinding))
+        return refuse(kOwnerBusy, "route engine call in progress");
+    supersede_previous_rows(key, req.eid);
     Puppet& p = g_bound[key];
     const double poseBoundAt = sameBody ? p.poseBoundAt : now;
     // WO-214 B: how long the stream this bind is for had been silent (a bind for a stream the host no longer sends drops at once)
@@ -1538,6 +1581,7 @@ uint8_t bind_main(const BindRequest& req, uint64_t* accepted) {
     p = Puppet{};
     p.playoutBinding = playoutBinding;
     p.key = key; p.name = req.name; p.eid = req.eid; p.ent = e; p.wuid = wuid;
+    p.acquiredWuid = nativeWuid; p.acquiredLoad = loadsequence::stamp();
     p.poseBoundAt = poseBoundAt;
     p.beast = beast;
     p.human = npcscan::body_kind(e) == 0;   // WO-215 A
@@ -1610,7 +1654,7 @@ void tick() {
         if (pipeClosed) drop(body, kPipeClosed, false);
         else if (body->second.pendingDrop != kOk) {
             const auto& p = body->second;
-            if (p.strictReleasePending && (p.receiptLoad != loadsequence::stamp() ||
+            if (!p.superseded && p.strictReleasePending && (p.receiptLoad != loadsequence::stamp() ||
                 p.receiptConnection != pipe::observation_connection() ||
                 engine::entity_by_id(p.eid) != p.ent || !is_a(get_physics(p.ent), g_vftLiving))) continue;
             drop(body, p.pendingDrop, p.tellDrop);
@@ -1638,13 +1682,27 @@ void tick() {
             body.speedMps = body.velX = body.velY = 0;
             body.blendPending = true;
             body.blendWhy = "load-sequence";
+            if (body.superseded) continue;
+            if (!owns_cleanup_target(body)) {
+                body.pendingDrop = kEntityGone;
+                continue;
+            }
             rptimeline::forget(body.eid);
             rpctrl::forget(body.eid);
         }
     }
     if (loadDrain) {
         bool stopped = true;
-        for (const auto& row : g_bound) stopped = stop_movement(row.second.eid, "load-sequence") && stopped;
+        for (auto& row : g_bound) {
+            Puppet& body = row.second;
+            if (body.superseded) continue;
+            if (!owns_cleanup_target(body)) {
+                if (bodydrive::pending(body.eid, body.playoutBinding) ||
+                    wo215::route_pending(body.eid, body.playoutBinding)) stopped = false;
+                continue;
+            }
+            stopped = stop_movement(body.eid, "load-sequence", body.playoutBinding) && stopped;
+        }
         loadDrain = !stopped;
     }
     if (!loadsequence::allowed(loadStamp, loadsequence::stamp(), loadsequence::Access::Live) || loadDrain) {
@@ -2004,8 +2062,8 @@ void tick() {
             p.havePrev = false;
             p.blendPending = true;   // it resumes from wherever the engine or the one-shot leaves the body
             p.blendWhy = "hold-end";
-            const bool stopped = hold == holders::Holder::Probe ? bodydrive::release(p.eid, "probe")
-                                                                 : stop_movement(p.eid, "held");
+            const bool stopped = hold == holders::Holder::Probe ? bodydrive::release(p.eid, "probe", p.playoutBinding)
+                                                                 : stop_movement(p.eid, "held", p.playoutBinding);
             if (!stopped || !holders::handover(p.eid, p.name.c_str(), hold, now)) { ++it; continue; }
             if (remoteController && measure) rpctrl::fallback(p.eid, measuredPeer, fallback);
             p.seatPrevWriter = holders::name(hold);
@@ -2123,6 +2181,7 @@ void tick() {
         if (remoteController && useTimeline && !hardRelocation && !seatPlace && fallback == rpctrl::Fallback::None &&
             p.human && !p.beast && !p.noPhys && !fightNow) {
             bodydrive::RemoteIn in;
+            in.binding = p.playoutBinding;
             in.eid = p.eid; in.peer = measuredPeer; in.ent = e; in.name = p.name.c_str();
             std::memcpy(in.pose, pose, sizeof in.pose);
             in.vx = timed.vx; in.vy = timed.vy;
@@ -2155,13 +2214,14 @@ void tick() {
                 continue;
             }
         }
-        if (figure && !bodydrive::release(p.eid, "partner writer handover")) { ++it; continue; }
+        if (figure && !bodydrive::release(p.eid, "partner writer handover", p.playoutBinding)) { ++it; continue; }
         if (remoteController && measure) rpctrl::fallback(p.eid, measuredPeer, fallback);
         // WO-215 A: the route. A copy on the ground moves by the engine's own movement request toward its stream (the writer does not
         // write it); the writer corrects a body the stream left over mp_route_correct_m behind (a blend, never a snap) and keeps what the
         // route cannot do: figures, beasts, riders, falls, fighting bodies, a body whose request the engine refused (wo215_rules.h).
         if (!seatPlace && !useTimeline && !remoteController) {
             wo215::RouteIn ri;
+            ri.binding = p.playoutBinding;
             ri.eid = p.eid; ri.ent = e; ri.name = p.name.c_str();
             const RingSample& nsm = s.ring[s.n - 1];
             ri.newest[0] = nsm.x; ri.newest[1] = nsm.y; ri.newest[2] = nsm.z; ri.newest[3] = nsm.rot;
@@ -2189,11 +2249,12 @@ void tick() {
             // it. The driver's snap (a body left behind) is one plain write of this frame's pose, no blend; its arrival hands the body to
             // the writer, which blends the last half metre and the facing from where the body stands.
             {
-                if (!kcdmp::walkhold::consult_route(oneHolder) && !wo215::route_release(p.eid, "driver handover")) {
+                if (!kcdmp::walkhold::consult_route(oneHolder) && !wo215::route_release(p.eid, "driver handover", p.playoutBinding)) {
                     ++it;
                     continue;
                 }
                 bodydrive::In di;
+                di.binding = p.playoutBinding;
                 di.eid = p.eid; di.ent = e; di.name = p.name.c_str();
                 std::memcpy(di.render, pose, sizeof di.render);
                 di.newest[0] = nsm.x; di.newest[1] = nsm.y; di.newest[2] = nsm.z; di.newest[3] = nsm.rot;
@@ -2218,7 +2279,7 @@ void tick() {
                     ++it;
                     continue;
                 }
-                if (!bodydrive::release(p.eid, "driver handover")) { ++it; continue; }
+                if (!bodydrive::release(p.eid, "driver handover", p.playoutBinding)) { ++it; continue; }
                 if (dv == bodydrive::Out::Snap) { p.blendPending = false; p.blending = false; p.off[0] = p.off[1] = p.off[2] = 0; p.offRot = 0; }
                 if (dv == bodydrive::Out::Arrive) { p.blendPending = true; p.blendWhy = "arrive"; }
             }
@@ -2244,7 +2305,7 @@ void tick() {
                 continue;
             }
             if (ro.v == wo215::Verdict::Correct && p.blendPending) p.blendFar = true;
-        } else if (seatPlace && !stop_movement(p.eid, "seat placement")) { ++it; continue; }
+        } else if (seatPlace && !stop_movement(p.eid, "seat placement", p.playoutBinding)) { ++it; continue; }
         const auto who = seatPlace ? holders::Holder::Seat : holders::Holder::Writer;
         const auto previous = holders::of(p.eid);
         if (!holders::handover(p.eid, p.name.c_str(), who, now)) { ++it; continue; }

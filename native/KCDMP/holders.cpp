@@ -47,13 +47,13 @@ int status(char* out, int n) {
 }
 const bool kReg = wo221::add_status("holders", &status);
 
-Selection select(uint32_t eid, const char* npc, Holder who, double now) {
+Selection select(uint32_t eid, const char* npc, Holder who, double now, uint64_t binding) {
     Selection selection;
     uint64_t handovers = 0;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         synchronize();
-        selection = g_table.select(eid, who, now);
+        selection = g_table.select(eid, who, now, binding);
         if (!selection.selected) return selection;
         ++g_frames[static_cast<int>(who)];
         if (!selection.changed || selection.previous == Holder::None) return selection;
@@ -96,11 +96,11 @@ const char* name(Holder h) {
 bool on() { return wo221::on(wo221::kBitHolders); }
 
 Holder set(uint32_t eid, const char* npc, Holder h, double now) {
-    return select(eid, npc, h, now).previous;
+    return select(eid, npc, h, now, 0).previous;
 }
 
-bool handover(uint32_t eid, const char* npc, Holder h, double now) {
-    return select(eid, npc, h, now).selected;
+bool handover(uint32_t eid, const char* npc, Holder h, double now, uint64_t binding) {
+    return select(eid, npc, h, now, binding).selected;
 }
 
 Holder of(uint32_t eid) {
@@ -115,16 +115,22 @@ bool forget(uint32_t eid) {
     return g_table.forget(eid);
 }
 
-bool begin_drain(uint32_t eid, Holder holder) {
+bool begin_drain(uint32_t eid, Holder holder, uint64_t binding) {
     std::lock_guard<std::mutex> lock(g_mutex);
     synchronize();
-    return g_table.begin_drain(eid, holder);
+    return g_table.begin_drain(eid, holder, binding);
 }
 
-bool engine_stopped(uint32_t eid, Holder holder) {
+bool engine_stopped(uint32_t eid, Holder holder, uint64_t binding) {
     std::lock_guard<std::mutex> lock(g_mutex);
     synchronize();
-    return g_table.engine_stopped(eid, holder);
+    return g_table.engine_stopped(eid, holder, binding);
+}
+
+bool supersede_route(uint32_t eid, uint64_t binding) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    synchronize();
+    return g_table.supersede_route(eid, binding, false);
 }
 
 OwnerStats owner_stats() {
@@ -133,10 +139,10 @@ OwnerStats owner_stats() {
     return g_table.stats();
 }
 
-Permit may_place(uint32_t eid, Holder who, const char* path, Claim claim) {
+Permit may_place(uint32_t eid, Holder who, const char* path, Claim claim, uint64_t binding) {
     std::lock_guard<std::mutex> lock(g_mutex);
     synchronize();
-    return Permit(eid, who, path, g_table.acquire(eid, who, path ? path : "", claim));
+    return Permit(eid, who, path, g_table.acquire(eid, who, path ? path : "", claim, binding));
 }
 
 Permit::Permit(Permit&& other) noexcept
