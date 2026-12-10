@@ -701,7 +701,15 @@ static uint8_t handle_result(uint8_t op, const uint8_t* body, size_t len, uint8_
             bool held = false;
 #ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
             static uint64_t lastRequest = 0;
-            if (association && lastRequest != UINT64_MAX) association->request = ++lastRequest;
+            static uint64_t lastConnection = 0;
+            if (association) {
+                const uint64_t connection = pipe::observation_connection();
+                if (!connection || !association->request) return wo163::kRFailed;
+                if (lastConnection != connection) { lastConnection = connection; lastRequest = 0; }
+                if (association->request <= lastRequest) return wo163::kRFailed;
+                lastRequest = association->request;
+                association->connection = connection;
+            }
 #endif
             directreceipt::Subject admission{};
             const uint8_t r = do_real_hit(body, len, out, cap, outLen, true, &held, -1.0, &admission, nullptr, association);
@@ -733,10 +741,23 @@ static uint8_t handle_result(uint8_t op, const uint8_t* body, size_t len, uint8_
             std::memcpy(&id, body + 1, 4);
             auto d = g_heldDone.find(id);
             bool pending = false;
-            for (const auto& h : g_held) if (h.id == id) { pending = true; break; }
+            for (const auto& h : g_held) if (h.id == id) {
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+                if ((association ? association->request : 0) != h.association.request ||
+                    (association && pipe::observation_connection() != h.association.connection))
+                    return wo163::kRFailed;
+#endif
+                pending = true;
+                break;
+            }
             std::memset(out, 0, 34);
             out[0] = d != g_heldDone.end() ? 2 : pending ? 1 : 0;
             if (d != g_heldDone.end()) {
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+                if ((association ? association->request : 0) != d->second.association.request ||
+                    (association && pipe::observation_connection() != d->second.association.connection))
+                    return wo163::kRFailed;
+#endif
                 std::memcpy(out + 1, d->second.bytes, sizeof d->second.bytes);
 #ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
                 if (association) {
@@ -744,7 +765,9 @@ static uint8_t handle_result(uint8_t op, const uint8_t* body, size_t len, uint8_
                     const auto& scope = directSlot.subject;
                     if (!(association->receipt & kReceiptTag) || !directSlot.current(association->receipt ^ kReceiptTag, GetTickCount64(), scope) ||
                         scope.connection != pipe::observation_connection() || scope.load != loadsequence::stamp() ||
-                        scope.lifecycle != wo216::lifecycle_observation_stamp() || scope.lifeRevision != p4::life_revision())
+                        scope.lifecycle != wo216::lifecycle_observation_stamp() || scope.lifeRevision != p4::life_revision() ||
+                        !npcdrive::receipt_body_current(scope.eid, scope.binding, scope.entity, scope.wuid) ||
+                        engine::entity_by_id(scope.eid) != scope.entity || actions::entity_wuid(scope.entity) != scope.wuid)
                         association->receipt = 0;
                 }
 #endif
@@ -824,11 +847,15 @@ uint8_t handle(uint8_t op, const uint8_t* body, size_t len, uint8_t* out, size_t
 }
 #ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
 uint8_t handle_test_result(uint8_t op, const uint8_t* body, size_t len, uint8_t* out, size_t cap,
-                           size_t* outLen, HitAssociation& association) {
+                           size_t* outLen, uint64_t readerConnection, uint64_t request, HitAssociation& association) {
     association = {};
+    *outLen = 0;
+    if (!readerConnection || readerConnection != pipe::observation_connection() || !request) return wo163::kRFailed;
     if (!observe_direct() || main_thread::main_thread_id() != GetCurrentThreadId()) return wo163::kRFailed;
     if (!body || !len || body[0] != op || (op != kOpRealHit && op != wo178::kOpHeldResult))
         return wo163::kRBadRequest;
+    if (op == kOpRealHit && len >= 9 && (body[8] & 0x80)) return wo163::kRBadRequest;
+    association.request = request;
     const auto result = handle_result(op, body, len, out, cap, outLen, &association);
     if (result != wo163::kROk) association = {};
     return result;

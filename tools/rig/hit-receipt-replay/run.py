@@ -48,3 +48,15 @@ with tempfile.TemporaryDirectory() as tmp:
     binary = Path(tmp)/"receipt"
     subprocess.run([os.environ.get("CXX","c++"),"-std=c++17","-DKCDMP_TEST_BOUND_RECEIPT_APPLY","-I",str(native),"-x","c++","-","-o",str(binary)],input=code,text=True,check=True)
     subprocess.run([binary],check=True)
+    if "--agent-contract" in sys.argv:
+        import json
+        sdk = Path(os.environ["DOTNET_ROOT"])
+        csc = next(sdk.glob("sdk/8.*/Roslyn/bincore/csc.dll"))
+        refs = next(sdk.glob("packs/Microsoft.NETCore.App.Ref/8.*/ref/net8.0"))
+        dll = Path(tmp)/"agent.dll"
+        dll.with_suffix(".runtimeconfig.json").write_text(json.dumps({
+            "runtimeOptions":{"tfm":"net8.0","framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"}}
+        }))
+        subprocess.run([sdk/"dotnet",csc,"-nologo","-nullable:enable",f"-out:{dll}",
+                        *["-r:"+str(r) for r in refs.glob("*.dll")],here/"contract/AgentResult.cs"],check=True)
+        subprocess.run([sdk/"dotnet",dll,binary],timeout=15,check=True)

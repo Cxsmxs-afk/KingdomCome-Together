@@ -165,7 +165,42 @@ int poll(uint32_t key,HitAssociation* association,uint8_t (&out)[34],size_t* out
     size_t len=5,cap=34;
     @POLL@
 }
-int main(){
+// Explicit anonymous-pipe contract fixture. The extracted submit/drain/poll
+// blocks above execute the native result paths. No such protocol is installed.
+int agent_contract() {
+    unsigned version{};
+    if(std::scanf("%u",&version)!=1 || version!=2)return 1;
+    std::puts("2");std::fflush(stdout);
+    g_bound["same"]={false,0,&a,100,1,42,10};
+    auto frame=readerprobe::read(readerprobe::kWo163,{18},10);
+    readerbinding::Scope reader(readerprobe::limit(frame),{1,1,1});
+    unsigned op{},key{};
+    unsigned long long request{};
+    while(std::scanf("%u %llu %u",&op,&request,&key)==3){
+        HitAssociation row{request};
+        int status=0;
+        uint8_t out[34]{};
+        size_t size=0;
+        unsigned hold=0;
+        if(op==1 || op==2){
+            window=op==1;
+            status=submit(capture("same"),&row);
+            if(!status && !window)hold=g_heldSeq;
+        }else if(op==3){
+            window=true;tick_held(.5);
+        }else if(op==4)status=poll(key,&row,out,&size);
+        else if(op==5)nowTick+=2000;
+        else if(op==6)current.entity=&b;
+        else return 2;
+        std::printf("%d %llu %u %llu\n",status,
+            static_cast<unsigned long long>(row.request),hold,
+            static_cast<unsigned long long>(row.receipt));
+        std::fflush(stdout);
+    }
+    return 0;
+}
+int main(int argc,char** argv){
+    if(argc==2 && std::string(argv[1])=="--agent-contract")return agent_contract();
     unsigned tests=0;
     for(int deferred=0;deferred<=1;++deferred)for(int n=0;n<15;++n){
         current={42,&a,&actorA,10,100,1,0,1};
@@ -301,16 +336,17 @@ int main(){
         if(apply_test_receipt(id)!=(i==0) || apply_test_receipt(id) || poseWrites!=unsigned(i==0))return 21;
         ++tests;
     }
-    for(int mode=0;mode<5;++mode){
+    for(int mode=0;mode<6;++mode){
         current={42,&a,&actorA,10,100,1,0,1};g_bound["same"]={false,0,&a,100,1,42,10};
         supported=seen=returned=completeRecord=true;changeDuringCall=wrongRecordWuid=blocked=false;
         nowTick=100;window=false;
         auto frame=readerprobe::read(readerprobe::kWo163,{18},10);
         readerbinding::Scope reader(readerprobe::limit(frame),{1,1,1});
-        HitAssociation aRow{},bRow{},direct{},result{};
+        const uint64_t firstRequest = 1000 + mode*10;
+        HitAssociation aRow{firstRequest}, bRow{firstRequest+1}, direct{firstRequest+2}, result{};
         submit(capture("same"),&aRow);auto aKey=g_heldSeq;
         submit(capture("same"),&bRow);auto bKey=g_heldSeq;
-        if(!aRow.request || aRow.request==bRow.request || aRow.receipt || bRow.receipt)return 25;
+        if(aRow.request!=firstRequest || bRow.request!=firstRequest+1 || aRow.receipt || bRow.receipt)return 25;
         window=true;submit(capture("same"),&direct);
         if(!direct.receipt || direct.receipt==aKey || direct.request==bRow.request)return 26;
         tick_held(.5);
@@ -318,16 +354,26 @@ int main(){
         if(g_heldDone.at(aKey).association.receipt!=direct.receipt+1 || expected!=direct.receipt+2 ||
             expected!=(kReceiptTag | directSlot.id))return 27;
         if(mode==1)++current.connection;
+        if(mode==5)current.entity=&b;
         if(mode==2)++current.load;
         if(mode==3)nowTick+=2000;
-        if(mode==4)submit(capture("same"),&direct);
+        if(mode==4){ direct={firstRequest+3}; submit(capture("same"),&direct); }
         uint8_t payload[34]{};size_t size=0;
-        poll(aKey,&result,payload,&size);
-        if(size!=34 || payload[0]!=2 || result.request!=aRow.request || result.receipt)return 28;
+        result={aRow.request};
+        if(poll(bKey,&result,payload,&size)!=wo163::kRFailed || !g_heldDone.count(bKey) || result.receipt)return 31;
+        if(mode==1){
+            result={bRow.request};
+            if(poll(bKey,&result,payload,&size)!=wo163::kRFailed || result.receipt || !g_heldDone.count(bKey))return 32;
+            ++tests;continue;
+        }
+        result={bRow.request};
         poll(bKey,&result,payload,&size);
         if(size!=34 || payload[0]!=2 || result.request!=bRow.request || result.receipt!=(mode==0?expected:0))return 29;
-        result={};poll(bKey,&result,payload,&size);
-        if(payload[0] || result.receipt || result.request)return 30;
+        result={aRow.request};
+        poll(aKey,&result,payload,&size);
+        if(size!=34 || payload[0]!=2 || result.request!=aRow.request || result.receipt)return 28;
+        result={bRow.request};poll(bKey,&result,payload,&size);
+        if(payload[0] || result.receipt)return 30;
         ++tests;
     }
     std::printf("WO173 receipt prototype: %u cases passed\n",tests);
