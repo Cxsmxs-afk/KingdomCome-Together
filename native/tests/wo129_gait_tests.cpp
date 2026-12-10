@@ -50,6 +50,7 @@ int wo206_tests(int* passed);              // wo206_tests.cpp (WO-206: the per-c
 int wo208_tests(int* passed);              // wo208_tests.cpp (WO-208: the switch word, the talk's own-view rule, the owner's rules)
 int npc_scan_tests(int* passed);
 int npcprov_tests(int* passed);
+int strict_npc_release_tests(int* passed);
 int wo209_tests(int* passed);              // wo209_tests.cpp (WO-209: the switch word, the opponent mirror, the copy's own attack, the owner on every copy)
 int wo210_tests(int* passed);              // wo210_tests.cpp (WO-210: the switch word, the whole-body families, the watchdog, the clinch-loop detector)
 int wo211_tests(int* passed);              // wo211_tests.cpp (WO-211: the UI-dispatch guard, the overflow reseat, build ids)
@@ -410,6 +411,11 @@ int main() {
         const int ff = wo209_tests(&fp);
         g_fail += ff;
         g_pass += fp;
+    }
+    {
+        int passed = 0;
+        g_fail += strict_npc_release_tests(&passed);
+        g_pass += passed;
     }
     {
         int fp = 0;
