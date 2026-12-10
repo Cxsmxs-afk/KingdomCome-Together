@@ -36,4 +36,30 @@ struct Slot {
         return true;
     }
 };
+
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+// Main-thread only. A full table declines the ticket for the new result.
+struct ResultTickets {
+    struct Entry { uint64_t request{}, dispatch{}; Slot slot{}; };
+    Entry entries[8]{};
+
+    bool store(uint64_t request, uint64_t dispatch, const Slot& confirmed) {
+        for (auto& entry : entries) {
+            if (entry.slot.subject.valid() && (confirmed.issuedAt < entry.slot.issuedAt ||
+                confirmed.issuedAt - entry.slot.issuedAt < 2000)) continue;
+            entry = {request, dispatch, confirmed};
+            return true;
+        }
+        return false;
+    }
+    Slot* find(uint64_t connection, uint64_t request, uint64_t dispatch, uint64_t id) {
+        if (!connection || !request || !id) return nullptr;
+        for (auto& entry : entries) {
+            if (entry.request == request && entry.dispatch == dispatch && entry.slot.id == id &&
+                entry.slot.subject.connection == connection) return &entry.slot;
+        }
+        return nullptr;
+    }
+};
+#endif
 }

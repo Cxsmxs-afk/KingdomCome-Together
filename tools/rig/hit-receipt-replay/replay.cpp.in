@@ -47,6 +47,7 @@ bool supported=true,window=true,seen=true,returned=true,blocked=false,changeDuri
 bool completeRecord=true,wrongRecordWuid=false;
 unsigned calls=0,writes=0;
 directreceipt::Slot directSlot;
+directreceipt::ResultTickets tickets;
 bool observe_direct(){return supported;}
 uint64_t GetTickCount64(){return nowTick;}
 namespace npcdrive {using ::activity_binding;using ::receipt_body_current;}
@@ -174,9 +175,11 @@ int agent_contract() {
     g_bound["same"]={false,0,&a,100,1,42,10};
     auto frame=readerprobe::read(readerprobe::kWo163,{18},10);
     readerbinding::Scope reader(readerprobe::limit(frame),{1,1,1});
-    unsigned op{},key{};
-    unsigned long long request{};
-    while(std::scanf("%u %llu %u",&op,&request,&key)==3){
+    holders::table.synchronize({1,1},1);
+    holders::table.select(42,holders::Holder::Fall,0,10);
+    unsigned op{};
+    unsigned long long request{},key{},dispatch{};
+    while(std::scanf("%u %llu %llu %llu",&op,&request,&key,&dispatch)==4){
         HitAssociation row{request};
         int status=0;
         uint8_t out[34]{};
@@ -191,10 +194,14 @@ int agent_contract() {
         }else if(op==4)status=poll(key,&row,out,&size);
         else if(op==5)nowTick+=2000;
         else if(op==6)current.entity=&b;
+        else if(op==7){
+            row={request,key,pipe::observation_connection(),dispatch};
+            status=apply_result_ticket(row)?0:1;
+        }
         else return 2;
-        std::printf("%d %llu %u %llu\n",status,
+        std::printf("%d %llu %u %llu %llu\n",status,
             static_cast<unsigned long long>(row.request),hold,
-            static_cast<unsigned long long>(row.receipt));
+            static_cast<unsigned long long>(row.receipt),static_cast<unsigned long long>(row.dispatch));
         std::fflush(stdout);
     }
     return 0;
@@ -337,6 +344,7 @@ int main(int argc,char** argv){
         ++tests;
     }
     for(int mode=0;mode<6;++mode){
+        tickets={};
         current={42,&a,&actorA,10,100,1,0,1};g_bound["same"]={false,0,&a,100,1,42,10};
         supported=seen=returned=completeRecord=true;changeDuringCall=wrongRecordWuid=blocked=false;
         nowTick=100;window=false;
@@ -346,7 +354,7 @@ int main(int argc,char** argv){
         HitAssociation aRow{firstRequest}, bRow{firstRequest+1}, direct{firstRequest+2}, result{};
         submit(capture("same"),&aRow);auto aKey=g_heldSeq;
         submit(capture("same"),&bRow);auto bKey=g_heldSeq;
-        if(aRow.request!=firstRequest || bRow.request!=firstRequest+1 || aRow.receipt || bRow.receipt)return 25;
+        if(!aRow.dispatch || bRow.dispatch!=aRow.dispatch+1 || aRow.request!=firstRequest || bRow.request!=firstRequest+1 || aRow.receipt || bRow.receipt)return 25;
         window=true;submit(capture("same"),&direct);
         if(!direct.receipt || direct.receipt==aKey || direct.request==bRow.request)return 26;
         tick_held(.5);
@@ -368,12 +376,36 @@ int main(int argc,char** argv){
         }
         result={bRow.request};
         poll(bKey,&result,payload,&size);
-        if(size!=34 || payload[0]!=2 || result.request!=bRow.request || result.receipt!=(mode==0?expected:0))return 29;
+        if(size!=34 || payload[0]!=2 || result.request!=bRow.request || result.receipt!=((mode==0 || mode==4)?expected:0))return 29;
+        auto bTicket=result;
         result={aRow.request};
         poll(aKey,&result,payload,&size);
-        if(size!=34 || payload[0]!=2 || result.request!=aRow.request || result.receipt)return 28;
+        if(size!=34 || payload[0]!=2 || result.request!=aRow.request || result.receipt!=((mode==0 || mode==4)?expected-1:0))return 28;
+        if(mode==0 || mode==4){
+            actorDead=true;lying=false;changeOnRead=false;npcdrive::upright=true;
+            holders::table={};holders::table.synchronize({1,1},1);
+            holders::table.select(42,holders::Holder::Fall,0,10);
+            poseWrites=0;
+            auto wrong=result;wrong.receipt=bTicket.receipt;
+            if(apply_result_ticket(wrong) || !apply_result_ticket(bTicket) || !apply_result_ticket(result) ||
+                apply_result_ticket(bTicket) || apply_result_ticket(result) || poseWrites!=2)return 33;
+        }
         result={bRow.request};poll(bKey,&result,payload,&size);
         if(payload[0] || result.receipt)return 30;
+        ++tests;
+    }
+    {
+        tickets={};current={42,&a,&actorA,10,100,1,0,1};
+        g_bound["same"]={false,0,&a,100,1,42,10};
+        auto frame=readerprobe::read(readerprobe::kWo163,{18},10);
+        readerbinding::Scope reader(readerprobe::limit(frame),{1,1,1});
+        supported=window=true;nowTick=400;
+        HitAssociation rows[9]{};
+        for(unsigned i=0;i<9;++i){
+            rows[i].request=2000+i;
+            if(submit(capture("same"),&rows[i]) || bool(rows[i].receipt)!=(i<8))return 34;
+        }
+        for(unsigned i=0;i<8;++i)if(!apply_result_ticket(rows[i]) || apply_result_ticket(rows[i]))return 35;
         ++tests;
     }
     std::printf("WO173 receipt prototype: %u cases passed\n",tests);

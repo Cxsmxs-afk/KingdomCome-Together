@@ -19,7 +19,7 @@ kd = (native/"wo210_kd.cpp").read_text()
 parts = {
     "@POSE@": section(kd,"bool request_finish_pose(", "// The handler"),
     "@APPLY@": section(kd,"bool apply_test_receipt(", "#endif").replace("loadsequence::","fixtureload::"),
-    "@ENTRY@": section(hit,"bool apply_test_receipt(", "#endif"),
+    "@ENTRY@": section(hit,"bool apply_result_ticket(", "#endif"),
     "@ASSOCIATION@": section((native/"wo173.h").read_text(),"constexpr uint64_t kReceiptTag", "#ifdef"),
     "@POLL@": section(hit,"            if (len != 5 || cap < 34)", "        }\n        case kOpStatus").replace("loadsequence::","fixtureload::"),
     "@READER@": header(native),

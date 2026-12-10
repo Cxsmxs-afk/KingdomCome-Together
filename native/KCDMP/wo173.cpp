@@ -148,6 +148,9 @@ uint32_t c_fb[16]{};
 // WO-178 C4 (1): blows that wait for the figure's strike window, and their answers once done (main thread).
 // Main-thread only. No opcode can redeem or read this slot.
 static directreceipt::Slot directSlot;
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+static directreceipt::ResultTickets tickets;
+#endif
 static bool observe_direct() {
     static const bool enabled = [] {
         char value[2]{};
@@ -437,8 +440,12 @@ uint8_t do_real_hit(const uint8_t* body, size_t len, uint8_t* out, size_t cap, s
         if (rq.observeContact && rr.contactWuid && rr.reason == wo165::kOk &&
             directSlot.issue(directOrigin, direct_subject(name.c_str(), veid), rr.contactEntity, rr.contactWuid, GetTickCount64())) {
 #ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
-            if (association && association->request && directSlot.id < kReceiptTag)
-                association->receipt = kReceiptTag | directSlot.id;
+            if (association && association->request) {
+                if (association->connection == directOrigin.connection && directSlot.id < kReceiptTag &&
+                    tickets.store(association->request, association->dispatch, directSlot))
+                    association->receipt = kReceiptTag | directSlot.id;
+                directSlot.subject = {};
+            }
 #endif
         }
         if (rr.reason != wo165::kOk) {
@@ -630,6 +637,14 @@ uint8_t react(void* aCa, void* vCa, uint8_t* result, int32_t* kindOut) {
 }
 
 #ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+bool apply_result_ticket(const HitAssociation& result) {
+    if (!observe_direct() || main_thread::main_thread_id() != GetCurrentThreadId() ||
+        !(result.receipt & kReceiptTag) || result.connection != pipe::observation_connection()) return false;
+    const auto id = result.receipt ^ kReceiptTag;
+    auto* slot = tickets.find(result.connection, result.request, result.dispatch, id);
+    return slot && wo210kd::apply_test_receipt(*slot, id);
+}
+
 bool apply_test_receipt(uint64_t id) {
     if (!observe_direct() || main_thread::main_thread_id() != GetCurrentThreadId()) return false;
     return wo210kd::apply_test_receipt(directSlot, id);
@@ -652,7 +667,18 @@ void tick_held(double now) {
         else (res[0] == 1 ? c_heldEngine : res[0] == 2 ? c_heldRaw : c_heldOther).fetch_add(1);
         logf("WO178-HOLD id=%u waited_ms=%.0f window=%s result=%s", it->id, waited * 1000.0, open ? "opened" : "timed-out",
              r != wo163::kROk ? "bad-request" : res[0] == 1 ? "engine" : res[0] == 2 ? "raw" : "none");
-        if (g_heldDone.size() > 256) g_heldDone.clear();
+        if (g_heldDone.size() > 256) {
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+            for (auto row = g_heldDone.begin(); row != g_heldDone.end();) {
+                const auto& result = row->second.association;
+                auto* slot = tickets.find(result.connection, result.request, result.dispatch, result.receipt ^ kReceiptTag);
+                if (slot && slot->current(slot->id, GetTickCount64(), slot->subject)) ++row;
+                else row = g_heldDone.erase(row);
+            }
+#else
+            g_heldDone.clear();
+#endif
+        }
         auto& done = g_heldDone[it->id];
         std::memcpy(done.bytes, res, sizeof done.bytes);
 #ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
@@ -700,14 +726,16 @@ static uint8_t handle_result(uint8_t op, const uint8_t* body, size_t len, uint8_
             if(len>=9&&(body[8]&0x80)!=0)return p6::measured_apply(body,len,out,cap,outLen);
             bool held = false;
 #ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+            static uint64_t nextDispatch = 0; // assigned only after serialized Main admission
             static uint64_t lastRequest = 0;
             static uint64_t lastConnection = 0;
             if (association) {
                 const uint64_t connection = pipe::observation_connection();
                 if (!connection || !association->request) return wo163::kRFailed;
                 if (lastConnection != connection) { lastConnection = connection; lastRequest = 0; }
-                if (association->request <= lastRequest) return wo163::kRFailed;
+                if (nextDispatch == UINT64_MAX || association->request <= lastRequest) return wo163::kRFailed;
                 lastRequest = association->request;
+                association->dispatch = ++nextDispatch;
                 association->connection = connection;
             }
 #endif
@@ -762,8 +790,9 @@ static uint8_t handle_result(uint8_t op, const uint8_t* body, size_t len, uint8_
 #ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
                 if (association) {
                     *association = d->second.association;
-                    const auto& scope = directSlot.subject;
-                    if (!(association->receipt & kReceiptTag) || !directSlot.current(association->receipt ^ kReceiptTag, GetTickCount64(), scope) ||
+                    auto* slot = tickets.find(association->connection, association->request, association->dispatch, association->receipt ^ kReceiptTag);
+                    const auto scope = slot ? slot->subject : directreceipt::Subject{};
+                    if (!(association->receipt & kReceiptTag) || !slot || !slot->current(association->receipt ^ kReceiptTag, GetTickCount64(), scope) ||
                         scope.connection != pipe::observation_connection() || scope.load != loadsequence::stamp() ||
                         scope.lifecycle != wo216::lifecycle_observation_stamp() || scope.lifeRevision != p4::life_revision() ||
                         !npcdrive::receipt_body_current(scope.eid, scope.binding, scope.entity, scope.wuid) ||
