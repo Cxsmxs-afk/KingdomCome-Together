@@ -1633,6 +1633,12 @@ Rp replay_frame(Route& r, const RouteIn& in, const float body[3], int& used) {
     return Rp::Routed;
 }
 
+uint64_t published_binding(uint32_t eid) {
+    std::lock_guard<std::mutex> lock(g_ordMu);
+    const auto slot = g_routeBindings.find(eid);
+    return slot == g_routeBindings.end() ? 0 : slot->second.generation;
+}
+
 bool publish_route_binding(uint32_t eid, uint64_t binding) {
     std::unique_lock<std::mutex> lock(g_ordMu, std::try_to_lock);
     if (!lock || !eid || !binding) return false;

@@ -362,12 +362,12 @@ void on_update_tags(void* actor) {
 // sender's requested velocity), so they are classed (gait::speed_class).
 
 // Pending avatar events (pipe thread -> main thread).
-struct PendingEvent { uint8_t kind; uint32_t eid; };
+struct PendingEvent { uint8_t kind; uint32_t eid; uint64_t binding = 0; };
 std::mutex g_evMutex;
 std::vector<PendingEvent> g_events;
-struct FigureJump { void* ent = nullptr; double acceptedAt = 0; bool airborne = false; };
+struct FigureJump { uint64_t binding; void* ent = nullptr; double acceptedAt = 0; bool airborne = false; };
 std::unordered_map<uint32_t, FigureJump> g_figureJumps;   // main thread only
-struct DeferredJump { remote::JumpScope scope; double deadline; };
+struct DeferredJump { uint64_t binding; remote::JumpScope scope; double deadline; };
 std::unordered_map<uint32_t, DeferredJump> g_deferredJumps;   // only attached figures, Main
 
 // ---- captured actions (any thread -> main thread) --------------------------------
@@ -1610,6 +1610,10 @@ uint8_t on_avatar_event(const uint8_t* body, size_t len) {
     if (len != 5) return 8;
     PendingEvent e{ body[0], 0 };
     std::memcpy(&e.eid, body + 1, 4);
+    if (e.kind == 1) {
+        e.binding = wo215::published_binding(e.eid);
+        if (!e.binding) return 5;
+    }
     std::lock_guard<std::mutex> lock(g_evMutex);
     if (g_events.size() < 64) g_events.push_back(e);
     return 0;
@@ -1819,11 +1823,18 @@ void body_released(const char* key, uint32_t eid) {
     g_bodies.erase(it);
 }
 
+static bool current_jump_binding(uint32_t eid, uint64_t accepted) {
+    const auto body = g_bodies.find(eid);
+    if (!accepted || body == g_bodies.end() || !body->second.avatar) return false;
+    uint32_t currentEid = 0;
+    return npcdrive::activity_binding(body->second.key.c_str(), currentEid) == accepted && currentEid == eid;
+}
+
 bool figure_jump_hold(uint32_t eid, void* ent, double now) {
     auto it = g_figureJumps.find(eid);
     if (it == g_figureJumps.end()) return false;
     FigureJump& jump = it->second;
-    if (ent == jump.ent && holders::of(eid) == holders::Holder::OneShot) {
+    if (ent == jump.ent && current_jump_binding(eid, jump.binding) && holders::of(eid) == holders::Holder::OneShot) {
         int flying = 0;
         const bool read = npcdrive::living_flying(ent, &flying);
         if (read && flying) {
@@ -1845,10 +1856,10 @@ remote::JumpScope jump_scope(uint32_t eid, void* ent) {
     return {ent, actor_by_eid(eid), wo216::lifecycle_observation_stamp(), pipe::observation_connection(), p4::life_edge_tick()};
 }
 
-void launch_stream_jump(Body& b, void* ent, double now) {
+void launch_stream_jump(Body& b, void* ent, double now, uint64_t binding) {
     using holders::Holder;
     const Holder previous = holders::of(b.eid);
-    if (!b.actor || !remote::stream_may_jump(previous) || actor_by_eid(b.eid) != b.actor) return;
+    if (!current_jump_binding(b.eid, binding) || !b.actor || !remote::stream_may_jump(previous) || actor_by_eid(b.eid) != b.actor) return;
     void* exp = expansion_of(b.actor);
     void* fn = exp ? vslot(exp, kExpRequestJump) : nullptr;
     const bool hooked = fn == reinterpret_cast<void*>(&hk_request_jump) && g_origJump;
@@ -1856,12 +1867,12 @@ void launch_stream_jump(Body& b, void* ent, double now) {
     float origin[3];
     int flying = 0;
     if (!engine::entity_world_pos(ent, origin) || !npcdrive::living_flying(ent, &flying) || flying) return;
-    if (!holders::handover(b.eid, b.key.c_str(), Holder::OneShot, now)) return;
+    if (!holders::handover(b.eid, b.key.c_str(), Holder::OneShot, now, binding)) return;
     bool ok = false;
     bool attempted = false;
     bool ran = false;
     {
-        auto permit = holders::may_place(b.eid, Holder::OneShot, "motion::RequestJump", holders::Claim::Held);
+        auto permit = holders::may_place(b.eid, Holder::OneShot, "motion::RequestJump", holders::Claim::Held, binding);
         if (permit) {
             attempted = true;
             ran = hooked ? call_jump(g_origJump, exp, &ok) : call_ret_b(fn, exp, &ok);
@@ -1869,8 +1880,8 @@ void launch_stream_jump(Body& b, void* ent, double now) {
             if (!ran) c_faults.fetch_add(1);
         }
     }
-    if (attempted && (ok || !ran)) g_figureJumps[b.eid] = {ent, now, false};
-    else holders::handover(b.eid, b.key.c_str(), previous, now);
+    if (attempted && (ok || !ran)) g_figureJumps[b.eid] = {binding, ent, now, false};
+    else holders::handover(b.eid, b.key.c_str(), previous, now, binding);
     (ok ? c_jumps : c_jumpFail).fetch_add(1);
     logf("WO121-MOTION eid=0x%X jump -> %s", b.eid, ok ? "accepted" : "refused");
 }
@@ -1881,7 +1892,7 @@ bool figure_jump_pending(uint32_t eid, void* ent, double now) {
     const auto it = g_deferredJumps.find(eid);
     if (it == g_deferredJumps.end() || !g_moves || !g_cfgMoves) return false;
     const auto& jump = it->second;
-    return now < jump.deadline && jump.scope.matches(jump_scope(eid, ent));
+    return now < jump.deadline && current_jump_binding(eid, jump.binding) && jump.scope.matches(jump_scope(eid, ent));
 }
 
 // WO-154 2: the local player's body is down when its physics is no living entity: the ragdoll of a
@@ -2004,11 +2015,12 @@ void tick() {
     for (auto jump = g_deferredJumps.begin(); jump != g_deferredJumps.end();) {
         const uint32_t eid = jump->first;
         void* ent = engine::entity_by_id(eid);
+        if (!current_jump_binding(eid, jump->second.binding)) { jump = g_deferredJumps.erase(jump); continue; }
         const auto disposition = remote::jump_after_handover(jump->second.scope, jump_scope(eid, ent), jump->second.deadline, now, holders::of(eid));
         if (g_moves && g_cfgMoves && disposition == remote::JumpDisposition::Wait) { ++jump; continue; }
         if (g_moves && g_cfgMoves && disposition == remote::JumpDisposition::Submit) {
             auto body = g_bodies.find(eid);
-            if (body != g_bodies.end() && body->second.avatar && body->second.ent == ent) launch_stream_jump(body->second, ent, now);
+            if (body != g_bodies.end() && body->second.avatar && body->second.ent == ent) launch_stream_jump(body->second, ent, now, jump->second.binding);
         }
         jump = g_deferredJumps.erase(jump);
     }
@@ -2022,12 +2034,13 @@ void tick() {
         // Only this attached figure's current actor may receive the request.
         if (!ent || it == g_bodies.end() || !it->second.avatar || it->second.ent != ent) continue;
         Body& b = it->second;
+        if (!current_jump_binding(e.eid, e.binding)) continue;
         if (holders::of(e.eid) == holders::Holder::Driver) {
             const auto scope = jump_scope(e.eid, ent);
             if (scope.actor == b.actor && scope.actor && scope.connection)
-                g_deferredJumps.try_emplace(e.eid, DeferredJump{scope, now + remote::kJumpHandoverS});
+                g_deferredJumps.try_emplace(e.eid, DeferredJump{e.binding, scope, now + remote::kJumpHandoverS});
         } else {
-            launch_stream_jump(b, ent, now);
+            launch_stream_jump(b, ent, now, e.binding);
         }
     }
     if (!g_freshPending.empty()) {   // WO-167 C1: a mark whose body never came
