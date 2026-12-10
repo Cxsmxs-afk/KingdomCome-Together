@@ -20,6 +20,7 @@ def main():
         "@ENTITY@": between("        void* e = engine::entity_by_id(p.eid);", "        const Stream& s = sIt", source.index("        const double silentS = sIt")),
         "@REBIND@": between("    const auto existing = g_bound.find(key);", "    Puppet& p = g_bound[key];", source.index("uint8_t bind_main(")),
         "@LOAD@": between("            rptimeline::forget(body.eid);", "    if (!loadsequence::allowed(loadStamp", source.index("    if (previousLoadStamp != loadStamp)")),
+        "@PLAYOUT_STORE@": between("        g_playoutByEid[p.eid] =", "        float pose[4];"),
         "@DROP@": between("bool stop_movement(", "// WO-110 R6"),
         "@RETRY@": between("    for (auto it = g_bound.begin();", "    const uint64_t loadStamp", source.index("void tick()")),
     }

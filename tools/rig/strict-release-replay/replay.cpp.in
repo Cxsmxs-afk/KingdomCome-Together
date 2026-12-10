@@ -14,7 +14,7 @@ using kcdmp::holders::Table;
 using kcdmp::holders::Holder;
 struct Puppet {
     std::string key="npc", name="npc";
-    uint64_t wuid=1, receipt=31, receiptLoad=1, receiptConnection=1, writes=0;
+    uint64_t playoutBinding=1, wuid=1, receipt=31, receiptLoad=1, receiptConnection=1, writes=0;
     uint32_t eid=42;
     void* ent;
     uint8_t pendingDrop=kOk;
@@ -25,7 +25,13 @@ void* current=&a;
 bool busy=true;
 unsigned wrongDriverStops=0;
 std::unordered_map<std::string,Puppet> g_bound;
-std::unordered_set<uint32_t> g_driftBlocked, g_playoutByEid;
+std::unordered_set<uint32_t> g_driftBlocked;
+struct BoundPlayout { uint64_t binding; double delay; };
+std::unordered_map<uint32_t,BoundPlayout> g_playoutByEid;
+uint64_t g_lastPlayoutBinding=2;
+void write_playout(Puppet& p, double renderDelay){
+@PLAYOUT_STORE@
+}
 struct Ragdolled {uint32_t eid; double at;};
 std::unordered_map<std::string,Ragdolled> g_ragdolled;
 constexpr double kRagdollGraceS=3;
@@ -81,7 +87,7 @@ void tick_cleanup(){
 Reason rebind(){
     const std::string key="npc";
     BindRequest req{}; req.eid=42;
-    void* e=current; uint64_t wuid=2;
+    void* e=current; uint64_t playoutBinding=1, wuid=2;
     auto refuse=[](Reason reason,const char*){return reason;};
 @REBIND@
     return kOk;
@@ -99,14 +105,18 @@ int run(const std::string& which){
     holders::table.synchronize({1,1},1);
     if(!holders::table.select(42,Holder::Writer,0).selected) return 2;
     if(which=="own"){
+        write_playout(p,0.125);
         if(releaseA()!=kOwnerBusy || g_bound.size()!=1 || holders::table.owner(42)!=Holder::Writer) return 1;
+        if (!g_playoutByEid.count(42)) return 1;
         busy=false;
         const bool ok=releaseA()==kOk && g_bound.empty() && holders::table.owner(42)!=Holder::Writer &&
-                      releaseA()==kEntityGone;
+                      releaseA()==kEntityGone && !g_playoutByEid.count(42);
         std::printf("own: busy -> completed once = %d\n",int(ok));
         return ok ? 0 : 1;
     }
     if(which=="disconnect" && releaseA()!=kOwnerBusy) return 2;
+    Puppet successor{}; successor.ent=&b; successor.playoutBinding=2;
+    write_playout(successor,0.25);
     current=&b; busy=false;
     holders::table.synchronize({1,2},2);
     if(!holders::table.select(42,Holder::Writer,0).selected) return 2;
@@ -126,11 +136,13 @@ int run(const std::string& which){
         else if(which!="missing-stream") return 2;
         tick_cleanup();
     }
+    const bool playoutPreserved=g_playoutByEid.count(42)==1;
+    std::printf("%s: successor playout preserved=%d\n",which.c_str(),int(playoutPreserved));
     const bool held=holders::table.owner(42)==Holder::Writer;
     std::printf("%s: B-driver=%u B-route=%u B-holder-preserved=%d B-timeline=%u B-controller=%u B-actions=%u B-measure=%u waits-for-B=%d\n",
         which.c_str(),wrongDriverStops,wo215::touchedB,int(held),rptimeline::touchedB,rpctrl::touchedB,
         timelineactions::touchedB,rpmeasure::touchedB,int(waitsForB));
-    return waitsForB || wrongDriverStops || wo215::touchedB || !held || rptimeline::touchedB || rpctrl::touchedB ||
+    return !playoutPreserved || waitsForB || wrongDriverStops || wo215::touchedB || !held || rptimeline::touchedB || rpctrl::touchedB ||
            timelineactions::touchedB || rpmeasure::touchedB ? 1 : 0;
 }
 }

@@ -378,7 +378,9 @@ std::atomic<uint32_t> c_activityDrift{0};   // WO-209: activity holds ended beca
 
 // Receipts never repeat in this DLL lifetime. Only the game thread issues them.
 uint64_t g_lastBindingReceipt = 0;
+uint64_t g_lastPlayoutBinding = 0;
 struct Puppet {
+    uint64_t playoutBinding = 0;
     bool strictReleasePending = false;
     uint64_t receipt = 0, receiptLoad = 0, receiptConnection = 0;
     // WO-221 C (the insisting engine): when the engine last moved the written body over 2 m, how long the next hold is, until when the
@@ -470,7 +472,8 @@ void snap_pose_floor(Puppet& p, float pose[4], float vz, double now) {
 
 std::unordered_map<std::string, Stream> g_streams;
 std::unordered_map<std::string, Puppet> g_bound;
-std::unordered_map<uint32_t, double> g_playoutByEid;   // WO-213 E.1: each written copy's render delay now (main thread)
+struct BoundPlayout { uint64_t binding; double delay; };
+std::unordered_map<uint32_t, BoundPlayout> g_playoutByEid;   // WO-213 E.1: each written copy's render delay now (main thread)
 
 // WO-147: a bound copy dropped because a blow ragdolled it (not-living) is still the host's copy while
 // it lies there -- the joiner's hit gate asks a moment after the blow (its own name and identity round
@@ -526,7 +529,9 @@ bool drop(std::unordered_map<std::string, Puppet>::iterator it, uint8_t reason, 
         g_ragdolled[it->first] = Ragdolled{it->second.eid, t};
     }
     g_driftBlocked.erase(it->second.eid);
-    g_playoutByEid.erase(it->second.eid);   // WO-213 E.1
+    const auto playout = g_playoutByEid.find(it->second.eid);
+    if (playout != g_playoutByEid.end() && playout->second.binding == it->second.playoutBinding)
+        g_playoutByEid.erase(playout);   // WO-213 E.1
     g_bound.erase(it);
     return true;
 }
@@ -1514,6 +1519,7 @@ uint8_t bind_main(const BindRequest& req, uint64_t* accepted) {
     const auto existing = g_bound.find(key);
     const bool rebind = existing != g_bound.end();
     const bool sameBody = rebind && existing->second.eid == req.eid && existing->second.ent == e && existing->second.wuid == wuid;
+    if (g_lastPlayoutBinding == UINT64_MAX) return refuse(kTableFull, "playout binding exhausted");
     if (rebind && !sameBody && !drop(existing, kUnbound, false))
         return refuse(kOwnerBusy, "the previous body is still releasing its engine request");
     Puppet& p = g_bound[key];
@@ -1521,7 +1527,16 @@ uint8_t bind_main(const BindRequest& req, uint64_t* accepted) {
     // WO-214 B: how long the stream this bind is for had been silent (a bind for a stream the host no longer sends drops at once)
     double streamAge = -1;
     { auto si = g_streams.find(key); if (si != g_streams.end() && si->second.lastSampleAt > 0) streamAge = now - si->second.lastSampleAt; }
+    // A real bind gets a fresh lifetime, even if the engine recycled the address.
+    // Preserve the delay on an in-place refresh only when this row actually owns it.
+    const uint64_t playoutBinding = ++g_lastPlayoutBinding;
+    if (sameBody) {
+        auto delay = g_playoutByEid.find(req.eid);
+        if (delay != g_playoutByEid.end() && delay->second.binding == p.playoutBinding)
+            delay->second.binding = playoutBinding;
+    }
     p = Puppet{};
+    p.playoutBinding = playoutBinding;
     p.key = key; p.name = req.name; p.eid = req.eid; p.ent = e; p.wuid = wuid;
     p.poseBoundAt = poseBoundAt;
     p.beast = beast;
@@ -2045,7 +2060,7 @@ void tick() {
             p.playout = wo213rules::playout_step(p.playout, p.playoutTarget, dt);
             renderDelay = p.playout;
         } else p.playout = -1;
-        g_playoutByEid[p.eid] = renderDelay;
+        g_playoutByEid[p.eid] = {p.playoutBinding, renderDelay};
         float pose[4];
         const RingSample* reachedSample = nullptr;
         // Phase 1: a walking person has one holder (the driver). Do not extrapolate
@@ -2068,7 +2083,7 @@ void tick() {
             renderDelay = kcdmp::walkhold::adaptive_delay_s(p.delay, gap);
             if (s.n > 0 && kcdmp::walkhold::place_now(now - s.ring[s.n - 1].at))
                 renderDelay = now - s.ring[s.n - 1].at;
-            g_playoutByEid[p.eid] = renderDelay;
+            g_playoutByEid[p.eid] = {p.playoutBinding, renderDelay};
         }
         bool ex = g_walkFromHost.load(std::memory_order_relaxed) && !p.beast && !fixedTl && kcdmp::walkhold::extrapolate_pose(oneHolder);   // WO-201 B10: in = allowed, out = extrapolated
         float segMps = 0.0f;
@@ -2076,7 +2091,7 @@ void tick() {
             if (!timed.ready()) { ++it; continue; } // the first sample is scheduled, not displayed early
             pose[0] = timed.x; pose[1] = timed.y; pose[2] = timed.z; pose[3] = timed.yaw;
             renderDelay = timed.bufferMs / 1000.0;
-            g_playoutByEid[p.eid] = renderDelay;
+            g_playoutByEid[p.eid] = {p.playoutBinding, renderDelay};
             ex = timed.extrapMs != 0 && timed.extrapMs < rptimeline::kMaxExtrapMs;
             segMps = std::sqrt(timed.vx * timed.vx + timed.vy * timed.vy);
             if (rpmeasure::shared_clock()) {
@@ -2492,7 +2507,7 @@ bool stream_info(const char* name, double* ageS, bool* bound) {
 
 double playout_delay_s(uint32_t eid) {
     const auto it = g_playoutByEid.find(eid);
-    return it == g_playoutByEid.end() ? -1.0 : it->second;
+    return it == g_playoutByEid.end() ? -1.0 : it->second.delay;
 }
 
 bool hit_check(const char* name, HitCheck* out) {
