@@ -25,7 +25,7 @@ void note_target(uint32_t eid, uint8_t peer, uint64_t targetHostMs, uint64_t bin
 void note_pose(uint32_t eid, uint8_t peer, const Output& sample, uint64_t binding);
 void note_action_pose(uint64_t actionHostMs, uint64_t appliedPoseHostMs);
 void forget(uint32_t eid, uint64_t binding);
-Frame frame(uint32_t eid, uint8_t peer);
+Frame frame(uint32_t eid, uint8_t peer, uint64_t binding);
 Counts snapshot();
 
 } // namespace kcdmp::rptimeline

@@ -200,6 +200,7 @@ struct Observations {
 struct Peer {
     Observations observations;
     uint32_t eid = 0;
+    uint64_t binding = 0;
     uint32_t lastSender = 0;
 };
 
@@ -227,19 +228,21 @@ public:
         aggregate_.hop.add(measured);
     }
 
-    void pose(uint8_t peer, uint32_t eid, uint32_t sender, uint32_t now, bool sharedClock, double correctionCm, bool hard) {
-        if (eid == 0) return;
+    void pose(uint8_t peer, uint32_t eid, uint64_t binding, uint32_t sender, uint32_t now, bool sharedClock, double correctionCm, bool hard) {
+        if (!eid || !binding) return;
         auto* entry = peer_at(peer);
         if (!entry) return;
         auto& body = *entry;
-        if (body.eid != eid) {
+        if (body.eid != eid || body.binding != binding) {
             // An entity identity can belong to only one measured peer at a time.
-            forget(eid);
+            uint8_t previousPeer;
+            if (peer_of(eid, previousPeer) && previousPeer != peer) peers_[previousPeer].reset();
             if (body.eid != 0) {
                 body.observations.reset();
                 body.lastSender = 0;
             }
             body.eid = eid;
+            body.binding = binding;
         }
 
         auto& local = body.observations;
@@ -289,9 +292,13 @@ public:
         return body && body->eid != 0 && (eid == 0 || body->eid == eid);
     }
 
-    void forget(uint32_t eid) {
+    bool owns(uint8_t peer, uint32_t eid, uint64_t binding) const {
+        return binding && has_body(peer, eid) && peers_[peer]->binding == binding;
+    }
+
+    void forget(uint32_t eid, uint64_t binding) {
         uint8_t peer = 0;
-        if (peer_of(eid, peer)) peers_[peer].reset();
+        if (peer_of(eid, peer) && owns(peer, eid, binding)) peers_[peer].reset();
     }
 
     void reset() {

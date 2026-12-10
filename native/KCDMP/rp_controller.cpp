@@ -12,6 +12,7 @@ namespace {
 
 struct Body {
     uint32_t eid = 0;
+    uint64_t binding = 0;
     uint64_t lastReport = 0;
     Fallback previous = Fallback::None;
     Counts counts;
@@ -44,9 +45,9 @@ void report(const Body& b, unsigned peer) {
          static_cast<U>(b.gait[0]), static_cast<U>(b.gait[1]), static_cast<U>(b.gait[2]), static_cast<U>(b.gait[3]));
 }
 
-Body& body(uint32_t eid, uint8_t peer) {
+Body& body(uint32_t eid, uint8_t peer, uint64_t binding) {
     auto& row = g_bodies[peer];
-    if (row.eid != eid) { row = {}; row.eid = eid; }
+    if (row.eid != eid || row.binding != binding) { row = {}; row.eid = eid; row.binding = binding; }
     return row;
 }
 
@@ -68,9 +69,9 @@ void synchronize(bool on, rpmeasure::ReceiverScope scope) {
     g_total = {};
 }
 
-void request(uint32_t eid, uint8_t peer, bool accepted, unsigned gait) {
-    if (!eid || !current()) return;
-    auto& row = body(eid, peer);
+void request(uint32_t eid, uint8_t peer, uint64_t binding, bool accepted, unsigned gait) {
+    if (!eid || !binding || !current()) return;
+    auto& row = body(eid, peer, binding);
     if (accepted) {
         ++row.counts.ctrl_frames; ++g_total.ctrl_frames;
         ++row.counts.req_ok; ++g_total.req_ok;
@@ -82,9 +83,9 @@ void request(uint32_t eid, uint8_t peer, bool accepted, unsigned gait) {
     maybe_report(row, peer);
 }
 
-void fallback(uint32_t eid, uint8_t peer, Fallback why) {
-    if (!eid || !current()) return;
-    auto& row = body(eid, peer);
+void fallback(uint32_t eid, uint8_t peer, uint64_t binding, Fallback why) {
+    if (!eid || !binding || !current()) return;
+    auto& row = body(eid, peer, binding);
     if (row.previous == why) return;
     row.previous = why;
     switch (why) {
@@ -97,9 +98,9 @@ void fallback(uint32_t eid, uint8_t peer, Fallback why) {
     maybe_report(row, peer);
 }
 
-void place(uint32_t eid, uint8_t peer, Relocation reason) {
-    if (!eid || !current()) return;
-    auto& row = body(eid, peer);
+void place(uint32_t eid, uint8_t peer, uint64_t binding, Relocation reason) {
+    if (!eid || !binding || !current()) return;
+    auto& row = body(eid, peer, binding);
     switch (reason) {
         case Relocation::Join: ++row.counts.hard_tp_join; ++g_total.hard_tp_join; break;
         case Relocation::Respawn: ++row.counts.hard_tp_respawn; ++g_total.hard_tp_respawn; break;
@@ -109,18 +110,18 @@ void place(uint32_t eid, uint8_t peer, Relocation reason) {
     report(row, peer);
 }
 
-void observed(uint32_t eid, uint8_t peer, uint64_t elapsedMs, bool pulled) {
-    if (!eid || !elapsedMs || !current()) return;
-    auto& row = body(eid, peer);
+void observed(uint32_t eid, uint8_t peer, uint64_t binding, uint64_t elapsedMs, bool pulled) {
+    if (!eid || !binding || !elapsedMs || !current()) return;
+    auto& row = body(eid, peer, binding);
     row.counts.pull_observed_ms += elapsedMs; g_total.pull_observed_ms += elapsedMs;
     if (pulled) { ++row.counts.pulls; ++g_total.pulls; }
 }
 
-void forget(uint32_t eid) {
-    if (!eid) return;
+void forget(uint32_t eid, uint64_t binding) {
+    if (!eid || !binding) return;
     for (unsigned peer = 0; peer < g_bodies.size(); ++peer) {
         auto& row = g_bodies[peer];
-        if (row.eid != eid) continue;
+        if (row.eid != eid || row.binding != binding) continue;
         if (row.lastReport && current()) report(row, peer);
         row = {};
     }

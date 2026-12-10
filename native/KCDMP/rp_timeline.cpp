@@ -131,10 +131,10 @@ void forget(uint32_t eid, uint64_t binding) {
     }
 }
 
-Frame frame(uint32_t eid, uint8_t peer) {
+Frame frame(uint32_t eid, uint8_t peer, uint64_t binding) {
     if (!g_enabled || !eid || !same_receiver()) return {};
     const auto& row = g_bodies[peer];
-    return row.eid == eid ? row.display : Frame{};
+    return binding && row.eid == eid && row.binding == binding ? row.display : Frame{};
 }
 
 Counts snapshot() {

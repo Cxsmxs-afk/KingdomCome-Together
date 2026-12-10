@@ -386,7 +386,7 @@ Remote remote_frame(const RemoteIn& in, float observed[3]) {
     const double dt = d.lastAt > 0.0 ? in.now - d.lastAt : 0.0;
     const float moved = d.havePrev ? rpctrl::distance(d.prev, observed) : 0.f;
     if (d.request.active() && d.havePrev && dt >= 0.001 && dt <= 0.250)
-        rpctrl::observed(in.eid, in.peer, static_cast<uint64_t>(std::round(dt * 1000.0)),
+        rpctrl::observed(in.eid, in.peer, in.binding, static_cast<uint64_t>(std::round(dt * 1000.0)),
                          rpctrl::pull(moved, d.wantPrev, dt));
     if (in.now < d.restUntil) return writer();
     if (d.request.active() && d.havePrev && dt >= 0.001 && dt <= 0.250 && d.wantPrev >= 0.5f &&
@@ -402,7 +402,7 @@ Remote remote_frame(const RemoteIn& in, float observed[3]) {
     bool attempted = false;
     const bool accepted = send(d, {in.ent, actor, controller_of(actor)}, plan.walking, plan.move, plan.speed, plan.gait, plan.endM, in.now,
                                plan.face, &attempted);
-    if (attempted) rpctrl::request(in.eid, in.peer, accepted, static_cast<unsigned>(plan.gait));
+    if (attempted) rpctrl::request(in.eid, in.peer, in.binding, accepted, static_cast<unsigned>(plan.gait));
     if (!accepted) {
         d.restUntil = in.now + 1.0;
         return writer();

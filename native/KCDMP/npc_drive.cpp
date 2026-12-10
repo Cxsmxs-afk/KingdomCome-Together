@@ -545,6 +545,8 @@ bool drop(std::unordered_map<std::string, Puppet>::iterator it, uint8_t reason, 
         // Bind publication already excluded an active outgoing driver and
         // superseded its route. An EID-only cleanup here would address B.
         rptimeline::forget(it->second.eid, it->second.playoutBinding);
+        rpctrl::forget(it->second.eid, it->second.playoutBinding);
+        rpmeasure::forget(it->second.eid, it->second.playoutBinding);
         g_bound.erase(it);
         return true;
     }
@@ -555,10 +557,10 @@ bool drop(std::unordered_map<std::string, Puppet>::iterator it, uint8_t reason, 
     logf("MP-NPCWRITE npc=%s event=drop reason=%s eid=0x%X writes=%llu", it->second.name.c_str(), reason_name(reason),
          it->second.eid, static_cast<unsigned long long>(it->second.writes));
     motion::body_released(it->second.key.c_str(), it->second.eid);   // WO-121: gait/combat hand the body back
-    rpmeasure::forget(it->second.eid);
     rptimeline::forget(it->second.eid, it->second.playoutBinding);
+    rpmeasure::forget(it->second.eid, it->second.playoutBinding);
     timelineactions::forget(it->second.eid);
-    rpctrl::forget(it->second.eid);
+    rpctrl::forget(it->second.eid, it->second.playoutBinding);
     if (tell) notify_drop(reason, it->second.name);
     if (reason == kNotLiving) {   // WO-147: remembered for the hit gate (a ragdoll is a moment, not a release)
         const double t = now_s();
@@ -1690,7 +1692,7 @@ void tick() {
                 body.pendingDrop = kEntityGone;
                 continue;
             }
-            rpctrl::forget(body.eid);
+            rpctrl::forget(body.eid, body.playoutBinding);
         }
     }
     if (loadDrain) {
@@ -2074,7 +2076,7 @@ void tick() {
             const bool stopped = hold == holders::Holder::Probe ? bodydrive::release(p.eid, "probe", p.playoutBinding)
                                                                  : stop_movement(p.eid, "held", p.playoutBinding);
             if (!stopped || !holders::handover(p.eid, p.name.c_str(), hold, now)) { ++it; continue; }
-            if (remoteController && measure) rpctrl::fallback(p.eid, measuredPeer, fallback);
+            if (remoteController && measure) rpctrl::fallback(p.eid, measuredPeer, p.playoutBinding, fallback);
             p.seatPrevWriter = holders::name(hold);
             // WO-163 (A5): a swing hold is a fight hold -- the frame is an unwritten one, the engine's position is what is seen.
             // The other reasons are not a fight: no hold, no step across them.
@@ -2101,7 +2103,7 @@ void tick() {
             if (psOk) p.noPhys = !ps.present;   // WO-215 A: physics comes and goes with this machine's physics range
             if (!p.beast && psOk && ps.present && !ps.living) {   // WO-144: a horse's is never a living entity
                 auto cur = it++;
-                if (remoteController && measure) rpctrl::fallback(p.eid, measuredPeer, rpctrl::Fallback::Ragdoll);
+                if (remoteController && measure) rpctrl::fallback(p.eid, measuredPeer, p.playoutBinding, rpctrl::Fallback::Ragdoll);
                 drop(cur, kNotLiving, true);
                 continue;
             }
@@ -2207,7 +2209,7 @@ void tick() {
                 if (rpctrl::distance(observed, pose) <= 0.15f && std::fabs(wrap_pi(yaw_of(e) - pose[3])) <= 0.20f) {
                     rptimeline::note_pose(p.eid, measuredPeer, timed, p.playoutBinding);
                     if (reachedSample && reachedSample->sourceId == measuredPeer) {
-                        rpmeasure::note_pose(measuredPeer, p.eid, reachedSample->reader, reachedSample->senderMs,
+                        rpmeasure::note_pose(measuredPeer, p.eid, p.playoutBinding, reachedSample->reader, reachedSample->senderMs,
                                              static_cast<uint32_t>(local_ms(now)), 0.0, false);
                     }
                 }
@@ -2224,7 +2226,7 @@ void tick() {
             }
         }
         if (figure && !bodydrive::release(p.eid, "partner writer handover", p.playoutBinding)) { ++it; continue; }
-        if (remoteController && measure) rpctrl::fallback(p.eid, measuredPeer, fallback);
+        if (remoteController && measure) rpctrl::fallback(p.eid, measuredPeer, p.playoutBinding, fallback);
         // WO-215 A: the route. A copy on the ground moves by the engine's own movement request toward its stream (the writer does not
         // write it); the writer corrects a body the stream left over mp_route_correct_m behind (a blend, never a snap) and keeps what the
         // route cannot do: figures, beasts, riders, falls, fighting bodies, a body whose request the engine refused (wo215_rules.h).
@@ -2395,7 +2397,7 @@ void tick() {
         }
         if (wrote) { ++writing; g_statWrites.fetch_add(1, std::memory_order_relaxed); npctrace::note_write(e, pose); }
         if (wrote && remoteController && measure && p.curValid && rpctrl::distance(pose, p.curRead) > rpctrl::kHardStepM)
-            rpctrl::place(p.eid, measuredPeer, hardRelocation ? p.relocation.kind : rpctrl::Relocation::None);
+            rpctrl::place(p.eid, measuredPeer, p.playoutBinding, hardRelocation ? p.relocation.kind : rpctrl::Relocation::None);
         if (wrote && hardRelocation) p.relocation.consume();
         if (useTimeline && !seatPlace && matched && pose[0] == streamX && pose[1] == streamY &&
             std::fabs(wrap_pi(pose[3] - timed.yaw)) < 0.001f)
@@ -2407,7 +2409,7 @@ void tick() {
             const double place = kcdmp::walkhold::kPlaceM;
             const bool hard = dx * dx + dy * dy >= place * place;
             const uint32_t appliedMs = reachedSender ? static_cast<uint32_t>(static_cast<uint64_t>(now_s() * 1000.0)) : 0;
-            rpmeasure::note_pose(measuredPeer, p.eid, reachedScope, reachedSender, appliedMs, correctionCm, hard);
+            rpmeasure::note_pose(measuredPeer, p.eid, p.playoutBinding, reachedScope, reachedSender, appliedMs, correctionCm, hard);
         }
         if (p.curValid) {   // WO-163 (A5): cur = the engine's position before our write; pose = ours; the applied one is the render position
             const bool engaged = now < p.holdUntil || p.blending || (s.haveSt2 && (s.st2.bits & motion::kBitCombat) != 0 && now - s.st2At < 2.0);
@@ -2517,13 +2519,24 @@ bool is_bound_eid(uint32_t eid) {
     return false;
 }
 
-PartnerPose partner_pose(uint32_t eid, uint8_t peer, void* entity) {
+static const Puppet* current_partner(uint32_t eid, uint8_t peer, void* entity) {
     char name[16]{};
     std::snprintf(name, sizeof name, "kcd2mp_%u", static_cast<unsigned>(peer));
-    const auto body = g_bound.find(name);
-    if (body == g_bound.end() || !entity || body->second.ent != entity || body->second.eid != eid ||
-        body->second.pendingDrop != kOk || g_qpcPeriod <= 0.0) return {};
-    const auto found = g_streams.find(body->second.key);
+    const auto it = g_bound.find(name);
+    if (it == g_bound.end() || !entity || it->second.ent != entity || it->second.eid != eid ||
+        it->second.superseded || it->second.pendingDrop != kOk) return nullptr;
+    return &it->second;
+}
+
+uint64_t partner_binding(uint32_t eid, uint8_t peer, void* entity) {
+    const auto* body = current_partner(eid, peer, entity);
+    return body ? body->playoutBinding : 0;
+}
+
+PartnerPose partner_pose(uint32_t eid, uint8_t peer, void* entity) {
+    const auto* body = current_partner(eid, peer, entity);
+    if (!body || g_qpcPeriod <= 0.0) return {};
+    const auto found = g_streams.find(body->key);
     if (found == g_streams.end() || found->second.n <= 0) return {};
     const auto& stream = found->second;
     const auto& newest = stream.ring[stream.n - 1];
@@ -2531,7 +2544,7 @@ PartnerPose partner_pose(uint32_t eid, uint8_t peer, void* entity) {
         newest.reader.firstByteQpc < stream.lastArrivalQpc) return {};
     const double arrived = qpc_to_s(stream.lastArrivalQpc);
     const double now = now_s();
-    if (arrived <= (std::max)(body->second.poseBoundAt, g_timelinePoseSince) || arrived > now) return {};
+    if (arrived <= (std::max)(body->poseBoundAt, g_timelinePoseSince) || arrived > now) return {};
     return {newest.reader.receiver.lifecycle, newest.reader.receiver.connection, newest.reader.life, newest.reader.loadStamp,
             local_ms(now - arrived), newest.hostMs};
 }

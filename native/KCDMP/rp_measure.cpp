@@ -79,11 +79,11 @@ bool shared_clock() {
     return g_window.shared_clock();
 }
 
-void forget(uint32_t eid) {
+void forget(uint32_t eid, uint64_t binding) {
     synchronize();
     uint8_t peer = 0;
-    if (g_window.shared_clock() && g_ledger.peer_of(eid, peer)) report_figure(peer, true);
-    g_ledger.forget(eid);
+    if (g_window.shared_clock() && g_ledger.peer_of(eid, peer) && g_ledger.owns(peer, eid, binding)) report_figure(peer, true);
+    g_ledger.forget(eid, binding);
 }
 
 void note_hop(uint8_t peer, SampleScope source, int64_t agentArrivalQpc, double milliseconds) {
@@ -94,15 +94,16 @@ void note_hop(uint8_t peer, SampleScope source, int64_t agentArrivalQpc, double 
         g_ledger.hop(peer, milliseconds);
 }
 
-void note_pose(uint8_t peer, uint32_t eid, SampleScope source, uint32_t senderMs, uint32_t appliedMs,
+void note_pose(uint8_t peer, uint32_t eid, uint64_t binding, SampleScope source, uint32_t senderMs, uint32_t appliedMs,
                double correctionCm, bool hardPlacement) {
     const auto receiver = synchronize();
     uint32_t age = 0;
+    if (!binding) return;
     const bool validWriterSource = eid != 0 && g_window.shared_clock() &&
                                    sample_in_window(source, receiver, g_window_start_qpc) &&
                                    sender_age_ms(senderMs, appliedMs, age);
-    if (g_window.observe_pose(g_ledger.has_body(peer, eid), validWriterSource))
-        g_ledger.pose(peer, eid, senderMs, appliedMs, validWriterSource, correctionCm, hardPlacement);
+    if (g_window.observe_pose(g_ledger.owns(peer, eid, binding), validWriterSource))
+        g_ledger.pose(peer, eid, binding, senderMs, appliedMs, validWriterSource, correctionCm, hardPlacement);
 }
 
 void note_action(uint32_t eid, uint64_t pipeReadMs) {

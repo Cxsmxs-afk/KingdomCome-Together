@@ -189,6 +189,7 @@ struct PartnerPose {
     uint64_t lifecycle = 0, connection = 0, life = 0, load = 0;
     uint64_t ageMs = 0, sourceHostMs = 0;
 };
+uint64_t partner_binding(uint32_t eid, uint8_t peer, void* entity);
 PartnerPose partner_pose(uint32_t eid, uint8_t peer, void* entity);
 
 // WO-131 1b: is a hit on this name's local body a hit on the host's NPC? Main

@@ -88,6 +88,7 @@ struct RangedHand {
     bool entered = false, uncertain = false;
 };
 struct Body {
+    uint64_t binding;
     void* entity;
     void* actor;
     uint8_t peer;
@@ -100,6 +101,7 @@ struct Body {
     RangedHand rangedHand{};
 };
 struct Observation {
+    uint64_t binding;
     uint32_t eid;
     uint8_t peer;
     void* entity;
@@ -220,13 +222,13 @@ bool entity_matches(uint32_t eid, uint8_t peer, void* entity) {
     return name && rpmeasure::partner_id(name, actual) && actual == peer;
 }
 
-bool body_matches(uint32_t eid, uint8_t peer, void* entity, void* actor) {
-    return npcdrive::is_bound_eid(eid) && entity_matches(eid, peer, entity) &&
+bool body_matches(uint32_t eid, uint8_t peer, void* entity, void* actor, uint64_t binding) {
+    return binding && npcdrive::partner_binding(eid, peer, entity) == binding && entity_matches(eid, peer, entity) &&
            (!actor || actor == motion::actor_of(eid));
 }
 
-rptimeline::Frame matched_frame(uint32_t eid, uint8_t peer) {
-    const auto frame = rptimeline::frame(eid, peer);
+rptimeline::Frame matched_frame(uint32_t eid, uint8_t peer, uint64_t binding) {
+    const auto frame = rptimeline::frame(eid, peer, binding);
     return frame.lifecycle == g_scope.lifecycle && frame.connection == g_scope.connection ? frame : rptimeline::Frame{};
 }
 
@@ -238,15 +240,17 @@ std::optional<npcdrive::PartnerPose> matched_live_pose(uint32_t eid, const Body&
 }
 
 Body* lookup_body(uint32_t eid, uint8_t peer, void* entity, void* actor) {
+    const uint64_t binding = npcdrive::partner_binding(eid, peer, entity);
+    if (!binding) return nullptr;
     auto it = g_bodies.find(eid);
-    if (it != g_bodies.end() && (it->second.entity != entity || it->second.peer != peer || it->second.actor != actor)) {
+    if (it != g_bodies.end() && (it->second.binding != binding || it->second.entity != entity || it->second.peer != peer || it->second.actor != actor)) {
         forget_pending(eid, it->second, "body-replaced");
         g_bodies.erase(it);
         it = g_bodies.end();
     }
     if (it == g_bodies.end()) {
         if (g_bodies.size() >= kMaxBodies) return nullptr;
-        it = g_bodies.emplace(eid, Body{entity, actor, peer}).first;
+        it = g_bodies.emplace(eid, Body{binding, entity, actor, peer}).first;
     }
     return &it->second;
 }
@@ -294,7 +298,7 @@ void dispatch_typed(uint32_t eid, Body& body, Pending action, bool timed, bool l
     const uint64_t token = ++g_nextToken;
     const uint64_t watchMs = event.kind == rpcombat::kKo ? kKoWatchMs : kWatchMs;
     // Providers may confirm synchronously. Publish the observation before any native call.
-    g_observing.emplace(token, Observation{eid, body.peer, body.entity, body.actor, now + watchMs, action, livePose});
+    g_observing.emplace(token, Observation{body.binding, eid, body.peer, body.entity, body.actor, now + watchMs, action, livePose});
     bool watching = false;
     const char* refused = "engine-refused";
     if (event.kind == rpcombat::kKo) {
@@ -331,7 +335,7 @@ Receipt declare_ranged_hand(const RangedHandRequest& request, const HandItemClas
         !loadsequence::allows(current.load, loadsequence::Access::Live)) return Invalid;
     void* entity = engine::entity_by_id(eid);
     void* actor = motion::actor_of(eid);
-    if (!actor || !body_matches(eid, peer, entity, actor)) return Invalid;
+    if (!actor || !entity_matches(eid, peer, entity)) return Invalid;
     Body* body = lookup_body(eid, peer, entity, actor);
     if (!body) return Unavailable;
     auto& hand = body->rangedHand;
@@ -367,10 +371,10 @@ HandObservation observe_ranged_hand(const RangedHandRequest& request, const Hand
     auto& body = entry->second;
     auto& hand = body.rangedHand;
     if (!(hand.fence == fence) || hand.expected != expected || !hand.entered || hand.uncertain ||
-        !body_matches(eid, peer, body.entity, body.actor)) return {Blocked};
+        !body_matches(eid, peer, body.entity, body.actor, body.binding)) return {Blocked};
     HandObservation result{Accepted};
     result.known = wo143::rp_observe_hands(eid, result.left, result.right);
-    if (!(scope_now() == current) || !body_matches(eid, peer, body.entity, body.actor)) return {Blocked};
+    if (!(scope_now() == current) || !body_matches(eid, peer, body.entity, body.actor, body.binding)) return {Blocked};
     if (expected == HandItemClass{} ||
         !class_in_confirmed_slot(hand.slot, result.known, result.left, result.right, expected)) {
         hand.slot = HandSlot::Unknown;
@@ -459,7 +463,7 @@ Receipt register_combat(const uint8_t* bytes, size_t size, Scope received) {
     const auto eid = registration.eid;
     void* entity = engine::entity_by_id(eid);
     if (!entity_matches(eid, registration.peer, entity) || !npcdrive::is_bound_eid(eid)) return Invalid;
-    if (!wo216::lifecycle_gameplay() && !matched_frame(eid, registration.peer).appliedHostMs) return Blocked;
+    if (!wo216::lifecycle_gameplay() && !matched_frame(eid, registration.peer, npcdrive::partner_binding(eid, registration.peer, entity)).appliedHostMs) return Blocked;
     void* actor = motion::actor_of(eid);
     if (!actor || wo208::probe_owned(eid) || !hits::visual_damage_ready(eid)) return Blocked;
     Body* body = lookup_body(eid, registration.peer, entity, actor);
@@ -497,7 +501,7 @@ Receipt submit_combat(const uint8_t* bytes, size_t size, Scope received, uint64_
     const bool recovering = tracked_wake(event, *body);
     if (!recovering && ((!g_enabled || !g_remoteCombat) || (event.kind == rpcombat::kKo && event.stage == 0)))
         return Unavailable;
-    const auto frame = matched_frame(eid, event.peer);
+    const auto frame = matched_frame(eid, event.peer, body->binding);
     if (!wo216::lifecycle_gameplay() && !frame.appliedHostMs && !recovering) return Blocked;
     body->typedRecent.observe_target(frame.targetHostMs);
     if (!frame.targetHostMs && rpcombat::uses_row(event.kind)) {
@@ -562,7 +566,7 @@ void tick() {
     const uint64_t now = GetTickCount64();
     for (auto it = g_observing.begin(); it != g_observing.end();) {
         const auto& watched = it->second;
-        const bool matches = body_matches(watched.eid, watched.peer, watched.entity, watched.actor);
+        const bool matches = body_matches(watched.eid, watched.peer, watched.entity, watched.actor, watched.binding);
         if (matches && now < watched.deadline) {
             ++it;
             continue;
@@ -578,13 +582,13 @@ void tick() {
             ++it;
             continue;
         }
-        if (!body_matches(eid, body.peer, body.entity, body.actor)) {
+        if (!body_matches(eid, body.peer, body.entity, body.actor, body.binding)) {
             forget_pending(eid, body, "body-replaced");
             it = g_bodies.erase(it);
             continue;
         }
         ++it;
-        const auto frame = matched_frame(eid, body.peer);
+        const auto frame = matched_frame(eid, body.peer, body.binding);
         const auto& next = body.pending.front();
         const bool timed = due(next.hostMs, frame.appliedHostMs, frame.targetHostMs);
         auto schedule = rpcombat::Schedule::Run;
@@ -634,7 +638,7 @@ void tick() {
         wo187::note_move(eid);
         rpmeasure::note_action(eid, action.readMs);
         report(eid, body.peer, action, "queued", 0, timed ? "timed" : "missing-current-pose");
-        if (watching) g_observing.emplace(token, Observation{eid, body.peer, body.entity, body.actor, now + kWatchMs, std::move(action)});
+        if (watching) g_observing.emplace(token, Observation{body.binding, eid, body.peer, body.entity, body.actor, now + kWatchMs, std::move(action)});
         else report(eid, body.peer, action, "unconfirmed", 0, "watch-unavailable");
     }
 }
@@ -645,11 +649,11 @@ void observed(uint64_t token, bool installed) {
     if (it == g_observing.end()) return;
     auto entry = std::move(it->second);
     g_observing.erase(it);
-    if (!installed || !body_matches(entry.eid, entry.peer, entry.entity, entry.actor)) {
+    if (!installed || !body_matches(entry.eid, entry.peer, entry.entity, entry.actor, entry.binding)) {
         settle(entry.eid, entry.peer, entry.action, Dispatch::Uncertain, "unconfirmed", installed ? "body-replaced" : "not-installed");
         return;
     }
-    const uint64_t shown = matched_frame(entry.eid, entry.peer).appliedHostMs;
+    const uint64_t shown = matched_frame(entry.eid, entry.peer, entry.binding).appliedHostMs;
     if (shown && (!entry.action.typed || rpcombat::uses_row(entry.action.kind)))
         rptimeline::note_action_pose(entry.action.hostMs, shown);
     if (entry.action.typed) {

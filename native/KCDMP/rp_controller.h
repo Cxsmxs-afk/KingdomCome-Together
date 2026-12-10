@@ -15,11 +15,11 @@ struct Counts {
 
 // Main thread only. Counters follow the current lifecycle, pipe and mode.
 void synchronize(bool on, rpmeasure::ReceiverScope scope);
-void request(uint32_t eid, uint8_t peer, bool accepted, unsigned gait);
-void fallback(uint32_t eid, uint8_t peer, Fallback why);
-void place(uint32_t eid, uint8_t peer, Relocation reason);
-void observed(uint32_t eid, uint8_t peer, uint64_t elapsedMs, bool pulled);
-void forget(uint32_t eid);
+void request(uint32_t eid, uint8_t peer, uint64_t binding, bool accepted, unsigned gait);
+void fallback(uint32_t eid, uint8_t peer, uint64_t binding, Fallback why);
+void place(uint32_t eid, uint8_t peer, uint64_t binding, Relocation reason);
+void observed(uint32_t eid, uint8_t peer, uint64_t binding, uint64_t elapsedMs, bool pulled);
+void forget(uint32_t eid, uint64_t binding);
 Counts snapshot();
 
 } // namespace kcdmp::rpctrl
