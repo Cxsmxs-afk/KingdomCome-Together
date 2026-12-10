@@ -118,6 +118,18 @@ bool load_cleanup(){
 int run(const std::string& which, bool published){
     Puppet p{}; p.ent=&a; g_bound.emplace(p.key,p);
     holders::table.synchronize({1,1},1);
+    if(which=="bound-shot"){
+        auto& body=g_bound.at("npc");
+        const auto eid=body.eid;
+        const double now=0;
+        if(!(@SHOT_SELECT@)) return 2;
+        const auto lease=holders::table.acquire(eid,Holder::OneShot,"pose",holders::Claim::Held,body.playoutBinding);
+        if(!lease) return 1;
+        busy=false;
+        if(releaseA()!=kOwnerBusy || driverAttempts || routeAttempts) return 1;
+        holders::table.finish(eid,lease);
+        return releaseA()!=kOk || !g_bound.empty() || holders::table.owner(eid)!=Holder::None;
+    }
     if((which=="seat-pose" || which=="active-seat") || which=="seat-hold" || which=="activity-hold"){
         const double now=0;
         const auto hold=which=="activity-hold" ? Holder::Activity : Holder::Seat;

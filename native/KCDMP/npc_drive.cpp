@@ -1400,7 +1400,8 @@ bool unparented_body(uint32_t eid) {
     return entity && is_a(entity, g_vftEntity) && get_parent(entity, &parent) && !parent;
 }
 
-bool begin_oneshot(uint32_t eid, uint16_t holdMs) {
+bool begin_oneshot(uint32_t eid, uint16_t holdMs, uint64_t& binding) {
+    binding = 0;
     if (!eid || !holdMs || wo210kd::held_down(eid)) return false;
     synchronize_activity_scope();
     void* entity = engine::entity_by_id(eid);
@@ -1414,12 +1415,13 @@ bool begin_oneshot(uint32_t eid, uint16_t holdMs) {
         auto& body = entry.second;
         if (body.eid != eid) continue;
         const auto stream = g_streams.find(body.key);
-        if (body.ent != entity || body.pendingDrop != kOk || activity_held(eid) ||
+        if (!body.playoutBinding || body.superseded || body.ent != entity || body.pendingDrop != kOk || activity_held(eid) ||
             (stream != g_streams.end() && (stream->second.flags & (0x01 | 0x02 | 0x10))))
             return false;
         const double now = now_s();
-        if (!stop_movement(eid, "one-shot", body.playoutBinding) || !holders::handover(eid, body.name.c_str(), holders::Holder::OneShot, now))
+        if (!stop_movement(eid, "one-shot", body.playoutBinding) || !holders::handover(eid, body.name.c_str(), holders::Holder::OneShot, now, body.playoutBinding))
             return false;
+        binding = body.playoutBinding;
         body.holdUntil = (std::max)(body.holdUntil, now + holdMs / 1000.0);
         body.haveLast = body.havePrev = false;
         body.blendPending = true;
@@ -2080,7 +2082,7 @@ void tick() {
             const bool stopped = hold == holders::Holder::Probe ? bodydrive::release(p.eid, "probe", p.playoutBinding)
                                                                  : stop_movement(p.eid, "held", p.playoutBinding);
             if (!stopped || !holders::handover(p.eid, p.name.c_str(), hold, now,
-                    (hold == holders::Holder::Seat || hold == holders::Holder::Activity) ? p.playoutBinding : 0)) { ++it; continue; }
+                    (hold == holders::Holder::Seat || hold == holders::Holder::Activity || hold == holders::Holder::OneShot) ? p.playoutBinding : 0)) { ++it; continue; }
             if (remoteController && measure) rpctrl::fallback(p.eid, measuredPeer, p.playoutBinding, fallback);
             p.seatPrevWriter = holders::name(hold);
             // WO-163 (A5): a swing hold is a fight hold -- the frame is an unwritten one, the engine's position is what is seen.

@@ -52,7 +52,7 @@ namespace kcdmp::main_thread { unsigned long long frame_count() { return now; } 
 namespace kcdmp::wo221 { bool add_status(const char*,StatusFn) { return false; } }
 namespace kcdmp::fault { void on_fault(Site&) noexcept { std::abort(); } }
 namespace kcdmp::wo210kd { bool held_down(uint32_t) { return false; } }
-namespace kcdmp::npcdrive { double now_s() { return now/1000.; } bool begin_oneshot(uint32_t,uint16_t) { return true; } }
+namespace kcdmp::npcdrive { double now_s() { return now/1000.; } bool begin_oneshot(uint32_t,uint16_t,uint64_t& binding) { binding=0; return true; } }
 namespace kcdmp::motion {
 bool figure_jump_hold(uint32_t,void*,double) { return false; }
 bool combat_parts(uint32_t id,bool,void** actor,void** model) { *actor=*model=&bodies[id]; return true; }

@@ -665,8 +665,9 @@ std::optional<holders::Permit> request_pose(uint32_t eid, uint16_t holdMs) {
     using holders::Holder;
     const Holder old = holders::of(eid);
     const bool activity = old == Holder::Seat || old == Holder::Activity;
-    if (!activity && !npcdrive::begin_oneshot(eid, holdMs)) return std::nullopt;
-    auto permit = holders::may_place(eid, activity ? old : Holder::OneShot, "wo143.one_shot_pose");
+    uint64_t binding = 0;
+    if (!activity && !npcdrive::begin_oneshot(eid, holdMs, binding)) return std::nullopt;
+    auto permit = holders::may_place(eid, activity ? old : Holder::OneShot, "wo143.one_shot_pose", holders::Claim::Available, binding);
     if (!permit) return std::nullopt;
     return std::optional<holders::Permit>(std::move(permit));
 }

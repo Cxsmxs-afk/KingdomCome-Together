@@ -831,9 +831,10 @@ const char* swing_result_name(SwingResult r) {
 
 std::optional<holders::Permit> begin_combat_pose(uint32_t eid, const char* path, uint16_t holdMs) {
     void* body = engine::entity_by_id(eid);
+    uint64_t binding = 0;
     if (!body || wo210kd::held_down(eid) || motion::figure_jump_hold(eid, body, npcdrive::now_s()) ||
-        !npcdrive::begin_oneshot(eid, holdMs)) return std::nullopt;
-    auto permit = holders::may_place(eid, holders::Holder::OneShot, path);
+        !npcdrive::begin_oneshot(eid, holdMs, binding)) return std::nullopt;
+    auto permit = holders::may_place(eid, holders::Holder::OneShot, path, holders::Claim::Available, binding);
     if (!permit) return std::nullopt;
     return std::optional<holders::Permit>(std::move(permit));
 }

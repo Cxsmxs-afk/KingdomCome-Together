@@ -117,7 +117,7 @@ bool walk_from_host();
 // Main thread.
 void set_activity_hold(uint32_t eid, bool on);
 bool activity_held(uint32_t eid);
-bool begin_oneshot(uint32_t eid, uint16_t holdMs);
+bool begin_oneshot(uint32_t eid, uint16_t holdMs, uint64_t& binding);
 
 // ---- 0x11 bind, main thread (the pipe marshals it) ---------------------------
 // [on:1][eid:4][wuid:8][ax:4f][ay:4f][az:4f][delayMs:2][nameLen:1][name]

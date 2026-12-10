@@ -23,6 +23,7 @@ def main():
         "@HELD@": between("holders::handover(p.eid, p.name.c_str(), hold,", ") { ++it;"),
         "@POSE@": between("holders::handover(p.eid, p.name.c_str(), who,", ") { ++it;"),
         "@PERMIT@": between("holders::may_place(p.eid, who,", ";"),
+        "@SHOT_SELECT@": between("holders::handover(eid, body.name.c_str(), holders::Holder::OneShot", ")\n            return false;"),
         "@SILENCE@": between("        const double silentS = sIt", "        if (oneBind && silentS"),
         "@ENTITY@": between("        void* e = engine::entity_by_id(p.eid);", "        const Stream& s = sIt", source.index("        const double silentS = sIt")),
         "@REBIND@": between("    const auto existing = g_bound.find(key);", "    p.key = key;", source.index("uint8_t bind_main(")),
@@ -41,7 +42,7 @@ def main():
         subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-I", str(native), "-x", "c++", "-", "-o", str(exe)],
                        input=code, text=True, check=True)
         failed = False
-        for case in ("active-seat", "foreign-route", "seat-pose", "seat-hold", "activity-hold", "normal-other-token", "normal-unscoped", "replaced-own-slot", "replaced-new-slot", "refresh-active", "refresh-idle", "own", "load-with-old-route", "lost-terminal", "late-after-load", "late-after-connection", "disconnect", "missing-stream", "stale-stream", "entity-gone", "rebind", "load-drain"):
+        for case in ("bound-shot", "active-seat", "foreign-route", "seat-pose", "seat-hold", "activity-hold", "normal-other-token", "normal-unscoped", "replaced-own-slot", "replaced-new-slot", "refresh-active", "refresh-idle", "own", "load-with-old-route", "lost-terminal", "late-after-load", "late-after-connection", "disconnect", "missing-stream", "stale-stream", "entity-gone", "rebind", "load-drain"):
             result = subprocess.run([exe, case, "published" if published else "engine-only"]).returncode
             if result not in (0, 1):
                 raise ValueError(f"{case} replay failed with status {result}")
