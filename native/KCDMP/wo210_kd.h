@@ -8,6 +8,9 @@
 // calls) on its up edge. Every address is read from this build's own bytes at install (the hit-death handler's ragdoll call, the script
 // bind's StandUp) and checked by RTTI; a fault switches the feature off for the session. Main thread only.
 #include <cstdint>
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+#include "wo173_direct_receipt.h"
+#endif
 
 namespace kcdmp::wo210kd {
 
@@ -35,6 +38,9 @@ uint64_t follow_binding(uint32_t eid);
 void retire_fall(uint32_t eid, uint64_t binding);
 void forget(uint32_t eid);
 
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+bool apply_test_receipt(wo173::directreceipt::Slot& slot, uint64_t id);
+#endif
 int status(char* out, int n);
 
 } // namespace kcdmp::wo210kd

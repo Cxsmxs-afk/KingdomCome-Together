@@ -3,6 +3,11 @@
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
 // WO-210 C.3: a host NPC's knockdown on its copy, the engine's way (wo210_kd.h).
 #include "wo210_kd.h"
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+#include "load_sequence.h"
+#include "p4.h"
+#include "respawn_actions.h"
+#endif
 #include "pipe_server.h"
 #include "wo217.h"
 #include "wo210.h"
@@ -436,6 +441,10 @@ const char* fin_name(uint8_t r) {
     return r <= kFinMissingOrigin ? k[r] : "?";
 }
 
+bool request_finish_pose(void* rm) {
+    return fault::guarded(g_siteFall, [&] { using F = void (*)(void*, int); reinterpret_cast<F>(A.requestRagdoll)(rm, 0); });
+}
+
 // The handler's own order: the actor's dead test, the model's dead state, the ragdoll (unless lying), StartDeadAction(expansion, false).
 uint8_t finish(uint32_t eid, uint8_t* deadStateAfter, bool* ragdolled) {
     *deadStateAfter = 0; *ragdolled = false;
@@ -463,7 +472,7 @@ uint8_t finish(uint32_t eid, uint8_t* deadStateAfter, bool* ragdolled) {
     auto permit = holders::may_place(eid, holders::Holder::Fall, "wo210.ragdoll_pose");
     if (!permit) return kFinFaulted;
     if (void* rm = manager_of(eid)) {
-        if (!is_ragdoll(rm) && fault::guarded(g_siteFall, [&] { using F = void (*)(void*, int); reinterpret_cast<F>(A.requestRagdoll)(rm, 0); })) {
+        if (!is_ragdoll(rm) && request_finish_pose(rm)) {
             *ragdolled = true;
             permit.wrote();
         }
@@ -503,6 +512,52 @@ uint8_t op_finish(uint8_t, const uint8_t* body, size_t len, uint8_t* out, size_t
 }
 
 } // namespace
+
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+// Main only. The receipt selects the body; a pre-existing bound Fall lease is required.
+// Do not hand over movement, set the actor's dead state or change loot eligibility here.
+bool apply_test_receipt(wo173::directreceipt::Slot& slot, uint64_t id) {
+    const auto saved = slot.subject;
+    const auto live = [&] {
+        wo173::directreceipt::Subject s{};
+        s.eid = saved.eid;
+        s.load = loadsequence::stamp();
+        if (!s.eid || !loadsequence::allows(s.load, loadsequence::Access::Live)) return s;
+        s.lifecycle = wo216::lifecycle_observation_stamp();
+        s.lifeRevision = p4::life_revision();
+        s.lifeEdge = p4::life_edge_tick();
+        s.connection = pipe::observation_connection();
+        s.binding = wo215::published_binding(s.eid);
+        s.entity = engine::entity_by_id(s.eid);
+        if (s.entity) s.wuid = actions::entity_wuid(s.entity);
+        if (!npcdrive::receipt_body_current(s.eid, s.binding, s.entity, s.wuid)) return wo173::directreceipt::Subject{};
+        return s;
+    };
+    if (!id || id != slot.id || !saved.valid()) return false;
+    const auto issued = slot.issuedAt;
+    if (!slot.take(id, GetTickCount64(), live()) || !A.armed || !A.deadArmed) return false;
+    auto permit = holders::may_place(saved.eid, holders::Holder::Fall, "wo210.ragdoll_pose",
+                                     holders::Claim::Held, saved.binding);
+    if (!permit) return false;
+    void* actor = motion::actor_of(saved.eid);
+    void* rm = manager_of(saved.eid);
+    npcdrive::PhysicsStatus physics{};
+    if (!actor || !rm || !saved.matches(live()) || !npcdrive::physics_status(saved.entity, &physics) ||
+        !physics.present || !physics.living) return false;
+    bool eligible = false;
+    if (!fault::guarded(g_siteFinish, [&] {
+        using Test = bool (*)(void*);
+        auto vt = *static_cast<void***>(actor);
+        eligible = reinterpret_cast<Test>(vt[A.isDeadSlot / 8])(actor) &&
+                   !reinterpret_cast<Test>(A.isRagdoll)(rm);
+    }) || !eligible) return false;
+    if (motion::actor_of(saved.eid) != actor || manager_of(saved.eid) != rm || !saved.matches(live()) ||
+        GetTickCount64() - issued >= 2000) return false;
+    if (!request_finish_pose(rm)) return false;
+    permit.wrote();
+    return true;
+}
+#endif
 
 int status(char* out, int n) {
     return std::snprintf(out, static_cast<size_t>(n), "w210kd armed=%d%s%s falls=%u fall_refused=%u ups=%u own_ups=%u dead_releases=%u switch_ups=%u held=%zu no_manager=%u host_down_reads=%u"

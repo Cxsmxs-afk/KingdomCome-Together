@@ -2587,6 +2587,18 @@ uint64_t activity_binding(const char* name, uint32_t& eid) {
     return p.playoutBinding;
 }
 
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+bool receipt_body_current(uint32_t eid, uint64_t binding, void* entity, uint64_t wuid) {
+    for (const auto& row : g_bound) {
+        const auto& p = row.second;
+        if (p.eid == eid && p.playoutBinding == binding)
+            return !p.superseded && p.pendingDrop == kOk && p.ent == entity && p.acquiredWuid == wuid &&
+                !loadsequence::old_generation(p.acquiredLoad, loadsequence::stamp());
+    }
+    return false;
+}
+#endif
+
 bool is_bound_eid(uint32_t eid) {
     if (!eid) return false;
     for (const auto& kv : g_bound) if (kv.second.eid == eid) return true;

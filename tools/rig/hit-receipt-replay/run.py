@@ -15,7 +15,11 @@ def section(text, begin, end):
 
 sys.path.insert(0,str(here.parent/"strict-release-replay"))
 from reader_probe import header
+kd = (native/"wo210_kd.cpp").read_text()
 parts = {
+    "@POSE@": section(kd,"bool request_finish_pose(", "// The handler"),
+    "@APPLY@": section(kd,"bool apply_test_receipt(", "#endif").replace("loadsequence::","fixtureload::"),
+    "@ENTRY@": section(hit,"bool apply_test_receipt(", "#endif"),
     "@READER@": header(native),
     "@EARLY@": section(hit,"    if (queued &&", "    void* vsoul"),
     "@SUBJECT@": section(hit,"static directreceipt::Subject direct_subject", "struct Held").replace("loadsequence::","fixtureload::"),
@@ -40,5 +44,5 @@ for tag, value in parts.items():
     code = code.replace(tag, value)
 with tempfile.TemporaryDirectory() as tmp:
     binary = Path(tmp)/"receipt"
-    subprocess.run([os.environ.get("CXX","c++"),"-std=c++17","-I",str(native),"-x","c++","-","-o",str(binary)],input=code,text=True,check=True)
+    subprocess.run([os.environ.get("CXX","c++"),"-std=c++17","-DKCDMP_TEST_BOUND_RECEIPT_APPLY","-I",str(native),"-x","c++","-","-o",str(binary)],input=code,text=True,check=True)
     subprocess.run([binary],check=True)

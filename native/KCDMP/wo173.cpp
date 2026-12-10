@@ -3,6 +3,10 @@
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
 // WO-173: the joiner's real hits on the host (wo173.h).
 #include "wo173.h"
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+#include "wo210_kd.h"
+#include "main_thread.h"
+#endif
 #include "npc_drive.h"
 #include "p4.h"
 #include "reader_binding.h"
@@ -156,6 +160,7 @@ static directreceipt::Subject direct_subject(const char* name, uint32_t expected
     s.load = loadsequence::stamp();
     s.lifecycle = wo216::lifecycle_observation_stamp();
     s.lifeEdge = p4::life_edge_tick();
+    s.lifeRevision = p4::life_revision();
     s.connection = pipe::observation_connection();
     if (!(s.lifecycle & 1) || !s.connection || !loadsequence::allows(s.load, loadsequence::Access::Live)) return {};
     s.binding = npcdrive::activity_binding(name, s.eid);
@@ -608,6 +613,13 @@ uint8_t react(void* aCa, void* vCa, uint8_t* result, int32_t* kindOut) {
     if (!ok) { react_off("SetAction"); return static_cast<uint8_t>(React::Fault); }
     return static_cast<uint8_t>(taken ? React::Queued : React::NotTaken);
 }
+
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+bool apply_test_receipt(uint64_t id) {
+    if (!observe_direct() || main_thread::main_thread_id() != GetCurrentThreadId()) return false;
+    return wo210kd::apply_test_receipt(directSlot, id);
+}
+#endif
 
 void tick_held(double now) {
     for (auto it = g_held.begin(); it != g_held.end();) {

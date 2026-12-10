@@ -3,12 +3,12 @@
 
 namespace kcdmp::wo173::directreceipt {
 struct Subject {
-    uint64_t load{}, lifecycle{}, lifeEdge{}, connection{}, binding{}, wuid{};
+    uint64_t load{}, lifecycle{}, lifeEdge{}, lifeRevision{}, connection{}, binding{}, wuid{};
     uint32_t eid{};
     void* entity{};
-    bool valid() const { return load && (lifecycle & 1) && connection && binding && wuid && eid && entity; }
+    bool valid() const { return lifeRevision && load && (lifecycle & 1) && connection && binding && wuid && eid && entity; }
     bool matches(const Subject& other) const {
-        return valid() && load == other.load && lifecycle == other.lifecycle && lifeEdge == other.lifeEdge && connection == other.connection &&
+        return valid() && load == other.load && lifecycle == other.lifecycle && lifeRevision == other.lifeRevision && lifeEdge == other.lifeEdge && connection == other.connection &&
             binding == other.binding && wuid == other.wuid && eid == other.eid && entity == other.entity;
     }
 };

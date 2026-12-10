@@ -181,6 +181,9 @@ bool stream_info(const char* name, double* ageS, bool* bound);
 struct BoundBody { uint32_t eid = 0; float speedMps = 0; double streamAgeS = -1; bool held = false; };
 int bound_bodies(BoundBody* out, int max);
 // WO-210 E.6: this writer drives the body (a copy of the host's NPC, a partner's figure). Main thread.
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+bool receipt_body_current(uint32_t eid, uint64_t binding, void* entity, uint64_t wuid);
+#endif
 uint64_t activity_binding(const char* name, uint32_t& eid); // accepted live puppet, main thread only
 bool is_bound_eid(uint32_t eid);
 

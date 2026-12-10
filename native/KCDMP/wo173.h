@@ -29,6 +29,10 @@
 
 namespace kcdmp::wo173 {
 
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+bool apply_test_receipt(uint64_t id); // local Main-thread test entry; no pipe registration
+#endif
+
 constexpr uint8_t kOpRealHit = 18, kOpStatus = 19, kOpConfig = 20, kOpDownPoll = 21;
 
 // Pipe thread -> main thread (run_sync_bounded). Returns a WO-163 reason code (kROk ...).
