@@ -379,6 +379,7 @@ std::atomic<uint32_t> c_activityDrift{0};   // WO-209: activity holds ended beca
 // Receipts never repeat in this DLL lifetime. Only the game thread issues them.
 uint64_t g_lastBindingReceipt = 0;
 struct Puppet {
+    bool strictRefusalReported = false;
     bool strictReleasePending = false;
     uint64_t receipt = 0, receiptLoad = 0, receiptConnection = 0;
     // WO-221 C (the insisting engine): when the engine last moved the written body over 2 m, how long the next hold is, until when the
@@ -1417,7 +1418,10 @@ uint8_t bind_main(const BindRequest& req, uint64_t* accepted) {
         return kEntityGone;
     const std::string key = lower(req.name);
     auto bound = g_bound.find(key);
-    if (bound != g_bound.end() && !binding_request_admitted(req, bound->second.receipt))
+    if (bound != g_bound.end() && !admit_bound_request(req, bound->second.receipt,
+            bound->second.strictRefusalReported, [&](const char* detail) {
+                logf("MP-NPCWRITE npc=%s event=bind-refused detail=%s", bound->second.name.c_str(), detail);
+            }))
         return kOwnerBusy;
     if (!req.on) {
         auto it = bound;

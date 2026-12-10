@@ -2,6 +2,7 @@
 // Standalone portable test: c++ -std=c++17 strict_npc_release_tests.cpp
 #include "../KCDMP/npc_strict_release.h"
 #include <cstdlib>
+#include <string_view>
 #include <initializer_list>
 using namespace kcdmp::npcdrive;
 int main() {
@@ -13,6 +14,22 @@ int main() {
         entry.strict = true;
         if (binding_request_admitted(entry, 17) == on || !binding_request_admitted(entry, 0)) return 1;
     }
+    bool reported = false;
+    int reports = 0;
+    auto log = [&](std::string_view detail) {
+        if (detail != "strict-binding-active") std::abort();
+        ++reports;
+    };
+    entry.strict = false;
+    for (bool on : {true, false}) {
+        entry.on = on;
+        if (admit_bound_request(entry, 17, reported, log)) return 1;
+    }
+    entry.strict = true;
+    if (!admit_bound_request(entry, 17, reported, log) || reports != 1) return 1;
+    bool otherReported = false;
+    entry.on = true;
+    if (admit_bound_request(entry, 18, otherReported, log) || reports != 2) return 1;
     int first{}, replacement{};
     struct Body {
         uint64_t receipt, receiptLoad, receiptConnection;
