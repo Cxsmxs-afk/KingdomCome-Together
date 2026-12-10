@@ -267,7 +267,7 @@ internal sealed class ReplayPeer : IAsyncDisposable
                down[(flagsIndex + 1)..].SequenceEqual(up[(flagsIndex + 1)..]);
     }
 
-    private async Task<ReplayPacket> ReadAsync(CancellationToken ct)
+    internal async Task<ReplayPacket> ReadAsync(CancellationToken ct)
     {
         byte[] header = new byte[3];
         await _wire.ReadExactlyAsync(header, ct);

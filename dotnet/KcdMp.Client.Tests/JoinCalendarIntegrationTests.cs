@@ -334,7 +334,7 @@ public sealed partial class JoinCalendarIntegrationTests(ITestOutputHelper testO
             if (markedCase is { } scenario)
             {
                 await MarkedRejoinAsync(scenario, host, guest, hostPipe, hostGame, guestGame,
-                    hostPeer.Id, guestPeer.Id, hostLink, guestLink, ct);
+                    hostPeer.Id, guestPeer.Id, hostLink, guestLink, fixture.HostLoadedSave, relay.Port, ct);
                 return;
             }
 
