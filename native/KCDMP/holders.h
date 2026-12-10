@@ -46,8 +46,9 @@ bool on();                                                          // mp_holder
 Holder set(uint32_t eid, const char* npc, Holder h, double now);
 bool handover(uint32_t eid, const char* npc, Holder h, double now, uint64_t binding = 0);
 Holder of(uint32_t eid);                                            // None: not a bound copy
+bool drop_current(uint32_t eid, uint64_t binding);
 void finish_drop(uint32_t eid, uint64_t binding);
-bool reserve_drop(uint32_t eid, uint64_t binding);
+bool reserve_drop(uint32_t eid, uint64_t binding, std::optional<Scope>& attempt);
 bool forget_current(uint32_t eid, uint64_t binding);
 bool forget(uint32_t eid, uint64_t binding);
 uint64_t acquire_standalone(uint32_t eid, Holder who, double now);

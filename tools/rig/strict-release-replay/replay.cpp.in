@@ -14,6 +14,7 @@ using namespace kcdmp::npcdrive;
 using kcdmp::holders::Table;
 using kcdmp::holders::Holder;
 struct Puppet {
+    std::optional<kcdmp::holders::Scope> dropScope;
     std::string key="npc", name="npc";
     uint64_t playoutBinding=1, wuid=1, receipt=31, receiptLoad=1, receiptConnection=1, writes=0;
     double poseBoundAt=0, nextCleanupProbe=0;
@@ -54,13 +55,15 @@ uint64_t acquire_standalone(uint32_t eid,Holder h,double now){return table.acqui
 Holder of(uint32_t eid){return table.owner(eid);}
 bool handover(uint32_t id,const char*,Holder h,double now,uint64_t b=0){return table.select(id,h,now,b).selected;}
 uint64_t may_place(uint32_t id,Holder h,const char* path,Claim c,uint64_t b=0){return table.acquire(id,h,path,c,b);}
- bool reserve_drop(uint32_t id,uint64_t binding){return table.reserve_drop(id,binding);}
+ bool drop_current(uint32_t id,uint64_t binding){return table.drop_current(id,binding);}
+ bool reserve_drop(uint32_t id,uint64_t binding,std::optional<kcdmp::holders::Scope>& scope){return table.reserve_drop(id,binding,scope);}
  void finish_drop(uint32_t id,uint64_t binding){table.finish_drop(id,binding);}
  bool forget_current(uint32_t id,uint64_t binding){return table.forget_current(id,binding);} bool forget(uint32_t id,uint64_t binding){return table.forget(id,binding);} bool forget(uint32_t id){return table.forget(id);} }
-namespace bodydrive { using kcdmp::bodydrive::ControllerRequest; bool pending(uint32_t,uint64_t){return false;} bool can_retire_local(uint32_t,uint64_t){return true;} bool ready_for_rebind(uint32_t){return true;} bool release(uint32_t id,const char*,uint64_t){++driverAttempts; if(id==42 && current==&b) ++wrongDriverStops; return !busy;} }
+bool changeOnRead=false,changeOnDriver=false,changeOnRoute=false;
+namespace bodydrive { using kcdmp::bodydrive::ControllerRequest; bool pending(uint32_t,uint64_t){return false;} bool can_retire_local(uint32_t,uint64_t){return true;} bool ready_for_rebind(uint32_t){return true;} bool release(uint32_t id,const char*,uint64_t){++driverAttempts; if(changeOnDriver) holders::table.synchronize({1,2},1); if(id==42 && current==&b) ++wrongDriverStops; return !busy;} }
 namespace wo215 {unsigned publishes=0; bool pendingA=false;
 bool retire_replaced_binding(uint32_t eid,uint64_t binding){return !pendingA && holders::forget(eid,binding);}
- bool route_pending(uint32_t eid,uint64_t binding){return pendingA && eid==42 && binding==1;} bool publish_route_binding(uint32_t,uint64_t){++publishes; return true;} void forget_route_binding(uint32_t,uint64_t){} unsigned touchedB=0; bool route_release(uint32_t id,const char*,uint64_t){++routeAttempts; if(id==42 && current==&b) ++touchedB; return true;}}
+ bool route_pending(uint32_t eid,uint64_t binding){return pendingA && eid==42 && binding==1;} bool publish_route_binding(uint32_t,uint64_t){++publishes; return true;} void forget_route_binding(uint32_t,uint64_t){} unsigned touchedB=0; bool route_release(uint32_t id,const char*,uint64_t){++routeAttempts; if(changeOnRoute) holders::table.synchronize({2,1},1); if(id==42 && current==&b) ++touchedB; return true;}}
 namespace motion {void body_released(const char*,uint32_t){}}
 namespace rpmeasure {unsigned touchedB=0; void forget(uint32_t id,uint64_t binding){if(binding==2 && id==42 && current==&b) ++touchedB;}}
 namespace rptimeline {unsigned touchedB=0; void forget(uint32_t id,uint64_t binding){if(id==42 && binding==2 && current==&b) ++touchedB;}}
@@ -78,6 +81,7 @@ bool competing_order(uint32_t eid){
     return true;
 }
 namespace engine {void* entity_by_id(uint32_t eid){
+    if(changeOnRead) holders::table.synchronize({1,2},1);
     if(raceArmed){raceArmed=false; acquired=competing_order(eid);}
     return current;
 }}
@@ -135,6 +139,16 @@ bool load_cleanup(){
 int run(const std::string& which, bool published){
     Puppet p{}; p.ent=&a; g_bound.emplace(p.key,p);
     holders::table.synchronize({1,1},1);
+    if(which=="scope-before-stop" || which=="scope-in-driver" || which=="scope-in-route"){
+        if(!holders::table.select(42,Holder::Writer,0,1).selected) return 2;
+        changeOnRead=which=="scope-before-stop";
+        changeOnDriver=which=="scope-in-driver";
+        changeOnRoute=which=="scope-in-route";
+        busy=false;
+        const auto done=drop(g_bound.find("npc"),kUnbound,true);
+        if(!done && drop(g_bound.find("npc"),kUnbound,true)) return 1;
+        return done || !g_bound.count("npc") || notices || routeAttempts!=(changeOnRoute?1:0) || driverAttempts!=(!changeOnRead?1:0);
+    }
     if(which=="drop-race"){
         if(!holders::table.select(42,Holder::Writer,0,1).selected) return 2;
         raceArmed=true;

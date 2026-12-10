@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -58,7 +59,8 @@ class Table {
         bool draining = false;
     };
     std::unordered_map<uint32_t, Body> bodies_;
-    std::unordered_map<uint32_t, uint64_t> dropReservations_;
+    struct DropPin { uint64_t binding; Scope scope; };
+    std::unordered_map<uint32_t, DropPin> dropReservations_;
     std::vector<uint32_t> transient_;
     OwnerStats stats_{};
     Scope scope_{};
@@ -203,17 +205,27 @@ public:
                body.holder == Holder::Driver || body.holder == Holder::Route;
     }
 
-    bool reserve_drop(uint32_t eid, uint64_t binding) {
-        return eid && can_stop_for_drop(eid, binding) && dropReservations_.emplace(eid, binding).second;
+    bool reserve_drop(uint32_t eid, uint64_t binding, std::optional<Scope>& attempt) {
+        if (attempt && (attempt->connection != scope_.connection || attempt->lifecycle != scope_.lifecycle)) return false;
+        if (!eid || !can_stop_for_drop(eid, binding) ||
+            !dropReservations_.emplace(eid, DropPin{binding, scope_}).second) return false;
+        attempt = scope_;
+        return true;
+    }
+
+    bool drop_current(uint32_t eid, uint64_t binding) const {
+        const auto pin = dropReservations_.find(eid);
+        return pin != dropReservations_.end() && pin->second.binding == binding &&
+               pin->second.scope.lifecycle == scope_.lifecycle && pin->second.scope.connection == scope_.connection;
     }
 
     void finish_drop(uint32_t eid, uint64_t binding) {
         auto it = dropReservations_.find(eid);
-        if (it != dropReservations_.end() && it->second == binding) dropReservations_.erase(it);
+        if (it != dropReservations_.end() && it->second.binding == binding) dropReservations_.erase(it);
     }
 
     bool forget_current(uint32_t eid, uint64_t binding) {
-        if (!binding) return false;
+        if (!drop_current(eid, binding)) return false;
         const auto it = bodies_.find(eid);
         if (it != bodies_.end() && it->second.binding != binding) return false;
         return forget(eid);
@@ -253,7 +265,7 @@ public:
         if (!eid || !valid(who) || path.empty() || !frame_) return deny();
         const auto drop = dropReservations_.find(eid);
         if (drop != dropReservations_.end() &&
-            (drop->second != binding || claim != Claim::Release || !engine_request(who))) return deny();
+            (!drop_current(eid, binding) || claim != Claim::Release || !engine_request(who))) return deny();
         auto it = bodies_.find(eid);
         if (it == bodies_.end()) {
             if (claim != Claim::Available) return deny();

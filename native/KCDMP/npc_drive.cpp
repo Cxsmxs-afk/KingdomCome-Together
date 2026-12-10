@@ -381,6 +381,7 @@ std::atomic<uint32_t> c_activityDrift{0};   // WO-209: activity holds ended beca
 uint64_t g_lastBindingReceipt = 0;
 uint64_t g_lastPlayoutBinding = 0;
 struct Puppet {
+    std::optional<holders::Scope> dropScope;
     uint64_t playoutBinding = 0;
     uint64_t acquiredWuid = 0;  // Read from the accepted local entity, never from the peer.
     uint64_t acquiredLoad = 0;
@@ -560,14 +561,17 @@ bool drop(std::unordered_map<std::string, Puppet>::iterator it, uint8_t reason, 
     if (it->second.superseded) return retire_local(it);
     it->second.pendingDrop = reason;
     it->second.tellDrop = tell;
-    if (!holders::reserve_drop(it->second.eid, it->second.playoutBinding)) return false;
+    if (!holders::reserve_drop(it->second.eid, it->second.playoutBinding, it->second.dropScope)) return false;
     struct Reservation {
         uint32_t eid;
         uint64_t binding;
         ~Reservation() { holders::finish_drop(eid, binding); }
     } reservation{it->second.eid, it->second.playoutBinding};
-    if (!owns_cleanup_target(it->second)) return false;
-    if (!stop_movement(it->second.eid, reason_name(reason), it->second.playoutBinding) || !holders::forget_current(it->second.eid, it->second.playoutBinding)) return false;
+    if (!owns_cleanup_target(it->second) || !holders::drop_current(reservation.eid, reservation.binding)) return false;
+    const bool driverStopped = bodydrive::release(reservation.eid, reason_name(reason), reservation.binding);
+    if (!holders::drop_current(reservation.eid, reservation.binding)) return false;
+    const bool routeStopped = wo215::route_release(reservation.eid, reason_name(reason), reservation.binding);
+    if (!driverStopped || !routeStopped || !holders::forget_current(reservation.eid, reservation.binding)) return false;
     logf("MP-NPCWRITE npc=%s event=drop reason=%s eid=0x%X writes=%llu", it->second.name.c_str(), reason_name(reason),
          it->second.eid, static_cast<unsigned long long>(it->second.writes));
     motion::body_released(it->second.key.c_str(), it->second.eid);   // WO-121: gait/combat hand the body back

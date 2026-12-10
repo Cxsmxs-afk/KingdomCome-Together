@@ -44,7 +44,7 @@ def main():
         subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-I", str(native), "-x", "c++", "-", "-o", str(exe)],
                        input=code, text=True, check=True)
         failed = False
-        for case in ("drop-race", "orphan-replacement", "orphan-route", "orphan-null", "bound-shot", "active-seat", "foreign-route", "seat-pose", "seat-hold", "activity-hold", "normal-other-token", "normal-unscoped", "replaced-own-slot", "replaced-new-slot", "refresh-active", "refresh-idle", "own", "load-with-old-route", "lost-terminal", "late-after-load", "late-after-connection", "disconnect", "missing-stream", "stale-stream", "entity-gone", "rebind", "load-drain"):
+        for case in ("scope-before-stop", "scope-in-driver", "scope-in-route", "drop-race", "orphan-replacement", "orphan-route", "orphan-null", "bound-shot", "active-seat", "foreign-route", "seat-pose", "seat-hold", "activity-hold", "normal-other-token", "normal-unscoped", "replaced-own-slot", "replaced-new-slot", "refresh-active", "refresh-idle", "own", "load-with-old-route", "lost-terminal", "late-after-load", "late-after-connection", "disconnect", "missing-stream", "stale-stream", "entity-gone", "rebind", "load-drain"):
             result = subprocess.run([exe, case, "published" if published else "engine-only"]).returncode
             if result not in (0, 1):
                 raise ValueError(f"{case} replay failed with status {result}")
