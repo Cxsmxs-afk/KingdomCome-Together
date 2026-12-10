@@ -16,6 +16,10 @@ namespace KcdMp.Client;
 //   MP-W173 ... / WO173-OUTCOME ... / WO173-DOWN ... / MP-WO173-STATS ...
 public partial class GameBridge
 {
+    private int _w173StrictRefusalReported;
+    internal bool StrictWo173TargetTest { get; init; } =
+        Environment.GetEnvironmentVariable("KCDMP_TEST_WO173_STRICT_TARGET") == "1";
+
     private volatile bool _w173RealHits = Wo173Rules.DefaultRealHits, _w173Threat = true, _w173React = true;
     private volatile bool _w173NativeMissing;   // an older DLL answered "bad request" to op 18: WO-121's path, said once
     private readonly ConcurrentDictionary<string, (ActionRowCatalog.Row Row, long At)> _w173LastRow = new(StringComparer.Ordinal);   // ghost -> its last Attack row

@@ -5393,6 +5393,17 @@ public partial class GameBridge(ClientConfig config)
                                     peerSerial: frame.NpcDeathPeerSerial);
                             return;
                         }
+                        // The name-addressed frame carries no pre-hit host grant. Refuse at ingress
+                        // so an absent or older DLL cannot turn refusal into a legacy damage write.
+                        if (StrictWo173TargetTest && _isDamageAuthority &&
+                            (payload[no + 8] & Protocol.NpcDamageFlagAttributed) != 0)
+                        {
+                            _stats.DmgIn++;
+                            _stats.DmgInRefused++;
+                            if (Interlocked.Exchange(ref _w173StrictRefusalReported, 1) == 0)
+                                Console.WriteLine("MP-W173 strict-target refused reason=no-original-grant");
+                            return;
+                        }
                         Guid? localGuid = await ResolveLocalSoulGuidAsync(ndName, ct);
                         // WO-99 Phase 0: a name that resolves to OUR player
                         // soul is the peer's player, not a shared NPC --

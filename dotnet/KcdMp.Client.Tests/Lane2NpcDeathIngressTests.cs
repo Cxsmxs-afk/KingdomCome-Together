@@ -49,6 +49,42 @@ public sealed class Lane2NpcDeathIngressTests
         await fixture.AssertNoWriteAsync();
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Attributed_host_frame_with_no_original_grant(bool strict, bool oldDll)
+    {
+        await using var f = await Fixture.OpenAsync(strict: strict);
+        f.PrepareHostHit(oldDll);
+        Task ingress = f.Ingress("attributed");
+        if (strict)
+        {
+            await f.AssertCompletedWithoutWriteAsync(ingress);
+            Assert.Equal(0, f.GameRequests);
+            Assert.Equal(1, f.Refusals);
+        }
+        else
+        {
+            if (!oldDll)
+            {
+                var processor = await f.ReadWhilePendingAsync(ingress);
+                Assert.Equal(0x2B, processor.Op);
+                Assert.Equal(18, processor.Body[0]);
+                // A short reply has no decoded WO173 result.
+                await f.SendPipeReplyAsync([0xAC, 2, 0, 0, 1]);
+            }
+            var legacy = await f.ReadWhilePendingAsync(ingress);
+            Assert.Equal(0x19, legacy.Op);
+            await f.SendPipeReplyAsync([0x8B, 2, 0, 0, (byte)(oldDll ? 1 : 2)]);
+            await ingress.WaitAsync(f.Token);
+            Assert.True(f.GameRequests > 0);
+            Assert.Equal(0, f.Refusals);
+        }
+        await f.AssertNoWriteAsync();
+    }
+
     [Fact]
     public async Task Named_death_without_concrete_soul_binding_writes_nothing()
     {
@@ -328,14 +364,18 @@ public sealed class Lane2NpcDeathIngressTests
         private readonly NamedPipeServerStream _wire;
         private readonly CombatPipe _pipe;
         private readonly GameBridge _bridge;
-        private readonly HttpGameTransport _game = new("http://localhost:1403", 5_000, new GameDouble()) { BatchingEnabled = false };
+        private readonly GameDouble _http = new();
+        private readonly HttpGameTransport _game;
         private readonly Stream _relay = new MemoryStream();
         private readonly Guid _soul = Guid.NewGuid();
         private ulong _generation;
 
-        private Fixture(TimeProvider? npcDeathTime)
+        private Fixture(TimeProvider? npcDeathTime, bool? strict)
         {
-            _bridge = new GameBridge(new ClientConfig()) { NpcDeathTime = npcDeathTime ?? TimeProvider.System };
+            _game = new("http://localhost:1403", 5_000, _http) { BatchingEnabled = false };
+            _bridge = strict == true
+                ? new GameBridge(new ClientConfig()) { StrictWo173TargetTest = true }
+                : new GameBridge(new ClientConfig()) { NpcDeathTime = npcDeathTime ?? TimeProvider.System };
             string name = "lane2-npc-death-" + Guid.NewGuid().ToString("N");
             _wire = new(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             _pipe = new(name);
@@ -343,9 +383,9 @@ public sealed class Lane2NpcDeathIngressTests
 
         public CancellationToken Token => _deadline.Token;
 
-        public static async Task<Fixture> OpenAsync(TimeProvider? npcDeathTime = null)
+        public static async Task<Fixture> OpenAsync(TimeProvider? npcDeathTime = null, bool? strict = null)
         {
-            var f = new Fixture(npcDeathTime);
+            var f = new Fixture(npcDeathTime, strict);
             Task connecting = f._wire.WaitForConnectionAsync(f.Token);
             Assert.True(await f._pipe.EnsureConnectedAsync(f.Token));
             await connecting;
@@ -377,6 +417,23 @@ public sealed class Lane2NpcDeathIngressTests
         public long Releases => (long)Field("_w195Releases").GetValue(_bridge)!;
         public uint EngagedEid => Engaged[Npc].Eid;
         public bool Dead => (bool)Method("Wo195IsDead").Invoke(_bridge, [Npc])!;
+
+        public int GameRequests => _http.Requests;
+        public long Refusals {
+            get {
+                var stats = Field("_stats").GetValue(_bridge)!;
+                return Convert.ToInt64(stats.GetType().GetField("DmgInRefused")!.GetValue(stats));
+            }
+        }
+        public ValueTask SendPipeReplyAsync(byte[] frame) => _wire.WriteAsync(frame, Token);
+        public void PrepareHostHit(bool oldDll)
+        {
+            RemoveBinding();
+            _http.ReturnSoul = true;
+            Field("_isDamageAuthority").SetValue(_bridge, true);
+            Field("_w173NativeMissing").SetValue(_bridge, oldDll);
+            ((ConcurrentDictionary<string, uint>)Field("_ghostEntityIds").GetValue(_bridge)!)["2"] = Eid;
+        }
 
         public void RemoveBinding() => Entities.TryRemove(Npc, out _);
 
@@ -417,7 +474,7 @@ public sealed class Lane2NpcDeathIngressTests
                 payload[2 + name.Length + Protocol.NpcStateFlagsOffset] = Protocol.NpcStateFlagDead;
                 ((ConcurrentDictionary<string, bool>)Field("_npcLastDead").GetValue(_bridge)!)[Npc] = false;
             }
-            else if (route is "fatal" or "named-damage")
+            else if (route is "fatal" or "named-damage" or "attributed")
             {
                 kind = Protocol.NpcDamageDown;
                 byte[] name = Encoding.UTF8.GetBytes(Npc);
@@ -426,6 +483,7 @@ public sealed class Lane2NpcDeathIngressTests
                 name.CopyTo(payload, 2);
                 BinaryPrimitives.WriteSingleLittleEndian(payload.AsSpan(2 + name.Length), 7f);
                 BinaryPrimitives.WriteSingleLittleEndian(payload.AsSpan(6 + name.Length), 95f);
+                if (route == "attributed") payload[^1] = Protocol.NpcDamageFlagAttributed;
                 if (route == "fatal") payload[^1] = Protocol.NpcDamageFlagFatal | Protocol.NpcDamageFlagJudgeThere;
             }
             else if (route == "guid-damage")
@@ -544,8 +602,14 @@ public sealed class Lane2NpcDeathIngressTests
 
         private sealed class GameDouble : HttpMessageHandler
         {
-            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
-                Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") });
+            public bool ReturnSoul;
+            public int Requests;
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            {
+                Interlocked.Increment(ref Requests);
+                string text = ReturnSoul ? "<Soul Guid=\"12345678-1234-4321-9876-123456789abc\"/>" : "ok";
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(text) });
+            }
         }
 
         private FieldInfo Field(string name) => typeof(GameBridge).GetField(name, PrivateInstance)!;
