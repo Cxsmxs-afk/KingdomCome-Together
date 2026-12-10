@@ -10,6 +10,13 @@ namespace KcdMp.Relay.Tests;
 
 public sealed class NpcHandoffSequenceTests
 {
+    private sealed class Clock : TimeProvider
+    {
+        public long Tick;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Tick;
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -17,7 +24,8 @@ public sealed class NpcHandoffSequenceTests
     {
         using var log = new LoggerConfiguration().CreateLogger();
         var cfg = new ConfigurationBuilder().Build();
-        var router = new ClientHandler(log, cfg);
+        var clock = new Clock();
+        var router = new ClientHandler(log, cfg) { PreviewClock = clock };
         var runner = new ClientSessionRunner(log, cfg, router, new TcpBroadcastService(cfg, router), new SessionManager(log));
         ClientSession Connect(string name, bool host = false)
         {
@@ -29,43 +37,71 @@ public sealed class NpcHandoffSequenceTests
         }
         var old = Connect("host", true);
         var next = Connect("guest");
-        var soul = Guid.NewGuid(); // synthetic authored identity; no provenance decision here
+        var id = new ClientHandler.NpcNetId(1);
+        var otherId = new ClientHandler.NpcNetId(2);
+        var lifetime = TimeSpan.FromSeconds(1); // fixture clock, no gameplay default
         Assert.Null(router.GetNpcClaimCounters().HandoffPreview);
-        Assert.Null(router.BeginHandoff(old, next, 1, soul));
+        Assert.Null(router.RegisterPreviewNpc(old, 1, id));
         var run = Guid.NewGuid();
         Assert.True(router.ObserveHostAnnouncement(old, 1, run));
-        Assert.Null(router.BeginHandoff(next, old, 1, soul));
-        Assert.Null(router.BeginHandoff(old, next, 1, Guid.Empty));
-        var a = router.BeginHandoff(old, next, 1, soul)!.Value;
-        Assert.Null(router.BeginHandoff(old, next, 1, soul));
+        Assert.Null(router.RegisterPreviewNpc(next, 1, id));
+        Assert.Null(router.RegisterPreviewNpc(old, 1, default));
+        var first = router.RegisterPreviewNpc(old, 1, id)!.Value;
+        var second = router.RegisterPreviewNpc(old, 1, otherId)!.Value;
+        Assert.Null(router.RegisterPreviewNpc(old, 1, id));
+        Assert.Null(router.BeginHandoff(next, old, first, lifetime));
+        Assert.Null(router.BeginHandoff(old, next, first with { Epoch = first.Epoch + 1 }, lifetime));
+        var a = router.BeginHandoff(old, next, first, lifetime)!.Value;
+        var other = router.BeginHandoff(old, next, second, lifetime);
+        Assert.True(other.HasValue, "independent NPC was blocked by first NPC");
+        Assert.Null(router.BeginHandoff(old, next, first, lifetime));
         Assert.False(router.CommitHandoff(old, a));
         Assert.False(router.QuiescedHandoff(next, a));
-        Assert.False(router.QuiescedHandoff(old, a with { Soul = Guid.NewGuid() }));
-        Assert.False(router.QuiescedHandoff(old, a with { World = 2 }));
+        Assert.False(router.QuiescedHandoff(old, a with { From = second }));
+        Assert.False(router.QuiescedHandoff(old, a with { From = first with { World = 2 } }));
         Assert.True(router.QuiescedHandoff(old, a));
         Assert.False(router.QuiescedHandoff(old, a));
         Assert.False(router.CommitHandoff(next, a));
         Assert.True(router.CommitHandoff(old, a));
         Assert.False(router.CommitHandoff(old, a));
-        var b = router.BeginHandoff(old, next, 1, soul)!.Value;
-        Assert.NotEqual(a, b);
-        Assert.False(router.AbortHandoff(next, a));
-        Assert.True(router.AbortHandoff(next, b));
-        Assert.False(router.QuiescedHandoff(old, b));
-        var retired = router.BeginHandoff(old, next, 1, soul)!.Value;
-        Assert.True(router.QuiescedHandoff(old, retired));
+        Assert.Null(router.BeginHandoff(old, next, first, lifetime));
+        var guestOwner = first with { Epoch = a.Generation };
+        var back = router.BeginHandoff(old, old, guestOwner, lifetime)!.Value;
+        Assert.False(router.QuiescedHandoff(old, back));
+        Assert.True(router.QuiescedHandoff(next, back));
+        Assert.True(router.CommitHandoff(old, back));
+        Assert.True(router.AbortHandoff(next, other.Value));
+        Assert.False(router.AbortHandoff(next, other.Value));
+        Assert.Null(router.BeginHandoff(old, next, second, lifetime));
+        var returned = first with { Epoch = back.Generation };
+        var expiring = router.BeginHandoff(old, next, returned, lifetime)!.Value;
+        Assert.True(router.QuiescedHandoff(old, expiring));
+        clock.Tick += lifetime.Ticks;
+        Assert.False(router.CommitHandoff(old, expiring));
+        Assert.Null(router.BeginHandoff(old, next, returned, lifetime));
+        var third = router.RegisterPreviewNpc(old, 1, new(3))!.Value;
+        var duringLoad = router.BeginHandoff(old, next, third, lifetime)!.Value;
+        Assert.True(router.QuiescedHandoff(old, duringLoad));
         Assert.True(router.ObserveHostAnnouncement(old, 2, Guid.Empty));
-        Assert.False(router.CommitHandoff(old, retired));
-        Assert.Null(router.BeginHandoff(old, next, 1, soul));
+        Assert.False(router.CommitHandoff(old, duringLoad));
+        Assert.Null(router.RegisterPreviewNpc(old, 1, id));
         Assert.True(router.ObserveHostAnnouncement(old, 2, run));
-        var c = router.BeginHandoff(old, next, 2, soul)!.Value;
+        Assert.Null(router.BeginHandoff(old, next, returned, lifetime));
+        var fresh = router.RegisterPreviewNpc(old, 2, id)!.Value;
+        var c = router.BeginHandoff(old, next, fresh, lifetime)!.Value;
         Assert.True(router.QuiescedHandoff(old, c));
+        var leaving = Connect("leaving");
+        var independent = router.RegisterPreviewNpc(old, 2, otherId)!.Value;
+        var departed = router.BeginHandoff(old, leaving, independent, lifetime)!.Value;
+        router.RemoveClient(leaving);
+        Assert.False(router.QuiescedHandoff(old, departed));
+        Assert.False(router.AbortHandoff(old, departed));
+        Assert.True(router.ObserveHostAnnouncement(old, 2, run));
         var replacement = Connect(replaceOldHost ? "host" : "guest", replaceOldHost);
         Assert.False(router.CommitHandoff(old, c));
         Assert.False(router.CommitHandoff(replacement, c));
         var counts = Assert.IsType<HandoffPreviewCounts>(router.GetNpcClaimCounters().HandoffPreview);
-        Assert.Equal(new HandoffPreviewCounts(4, 3, 1, 1, 2, false), counts);
-        // The shadow commit never installed a claim or muted host output.
+        Assert.Equal(new HandoffPreviewCounts(7, 5, 2, 1, 4, false), counts);
         Assert.Equal(ClientHandler.NpcRoute.Broadcast, router.RouteNpcState(replaceOldHost ? replacement : old, "fixture", false, 0, 0, 0));
     }
 }

@@ -454,15 +454,15 @@ public partial class ClientHandler
 			{
 				if (run == Guid.Empty)
 				{
-					_handoff = null;
+					_previewNpcs.Clear();
 					_handoffWorldUnconfirmed = true;
 					return true; // intermediate load announcement; keep the last confirmed run
 				}
 				if (run != client.AnnouncedRunId) return false; // changing run requires the private restart ticket
 			}
 			_handoffWorldUnconfirmed = world == 0 || run == Guid.Empty;
-			if (_handoff is { } p && (p.Host != client || p.Ticket.World != world || p.Ticket.HostRun != run))
-				_handoff = null;
+			if (_sessionHost != client || client.AnnouncedWorldEpoch != world || client.AnnouncedRunId != run)
+				_previewNpcs.Clear();
 			client.NoteAnnouncement(world, run);
 			if (world != 0 && run != Guid.Empty)
 			{
@@ -1126,7 +1126,12 @@ public partial class ClientHandler
 	// Called under _lock before returning the wire ID to the pool.
 	private void ClearNpcClaimsLocked(ClientSession client)
 	{
-		if (_handoff is { } pending && (pending.Host == client || pending.Candidate == client)) _handoff = null;
+		if (client == _sessionHost) _previewNpcs.Clear();
+		else
+		{
+			foreach (var npc in _previewNpcs.Values)
+				if (npc.Session == client || npc.Pending?.Candidate == client) npc.Fence();
+		}
 		var now = DateTime.UtcNow;
 		var mine = new List<string>();
 		foreach (var kv in _npcClaims)
