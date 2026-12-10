@@ -14,7 +14,8 @@ target_sources(KCDMP_NativeTests PRIVATE load_sequence_log_stall_tests.cpp ../KC
 target_sources(KCDMP_NativeTests PRIVATE edge_console_tests.cpp visual_damage_tests.cpp)
 target_sources(KCDMP_NativeTests PRIVATE t3_recovery_stats_tests.cpp)
 target_sources(KCDMP_NativeTests PRIVATE h6_combat_action_tests.cpp)
-target_sources(KCDMP_NativeTests PRIVATE npcprov_tests.cpp npc_scan_tests.cpp npc_death_release_tests.cpp)
+set_source_files_properties(strict_npc_release_tests.cpp PROPERTIES COMPILE_DEFINITIONS KCDMP_STRICT_RELEASE_SUITE)
+target_sources(KCDMP_NativeTests PRIVATE strict_npc_release_tests.cpp npcprov_tests.cpp npc_scan_tests.cpp npc_death_release_tests.cpp)
 target_sources(KCDMP_NativeTests PRIVATE rp_timeline_outcome_integration.cpp)
 target_compile_definitions(KCDMP_NativeTests PRIVATE KCDMP_P4_TEST KCDMP_P5_TEST KCDMP_P6_TEST KCDMP_P6_CAPTURE_TEST)
 

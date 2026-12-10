@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Standalone portable test: c++ -std=c++17 strict_npc_release_tests.cpp
 #include "../KCDMP/npc_strict_release.h"
-#include <cstdlib>
+
 using namespace kcdmp::npcdrive;
-int main() {
+int strict_npc_release_tests(int* passed) {
+    int failed = 0;
     int first{}, replacement{};
     struct Body {
         uint64_t receipt, receiptLoad, receiptConnection;
@@ -21,7 +22,8 @@ int main() {
     auto check = [&](Reason expected, int expectedDrops) {
         auto result = strict_release(req, bound, [&](uint32_t){ return current; },
             [&](void*){ return living; }, [&] { ++drops; if (!busy) bound = nullptr; return !busy; });
-        if (result != expected || drops != expectedDrops) std::abort();
+        if (result == expected && drops == expectedDrops) ++*passed;
+        else ++failed;
     };
     check(kEntityGone, 0);
     bound = &body; current = &replacement; check(kEntityGone, 0);
@@ -33,4 +35,12 @@ int main() {
     busy = true; check(kOwnerBusy, 1);
     body.pendingDrop = kUnbound; body.strictReleasePending = true;
     busy = false; check(kOk, 2); check(kEntityGone, 2);
+    return failed;
 }
+
+#ifndef KCDMP_STRICT_RELEASE_SUITE
+int main() {
+    int passed = 0;
+    return strict_npc_release_tests(&passed);
+}
+#endif

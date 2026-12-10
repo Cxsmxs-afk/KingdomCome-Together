@@ -2,6 +2,7 @@
 # Headless smoothness run against the tree you are in.
 #   tools/sim/run-sim
 #   tools/sim/run-sim pr3 tools/sim/out
+#   tools/sim/run-sim --native-only
 # Needs the .NET 8 SDK. CI also runs portable C++17 and Python checks.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -13,8 +14,6 @@ extra=()
 if [ "$#" -ge 3 ]; then extra=("${@:3}"); fi
 if [ "$label" = ci ]; then
     python3 -B tools/Test-Skills.py
-    native_tmp="$(mktemp -d)"
-    trap 'rm -rf -- "$native_tmp"' EXIT
     # Lua 5.1 and its standard libraries exercise the shipped scripts; an incompatible VM fails the gate.
     lua51="${LUA51:-lua5.1}"
     if ! command -v "$lua51" >/dev/null; then
@@ -27,6 +26,10 @@ if [ "$label" = ci ]; then
     for suite in test_npc_placement.py test_npc_provenance.py; do
         python3 -B tools/sim/run-required-python.py discover -s tools/digest -p "$suite"
     done
+fi
+if [ "$label" = ci ] || [ "$label" = --native-only ]; then
+    native_tmp="$(mktemp -d)"
+    trap 'rm -rf -- "$native_tmp"' EXIT
     "${CXX:-c++}" -std=c++17 -O2 native/tests/transfer_probe/main.cpp -o "$native_tmp/transfer-probe"
     "$native_tmp/transfer-probe"
     cat > "$native_tmp/main.cpp" <<'EOF'
@@ -51,6 +54,8 @@ int h6_combat_action_tests(int* passed);
 int wo187_tests(int* passed);
 int wo201_tests(int* passed);
 int npc_scan_tests(int* passed);
+int strict_npc_release_tests(int* passed);
+int npcprov_tests(int* passed);
 int wo209_tests(int* passed);
 int npc_death_release_tests(int* passed);
 int wo155_rules_tests(int* passed);
@@ -81,6 +86,8 @@ int main() {
     passed &= run_tests("combat action incarnation and retirement", &h6_combat_action_tests);
     passed &= run_tests("active NPC target and wind-up rules", &wo187_tests);
     passed &= run_tests("quest distance triggers", &wo201_tests);
+    passed &= run_tests("strict NPC release", &strict_npc_release_tests);
+    passed &= run_tests("NPC provenance", &npcprov_tests);
     passed &= run_tests("native NPC scan reply", &npc_scan_tests);
     passed &= run_tests("host opponent mirror and frame read reuse", &wo209_tests);
     passed &= run_tests("native NPC death boundary (engine doubles)", &npc_death_release_tests);
@@ -88,7 +95,7 @@ int main() {
     return passed ? 0 : 1;
 }
 EOF
-    "${CXX:-c++}" -std=c++17 -pthread -DKCDMP_P6_CAPTURE_TEST -I native/KCDMP -I native/tests/ff-platform "$native_tmp/main.cpp" \
+    "${CXX:-c++}" -std=c++17 -pthread -DKCDMP_P6_CAPTURE_TEST -DKCDMP_STRICT_RELEASE_SUITE -I native/KCDMP -I native/tests/ff-platform "$native_tmp/main.cpp" \
         native/tests/p6_capture_flow_tests.cpp native/KCDMP/wo201_ranged.cpp \
         native/tests/holder_contract_tests.cpp native/tests/edge_lanes_tests.cpp \
         native/tests/rp_timeline_tests.cpp native/tests/ranged_aim_tests.cpp native/tests/rp_timeline_action_tests.cpp \
@@ -99,6 +106,7 @@ EOF
         native/tests/wo203_conv_tests.cpp native/tests/t3_recovery_stats_tests.cpp \
         native/tests/h6_combat_action_tests.cpp \
         native/tests/wo187_tests.cpp native/tests/wo201_tests.cpp native/tests/wo209_tests.cpp \
+        native/tests/strict_npc_release_tests.cpp native/tests/npcprov_tests.cpp \
         native/tests/npc_scan_tests.cpp native/tests/npc_death_release_tests.cpp native/tests/wo155_rules_tests.cpp \
         -o "$native_tmp/native-contracts"
     if ! native_result="$(cd "$native_tmp" && ./native-contracts)"; then
@@ -121,6 +129,9 @@ EOF
         test ! -s "$native_tmp/$capture.hex"
     done
     printf 'FF native 0x97 capture replays: %d passed, 0 skipped\n' "${#ff_captures[@]}"
+fi
+if [ "$label" = --native-only ]; then exit 0; fi
+if [ "$label" = ci ]; then
     PYTHONDONTWRITEBYTECODE=1 python3 tools/sim/run-required-python.py discover -s tools/rig -p 'test_scoreboard.py'
     PYTHONDONTWRITEBYTECODE=1 python3 tools/sim/run-required-python.py discover -s tools/rig -p 'test_rpcombat.py'
     PYTHONDONTWRITEBYTECODE=1 python3 tools/sim/run-required-python.py discover -s tools/rig -p 'test_latency_gate.py'
