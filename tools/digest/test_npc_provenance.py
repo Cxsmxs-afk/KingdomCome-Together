@@ -61,6 +61,17 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(result["host"]["load_gen"], "2")
         self.assertEqual(result["guest"]["load_gen"], "7")
 
+    def test_unscoped_body_is_not_compared(self):
+        for role, stage in (("guest", "accepted-bind"), ("host", "batch-row")):
+            for generation in ("missing", "0", "bad"):
+                with self.subTest(role=role, generation=generation):
+                    rows = {"host": log("batch-row"), "guest": log("accepted-bind")}
+                    rows[role] = log(stage, load_gen=generation)
+                    code, result = self.run_audit(rows["host"], rows["guest"])
+                    self.assertEqual(code, 1)
+                    self.assertEqual(result["body_guid_relation"], "not-compared")
+                    self.assertIn(role + ":unconfirmed-load-generation", result["reasons"])
+
     def test_different_guid_not_a_proven_stand_in(self):
         code, result = self.run_audit(log("batch-row"), log("accepted-bind", "4444333322221112"))
         self.assertEqual(code, 1)

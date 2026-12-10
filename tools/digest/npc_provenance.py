@@ -105,6 +105,8 @@ def audit(host, guest, name, host_line=None, guest_line=None):
             missing.append(f"{role}:missing-build")
         if not row["armed"]:
             missing.append(f"{role}:not-armed")
+        if not re.fullmatch(r"[1-9][0-9]*", row["load_gen"]):
+            missing.append(f"{role}:unconfirmed-load-generation")
         body = row["body_guid"]
         if not GUID.fullmatch(body) or body == "0" * 16:
             missing.append(f"{role}:missing-body-guid")
