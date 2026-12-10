@@ -3,6 +3,12 @@
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
 // WO-173: the joiner's real hits on the host (wo173.h).
 #include "wo173.h"
+#include "npc_drive.h"
+#include "pipe_server.h"
+#include "load_sequence.h"
+#include "respawn_actions.h"
+#include "wo216.h"
+#include "wo173_direct_receipt.h"
 #include "p6_missile.h"
 #include "wo173_rules.h"
 
@@ -134,6 +140,27 @@ std::atomic<uint32_t> c_requests{0}, c_engine{0}, c_fallback{0}, c_hit{0}, c_blo
 uint32_t c_fb[16]{};
 
 // WO-178 C4 (1): blows that wait for the figure's strike window, and their answers once done (main thread).
+// Main-thread only. No opcode can redeem or read this slot.
+static directreceipt::Slot directSlot;
+static bool observe_direct() {
+    static const bool enabled = [] {
+        char value[2]{};
+        return GetEnvironmentVariableA("KCDMP_TEST_WO173_DIRECT_RECEIPT", value, sizeof value) == 1 && value[0] == '1';
+    }();
+    return enabled;
+}
+static directreceipt::Subject direct_subject(const char* name, uint32_t expected) {
+    directreceipt::Subject s{};
+    s.load = loadsequence::stamp();
+    s.life = wo216::lifecycle_observation_stamp();
+    s.connection = pipe::observation_connection();
+    if (!(s.life & 1) || !s.connection || !loadsequence::allows(s.load, loadsequence::Access::Live)) return {};
+    s.binding = npcdrive::activity_binding(name, s.eid);
+    if (!s.binding || s.eid != expected) return {};
+    s.entity = engine::entity_by_id(s.eid);
+    if (s.entity) s.wuid = actions::entity_wuid(s.entity);
+    return s;
+}
 struct Held { std::vector<uint8_t> body; double t0 = 0; uint32_t id = 0; uint32_t avatarEid = 0; };
 std::vector<Held> g_held;
 std::unordered_map<uint32_t, std::vector<uint8_t>> g_heldDone;   // id -> op 18's 33-byte answer
@@ -376,7 +403,12 @@ uint8_t do_real_hit(const uint8_t* body, size_t len, uint8_t* out, size_t cap, s
         rq.attackerEid = avatarEid; rq.victimEid = veid; rq.fields = f;
         rq.strikeForCall = strikeForCall;
         rq.flags = wo165::kFlagSkipFilter | wo165::kFlagIntended | (g_reactOn.load() && !g_reactFaulted.load() ? wo165::kFlagReact : 0);
+        const bool observe = mayHold && heldS < 0 && observe_direct();
+        const auto directOrigin = observe ? direct_subject(name.c_str(), veid) : directreceipt::Subject{};
+        rq.observeContact = directOrigin.valid();
         rr = wo165::replay(rq);
+        if (rq.observeContact && rr.contactWuid && rr.reason == wo165::kOk)
+            directSlot.issue(directOrigin, direct_subject(name.c_str(), veid), rr.contactEntity, rr.contactWuid, GetTickCount64());
         if (rr.reason != wo165::kOk) {
             fb = Fallback::Replay;
             static unsigned s_said = 0;

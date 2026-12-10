@@ -45,6 +45,7 @@ struct Request {
     // WO-210 C.4: the attacker's combat State reads Striking for the processor's call alone (written plainly before it, the prior value
     // put back right after, in the same call -- no frame sees it): the engine judges the victim's block only against a striking attacker,
     // and a partner's figure inside its own hit reaction has no strike window when his blow arrives (the old way: the capped raw path)
+    bool observeContact = false; // local WO173 direct receipt only
     bool strikeForCall = false;
 };
 
@@ -62,6 +63,8 @@ struct Result {
     uint32_t seq = 0;
     uint8_t flags[kFlagsBytes]{};
     uint8_t recBlock = 0, recSecond = 0, recPerfect = 0, recBroken = 0, recZoneMismatch = 0;
+    void* contactEntity = nullptr;
+    uint64_t contactWuid = 0;
     bool clientHit = false;   // WO-210 C.1: the handler's own ClientHit queued on this result
     motion::AttackFields before, written;
     motion::ModelRead victimModel;   // the victim's block fields as they were when the call was made

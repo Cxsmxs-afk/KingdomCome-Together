@@ -1,5 +1,7 @@
 // Test-only prototype. No engine pointers cross a process or get dereferenced after capture.
 #include "wo165_rules.h"
+#include "wo173_direct_receipt.h"
+namespace directreceipt = kcdmp::wo173::directreceipt;
 #include "wo173_rules.h"
 #include <atomic>
 #include <cstdio>
@@ -40,7 +42,15 @@ Subject capture(const char* key) {
 struct Receipt { Subject subject{}; uint64_t id=0,deadline=0; } pending;
 uint64_t serial=0, delivered=0,nowTick=1;
 bool supported=true,window=true,seen=true,returned=true,blocked=false,changeDuringCall=false;
+bool completeRecord=true,wrongRecordWuid=false;
 unsigned calls=0,writes=0;
+directreceipt::Slot directSlot;
+bool observe_direct(){return supported;}
+uint64_t GetTickCount64(){return nowTick;}
+directreceipt::Subject direct_subject(const char* name,unsigned eid){
+    auto s=capture(name);
+    return {s.load,s.life*2+1,s.connection,s.binding,s.wuid,eid,const_cast<void*>(s.entity)};
+}
 bool consume(uint64_t id) {
     if(!id || id!=pending.id)return false;
     const auto ticket=pending;
@@ -58,8 +68,8 @@ void switch_off(const char*){}
 double now_s(){return 0;}
 namespace kcdmp::wo165 {
 enum {kOk=0,kFault=1,kFlagSkipFilter=1,kFlagIntended=2,kFlagReact=4};
-struct Request {unsigned attackerEid{},victimEid{},flags{}; int fields{}; bool strikeForCall{}; Subject origin{};};
-struct Result {int reason=kOk;Outcome outcome=Outcome::None;};
+struct Request {unsigned attackerEid{},victimEid{},flags{}; int fields{}; bool strikeForCall{},observeContact{}; Subject origin{};};
+struct Result {void* contactEntity{}; uint64_t contactWuid{}; int reason=kOk;Outcome outcome=Outcome::None;};
 const char* reason_name(int){return "";}
 bool call_process(int,int,void*,uint8_t* input,uint8_t* flags,bool* ret){
     const void* target=nullptr;std::memcpy(&target,input+0x10,sizeof target);
@@ -75,8 +85,12 @@ Result replay(const Request& rq){
     @INPUT@
     int g_fnProcess=0,rpg=0;void* result=nullptr;bool ok=false,ret=false;
     @CALL@
-    struct {bool seen;uint8_t rec[0x90];}cap{seen,{}};
+    void* vEnt=const_cast<void*>(atCall.entity);
+    struct {bool seen,copiedOnce;uint8_t rec[0x90];}cap{seen,seen && completeRecord,{}};
+    auto contactWuid=current.wuid+unsigned(wrongRecordWuid);
+    std::memcpy(cap.rec+0x10,&contactWuid,sizeof contactWuid);
     @OUTCOME@
+    @CONTACT@
     if(supported && ok && res.outcome==Outcome::Hit && rq.victimEid==atCall.eid &&
        rq.origin.matches(atCall) && atCall.matches(capture("same"))){
         pending={atCall,++serial,nowTick+10}; // fixture units only
@@ -89,7 +103,7 @@ std::vector<Held> g_held;
 std::map<uint32_t,std::vector<uint8_t>> g_heldDone;
 std::atomic<unsigned> c_held{},c_heldEngine{},c_heldRaw{},c_heldOther{};
 uint32_t g_heldSeq=0;
-uint8_t do_real_hit(const uint8_t*,size_t,uint8_t* out,size_t,size_t* outLen,bool mayHold,bool* held,double,const Subject& origin){
+uint8_t do_real_hit(const uint8_t*,size_t,uint8_t* out,size_t,size_t* outLen,bool mayHold,bool* held,double heldS,const Subject& origin){
     auto fb=window?Fallback::None:Fallback::NoSwingWindow;
     @HOLD@
     const uint32_t avatarEid=1,veid=current.eid;
@@ -114,6 +128,7 @@ int main(){
         supported=n!=1;seen=n!=2;returned=n!=3;blocked=n==4;changeDuringCall=n==5;
         if(n==6)admitted.binding=0;
         window=!deferred;writes=calls=0;pending={};delivered=0;nowTick=1;
+        directSlot={};
         submit(admitted);
         if(deferred){
             if(g_held.size()!=1 || delivered || calls)return 1;
@@ -122,6 +137,11 @@ int main(){
             if(!g_held.empty())return 2;
         }
         if(calls!=1)return 3;
+        // The native producer has no caller-supplied origin: it captures the live direct target.
+        const bool nativeIssued=!deferred && (n==0 || n>=6);
+        if(bool(directSlot.id)!=nativeIssued)return 7;
+        if(nativeIssued && (!directSlot.current(directSlot.id,nowTick,direct_subject("same",42)) ||
+            directSlot.current(directSlot.id,nowTick+2000,direct_subject("same",42))))return 8;
         const bool issued=n==0 || (n==7&&!deferred) || n>=8;
         if(bool(delivered)!=issued)return 4;
         if(n==8)current={42,&b,&actorB,11,101,1,0,1};
@@ -134,6 +154,15 @@ int main(){
         if(consume(delivered+1))return 5;
         const bool expect=n==0 || (n==7&&!deferred);
         if(consume(delivered)!=expect || consume(delivered) || writes!=unsigned(expect))return 6;
+        ++tests;
+    }
+    for(int i=0;i<2;++i){
+        window=supported=seen=returned=true;blocked=changeDuringCall=false;
+        completeRecord=i!=0;wrongRecordWuid=i==1;directSlot={};calls=0;
+        current={42,&a,&actorA,10,100,1,0,1};
+        g_bound["same"]={false,0,&a,100,1,42,10};
+        submit(capture("same"));
+        if(calls!=1 || directSlot.id)return 9;
         ++tests;
     }
     std::printf("WO173 receipt prototype: %u cases passed\n",tests);

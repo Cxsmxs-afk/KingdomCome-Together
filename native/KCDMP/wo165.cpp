@@ -329,6 +329,11 @@ Result replay(const Request& rq) {
     // filtered" skips it, as the handler does.
     if (cap.seen && !victimIsPlayer && (rq.flags & kFlagReact) && res.outcome != Outcome::Filtered && wo210::on(wo210rules::kBitDeathEngine))
         res.clientHit = wo173::client_hit(result, res.react, static_cast<uint8_t>(res.outcome));
+    if (rq.observeContact && cap.copiedOnce && res.outcome == Outcome::Hit) {
+        // read_hit uses this same field for the victim WUID in the matched melee record.
+        std::memcpy(&res.contactWuid, cap.rec + 0x10, sizeof res.contactWuid);
+        res.contactEntity = vEnt;
+    }
     switch (res.outcome) {
         case Outcome::Hit: c_hits.fetch_add(1); break;
         case Outcome::Blocked: c_blocked.fetch_add(1); break;

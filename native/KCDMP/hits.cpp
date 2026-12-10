@@ -314,9 +314,10 @@ void* hit_common(bool missile, HitFn orig, void* self, void* out, const uint8_t*
     // to MEASURE the damage the engine applies, and the original runs (never skipped: Q1.3).
     if (!missile && t_replay.permit.combat && aeid == t_replay.permit.attacker && veid == t_replay.permit.victim) {
         c_replaySeen.fetch_add(1, std::memory_order_relaxed);
+        const bool first = !t_replayCap.seen;
         t_replayCap.seen = true; t_replayCap.self = self;
         KCDMP_FAULT_READ(cpSite, "hits::replay_copy");
-        fault::guarded(cpSite, [&] { std::memcpy(t_replayCap.rec, data, sizeof t_replayCap.rec); });
+        t_replayCap.copiedOnce = fault::guarded(cpSite, [&] { std::memcpy(t_replayCap.rec, data, sizeof t_replayCap.rec); }) && first;
         void* vs = t_replay.victimSoul;
         float hp0 = 0, st0 = 0;
         const bool r0 = vs && rttr::soul_state(vs, "health", &hp0) && rttr::soul_state(vs, "stamina", &st0);

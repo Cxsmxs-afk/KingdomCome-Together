@@ -13,6 +13,7 @@ def section(text, begin, end):
     return text[start:text.index(end, start)]
 
 parts = {
+    "@CONTACT@": section(processor, "    if (rq.observeContact &&", "    switch (res.outcome)"),
     "@BINDING@": section((native / "npc_drive.cpp").read_text(), "uint64_t activity_binding(", "bool is_bound_eid("),
     "@HOLD@": section(hit, "    if (mayHold && held", "    p.atkType"),
     "@ENGINE@": section(hit, "    wo165::Result rr{};", "    hits::AttribResult"),

@@ -149,7 +149,7 @@ void dry_run_end();
 // treats a blow of exactly this attacker on exactly this victim, on this thread, as the replay: never discarded (WO-162 Q1.3 #9), the
 // engine-built 0x90-byte record copied into the capture, the victim's soul watched for kWatchS and the damage the engine applied
 // reported (measured, nothing put back) to the callback with the replay's sequence number.
-struct ReplayCapture { bool seen = false; void* self = nullptr; uint8_t rec[0x90]{}; };
+struct ReplayCapture { bool seen = false; bool copiedOnce = false; void* self = nullptr; uint8_t rec[0x90]{}; };
 void replay_begin(uint32_t attackerEid, uint32_t victimEid, uint32_t seq, void* attackerCombat, void* victimSoul, bool victimIsPlayer);
 void replay_end(ReplayCapture* out);
 using ReplayDmgFn = void (*)(uint32_t seq, uint32_t victimEid, float health, float stamina, bool victimLive);
