@@ -558,7 +558,7 @@ bool drop(std::unordered_map<std::string, Puppet>::iterator it, uint8_t reason, 
     it->second.pendingDrop = reason;
     it->second.tellDrop = tell;
     if (!owns_cleanup_target(it->second)) return false;
-    if (!stop_movement(it->second.eid, reason_name(reason), it->second.playoutBinding) || !holders::forget(it->second.eid)) return false;
+    if (!stop_movement(it->second.eid, reason_name(reason), it->second.playoutBinding) || !holders::forget_current(it->second.eid, it->second.playoutBinding)) return false;
     logf("MP-NPCWRITE npc=%s event=drop reason=%s eid=0x%X writes=%llu", it->second.name.c_str(), reason_name(reason),
          it->second.eid, static_cast<unsigned long long>(it->second.writes));
     motion::body_released(it->second.key.c_str(), it->second.eid);   // WO-121: gait/combat hand the body back
@@ -987,7 +987,8 @@ bool write_one(Puppet& p, void* e, const float pose[4], holders::Holder who, boo
 
     if (!loadsequence::allows(loadStamp, loadsequence::Access::Live)) return true;
     auto permit = holders::may_place(p.eid, who,
-        who == holders::Holder::Seat ? "wo217-seat-place" : holders::kStreamSetter, holders::Claim::Held);
+        who == holders::Holder::Seat ? "wo217-seat-place" : holders::kStreamSetter, holders::Claim::Held,
+        who == holders::Holder::Writer ? p.playoutBinding : 0);
     if (!permit) {
         p.blendPending = true;
         p.blendWhy = "owner-denied";
@@ -2321,7 +2322,7 @@ void tick() {
         } else if (seatPlace && !stop_movement(p.eid, "seat placement", p.playoutBinding)) { ++it; continue; }
         const auto who = seatPlace ? holders::Holder::Seat : holders::Holder::Writer;
         const auto previous = holders::of(p.eid);
-        if (!holders::handover(p.eid, p.name.c_str(), who, now)) { ++it; continue; }
+        if (!holders::handover(p.eid, p.name.c_str(), who, now, who == holders::Holder::Writer ? p.playoutBinding : 0)) { ++it; continue; }
         if (tableOn && who == holders::Holder::Writer && previous != holders::Holder::None && previous != who) {
             // Leave the handover frame at the observed pose. The following
             // interpolation starts from an engine read, never a prior setter.

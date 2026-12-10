@@ -121,6 +121,12 @@ bool forget(uint32_t eid, uint64_t binding) {
     return g_table.forget(eid, binding);
 }
 
+bool forget_current(uint32_t eid, uint64_t binding) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    synchronize();
+    return g_table.forget_current(eid, binding);
+}
+
 bool begin_drain(uint32_t eid, Holder holder, uint64_t binding) {
     std::lock_guard<std::mutex> lock(g_mutex);
     synchronize();

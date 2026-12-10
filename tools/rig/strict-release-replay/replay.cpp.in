@@ -45,7 +45,7 @@ void notify_drop(uint8_t,const std::string&){++notices;}
 const char* reason_name(uint8_t){return "";}
 unsigned drainReports=0;
 void logf(const char* fmt,...){if(std::string(fmt).find("event=load-drain-wait")!=std::string::npos) ++drainReports;}
-namespace holders { Table table; bool forget(uint32_t id,uint64_t binding){return table.forget(id,binding);} bool forget(uint32_t id){return table.forget(id);} }
+namespace holders { Table table; bool forget_current(uint32_t id,uint64_t binding){return table.forget_current(id,binding);} bool forget(uint32_t id,uint64_t binding){return table.forget(id,binding);} bool forget(uint32_t id){return table.forget(id);} }
 namespace bodydrive { using kcdmp::bodydrive::ControllerRequest; bool pending(uint32_t,uint64_t){return false;} bool ready_for_rebind(uint32_t){return true;} bool release(uint32_t id,const char*,uint64_t){if(id==42 && current==&b) ++wrongDriverStops; return !busy;} }
 namespace wo215 {unsigned publishes=0; bool pendingA=false; bool route_pending(uint32_t eid,uint64_t binding){return pendingA && eid==42 && binding==1;} bool publish_route_binding(uint32_t,uint64_t){++publishes; return true;} void forget_route_binding(uint32_t,uint64_t){} unsigned touchedB=0; bool route_release(uint32_t id,const char*,uint64_t){if(id==42 && current==&b) ++touchedB; return true;}}
 namespace motion {void body_released(const char*,uint32_t){}}
@@ -110,6 +110,13 @@ bool load_cleanup(){
 int run(const std::string& which, bool published){
     Puppet p{}; p.ent=&a; g_bound.emplace(p.key,p);
     holders::table.synchronize({1,1},1);
+    if(which=="normal-other-token" || which=="normal-unscoped"){
+        auto token=which=="normal-unscoped" ? 0u : 2u;
+        if(!holders::table.select(42,Holder::Writer,0,token).selected) return 2;
+        busy=false;
+        return releaseA()!=kOwnerBusy || !g_bound.count("npc") ||
+               holders::table.owner(42)!=Holder::Writer || notices;
+    }
     if(which=="replaced-own-slot" || which=="replaced-new-slot"){
         const bool successor=which=="replaced-new-slot";
         if(!holders::table.select(42,Holder::Route,0,successor ? 2 : 1).selected) return 2;
@@ -141,7 +148,7 @@ int run(const std::string& which, bool published){
         if(table.engine_stopped(42,Holder::Route,2) || !table.engine_stopped(42,Holder::Route,token)) return 1;
         return !table.select(42,Holder::Writer,2).selected;
     }
-    if(!holders::table.select(42,Holder::Writer,0).selected) return 2;
+    if(!holders::table.select(42,Holder::Writer,0,p.playoutBinding).selected) return 2;
     if(which=="lost-terminal" || which=="late-after-load" || which=="late-after-connection"){
         if(releaseA()!=kOwnerBusy) return 2;
         if(which=="late-after-load") ++loadsequence::generation;
