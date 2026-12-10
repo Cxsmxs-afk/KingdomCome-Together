@@ -248,6 +248,7 @@ public partial class GameBridge
     }
 
     private static string Wo210FinishHow((byte Result, bool DeadState)? f, bool upright) => f is not { } v ? "no-answer"
+        : v.Result == Protocol.Wo210FinishBound ? "bound-without-receipt"
         : v.Result == Protocol.Wo210FinishAlready ? "engine" : v.Result == Protocol.Wo210FinishDone ? (upright ? "finished-upright" : "finished") : $"refused-{v.Result}";
 
     /// <summary>The game's own loot test on the body, logged by the game (WO210-DEATH check npc= how= dead= lootable=).</summary>

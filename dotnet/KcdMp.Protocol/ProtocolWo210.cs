@@ -28,7 +28,7 @@ public static partial class Protocol
     /// the host never applies a value from it.</summary>
     public const byte NpcDamageFlagJudgeThere = 0x08;
 
-    public const byte Wo210FinishDone = 0, Wo210FinishAlready = 1, Wo210FinishAlive = 2, Wo210FinishNotArmed = 3, Wo210FinishNoBody = 4, Wo210FinishFaulted = 5;
+    public const byte Wo210FinishDone = 0, Wo210FinishAlready = 1, Wo210FinishAlive = 2, Wo210FinishNotArmed = 3, Wo210FinishNoBody = 4, Wo210FinishFaulted = 5, Wo210FinishBound = 6;
 
     /// <summary>
     /// A.3 / A.4: the joiner asks the host for these bodies' whole-body state again (a posture the stream has not confirmed for 2.5 s,

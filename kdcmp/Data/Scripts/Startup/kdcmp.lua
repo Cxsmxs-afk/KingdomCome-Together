@@ -35431,23 +35431,9 @@ do
         KCD2MP_EmitEvent("w202_status", "")
         return true
     end
-    -- II.3 (host): a joiner's killing blow the engine took without its death reaction leaves the dead body upright with living physics
-    -- (the field: it walked on, "dead but walking away", unlootable). The agent reads the body (dead + upright) and asks for this: the
-    -- game's own ragdoll lays it down, as WO-195 does for the joiner's copies. Only a body the engine already reads dead.
+    -- Older agents call this entry with only a name after a delay.
     function KCD2MP_W202DeathFall(name)
-        if not KCD2MP_W202On("death_engine_only") then return false end
-        local e = nil
-        pcall(function() e = System.GetEntityByName(tostring(name)) end)
-        local dead = false
-        if e and e.actor and e.actor.IsDead then pcall(function() dead = e.actor:IsDead() == true end) end
-        if not (e and dead and e.RagDollize) then
-            mp_log(string.format("WO202-DEATHFALL npc=%s refused (%s)", tostring(name), not e and "no body" or not dead and "it is not dead here" or "no RagDollize"))
-            return false
-        end
-        local ok, err = pcall(function() e:RagDollize(0) end)
-        mp_log(string.format("WO202-DEATHFALL npc=%s -> %s -- dead without the death reaction: the game's own ragdoll lays it down", tostring(name),
-            ok and "ok" or ("FAILED " .. tostring(err))))
-        return ok
+        return false
     end
     -- VI mark_key: one key (kcd2mp_mark, the period key: keybindSuperactions.append.xml) marks the moment on both machines -- this
     -- machine's mark ("Marked" here), the agent's ping makes the partner's ("Marked" there). Press only; one press once.

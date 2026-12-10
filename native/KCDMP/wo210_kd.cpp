@@ -427,13 +427,13 @@ void forget(uint32_t eid) { g_kd.erase(eid); g_heldAt.erase(eid); g_follow.erase
 namespace {
 
 constexpr uint8_t kOpFinish = 142;
-constexpr uint8_t kFinDone = 0, kFinAlready = 1, kFinAlive = 2, kFinNotArmed = 3, kFinNoBody = 4, kFinFaulted = 5;
+constexpr uint8_t kFinDone = 0, kFinAlready = 1, kFinAlive = 2, kFinNotArmed = 3, kFinNoBody = 4, kFinFaulted = 5, kFinBound = 6;
 KCDMP_FAULT_CALL(g_siteFinish, "wo210kd::finish");
-std::atomic<uint32_t> c_fin[6]{};
+std::atomic<uint32_t> c_fin[7]{};
 
 const char* fin_name(uint8_t r) {
-    static const char* const k[] = {"finished", "already-dead-state", "alive", "not-armed", "no-body", "faulted"};
-    return r < 6 ? k[r] : "?";
+    static const char* const k[] = {"finished", "already-dead-state", "alive", "not-armed", "no-body", "faulted", "bound-without-receipt"};
+    return r <= kFinBound ? k[r] : "?";
 }
 
 // The handler's own order: the actor's dead test, the model's dead state, the ragdoll (unless lying), StartDeadAction(expansion, false).
@@ -458,6 +458,7 @@ uint8_t finish(uint32_t eid, uint8_t* deadStateAfter, bool* ragdolled) {
         res = kFinDone;
     });
     if (!ok1 || res != kFinDone) return ok1 ? res : kFinFaulted;
+    if (wo215::published_binding(eid)) return kFinBound;
     if (!take_standalone_fall(eid, engine::entity_name(engine::entity_by_id(eid)), npcdrive::now_s())) return kFinFaulted;
     auto permit = holders::may_place(eid, holders::Holder::Fall, "wo210.ragdoll_pose");
     if (!permit) return kFinFaulted;
@@ -494,7 +495,7 @@ uint8_t op_finish(uint8_t, const uint8_t* body, size_t len, uint8_t* out, size_t
     if (!eid && nl) eid = hits::eid_of_name(name);
     uint8_t dead = 0; bool rag = false;
     const uint8_t r = eid ? finish(eid, &dead, &rag) : kFinNoBody;
-    const uint32_t k = c_fin[r < 6 ? r : 5].fetch_add(1) + 1;
+    const uint32_t k = c_fin[r <= kFinBound ? r : kFinFaulted].fetch_add(1) + 1;
     if (r != kFinAlready || k <= 50)
         logf("WO210-DEATH finish npc=%s result=%s dead_state=%u ragdoll=%s [n=%u]", nl ? name : "?", fin_name(r), dead, rag ? "requested" : "lying-already-or-none", k);
     out[0] = r; out[1] = dead;

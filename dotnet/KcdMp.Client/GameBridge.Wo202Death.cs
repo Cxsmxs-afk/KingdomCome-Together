@@ -90,8 +90,7 @@ public partial class GameBridge
                 if (W210("death_engine"))
                 {
                     // WO-210 C.1: every dead body ends a lootable corpse -- the engine's dead state, set the engine's way when its own death
-                    // did not set it (the handler's lethal-no-reaction branch: its ragdoll, then StartDeadAction); the physics fall below
-                    // only when the DLL cannot (an older build, a fault)
+                    // did not set it (the handler's lethal-no-reaction branch: its ragdoll, then StartDeadAction).
                     bool upright0 = Wo195Rules.Upright(x.Payload[0], x.Payload[2]);
                     var f = await Wo210FinishBodyAsync(npc);
                     string how = Wo210FinishHow(f, upright0);
@@ -111,13 +110,8 @@ public partial class GameBridge
                     Interlocked.Increment(ref _w202DeathLying);
                     return;                                                   // it lies as the engine's own kills do
                 }
-                await ExecLuaAsync($"if KCD2MP_W202DeathFall then KCD2MP_W202DeathFall(\"{EscapeLua(npc)}\") end");
-                await Task.Delay(Wo195Rules.RagdollSettleMs);
-                var r2 = await _combat.Wo163Async(KcdMp.Wire.Protocol.Wo195OpCheck, a);
-                bool down = r2 is { Ok: true, Payload.Length: >= 4 } y && y.Payload[2] == 0;
-                Interlocked.Increment(ref down ? ref _w202DeathFalls : ref _w202DeathFallFailed);
-                Console.WriteLine($"WO202-DEATHFALL npc={npc} reaction={reaction} dead=yes upright=yes -> ragdoll {(down ? "down (the game's own ragdoll; lootable)" : "STILL UPRIGHT")} " +
-                                  $"-- a joiner's killing blow without the death reaction (the soul died, the body kept its living physics)");
+                // A missing, refused or unsupported finish provides no authority for a second write by name.
+                Interlocked.Increment(ref _w202DeathFallFailed);
                 return;
             }
         }
