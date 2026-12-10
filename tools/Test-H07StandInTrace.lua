@@ -1,11 +1,12 @@
 -- SPDX-License-Identifier: GPL-3.0-only
 -- Run from repository root: texlua tools/Test-H07StandInTrace.lua
 -- Execute the production spawn and manual trace functions with local engine doubles.
+local compile = loadstring or load
 local f = assert(io.open("kdcmp/Data/Scripts/Startup/kdcmp.lua","r"))
 local source = f:read("*a"); f:close()
 for _, name in ipairs({"KCD2MP_W131StandIn", "KCD2MP_NpcTrace"}) do
     local body = assert(source:match("(function " .. name .. "%b().-\nend)"))
-    assert(load(body))()
+    assert(compile(body))()
 end
 local scope = {session="test-session",generation="3",revision=1,enabled=true,phase=5,flags=0}
 local entity, last
@@ -52,14 +53,15 @@ assert(KCD2MP_W131StandIn("Guard",0,0,0,0,0))
 sample("unknown",true)
 print("H07 stand-in trace controls passed")
 
--- Opaque lightuserdata, as returned by the engine. The closures keep the
--- two upvalue slots alive; neither their address text nor a name maps a handle.
-local function slot()
-    local x = 0
-    return function() return x end
+-- Distinct opaque userdata with deterministic engine-style display text.
+-- Closed test files supply userdata on both Lua 5.1 and later interpreters.
+local function testHandle(text)
+    local handle = assert(io.tmpfile())
+    handle:close()
+    debug.setmetatable(handle, {__tostring=function() return "userdata: " .. text end})
+    return handle
 end
-local first, second = slot(), slot()
-local handle, alias = debug.upvalueid(first,1), debug.upvalueid(second,1)
+local handle, alias = testHandle("ab"), testHandle("ac")
 assert(type(handle)=="userdata" and not rawequal(handle,alias))
 local function handleCase(mode, expected)
     KCD2MP_NpcTrace("identity-off")
@@ -105,7 +107,7 @@ assert(not KCD2MP_NpcTrace(command))
 KCD2MP.w137.host = true
 scope.phase = 2; assert(not KCD2MP_NpcTrace(command)); scope.phase = 5
 -- A delayed publication must never restore Play over a newer load.
-assert(load(assert(source:match("(function KCD2MP_LoadSequence%b().-\nend)"))))()
+assert(compile(assert(source:match("(function KCD2MP_LoadSequence%b().-\nend)"))))()
 scope.session = string.rep("a",32)
 scope.revision = 4
 scope.phase = 2

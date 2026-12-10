@@ -1,10 +1,11 @@
+local compile = loadstring or load
 -- SPDX-License-Identifier: GPL-3.0-only
 -- Run from repository root: texlua tools/Test-H07ReleaseFence.lua
 -- Only the Lua-side receipt boundary; native unbind and AI halt are not simulated.
 local file = assert(io.open("kdcmp/Data/Scripts/Startup/kdcmp.lua", "r"))
 local source = file:read("*a"); file:close()
 for _, name in ipairs({"KCD2MP_NpcNativeLeaseRelease", "KCD2MP_NpcNativeAck"}) do
-    assert(load(assert(source:match("(function " .. name .. "%b().-\nend)"))))()
+    assert(compile(assert(source:match("(function " .. name .. "%b().-\nend)"))))()
 end
 local p = { nativeOwned=true, nativeSent=true }
 local n = { leases={Guard={id=8,state="owned"}}, acks=0, nacks=0, unbinds=0 }
