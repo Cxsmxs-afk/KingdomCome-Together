@@ -67,7 +67,8 @@ struct RemoteIn {
 // position produced by the engine before this frame's request.
 Remote remote_frame(const RemoteIn& in, float observed[3]);
 // False while the previous controller request could still move the body.
-bool release(uint32_t eid, const char* why, uint64_t binding = 0);
+bool release(uint32_t eid, const char* why, uint64_t binding);
+bool release_standalone(uint32_t eid, const char* why);
 bool pending(uint32_t eid, uint64_t binding);
 bool can_retire_local(uint32_t eid, uint64_t binding);
 bool ready_for_rebind(uint32_t eid);

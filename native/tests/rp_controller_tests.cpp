@@ -76,7 +76,7 @@ int rp_controller_tests(int* passed) {
     const auto stop = table.acquire(123, owners::Holder::Driver, driver, owners::Claim::Release);
     check(stop && table.wrote(123, owners::Holder::Driver, driver, stop), "the old owner may issue its release");
     table.finish(123, stop);
-    table.engine_stopped(123, owners::Holder::Driver);
+    table.engine_stopped(123, owners::Holder::Driver, 0);
     check(table.select(123, owners::Holder::Writer, 1.2).selected, "confirmed stop permits the writer handover");
     const auto writer = table.acquire(123, owners::Holder::Writer, "npc-drive-stream", owners::Claim::Held);
     check(writer && table.wrote(123, owners::Holder::Writer, "npc-drive-stream", writer) &&

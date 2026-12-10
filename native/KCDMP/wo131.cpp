@@ -236,7 +236,7 @@ bool rp_knockout(uint32_t eid, bool down, uint64_t token) {
     auto old = g_remoteKo.find(eid);
     if (!down && !rp_knockout_wake_pending(eid)) return false;
     if (down && old != g_remoteKo.end()) return false;
-    if (!wo210kd::take_fall(eid, engine::entity_name(entity), now)) return false;
+    if (!wo210kd::take_standalone_fall(eid, engine::entity_name(entity), now)) return false;
     bool present = false;
     if (down) {
         bool ownsHolster = false;
@@ -390,7 +390,7 @@ uint8_t handle(const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t
         case kGuardKnockout:
         case kGuardWake: {
             if (tracked) return kRFailed;  // a typed KO owns the guard swap through physical get-up
-            if (!wo210kd::take_fall(eid, engine::entity_name(engine::entity_by_id(eid)), npcdrive::now_s()))
+            if (!wo210kd::take_standalone_fall(eid, engine::entity_name(engine::entity_by_id(eid)), npcdrive::now_s()))
                 return kRFailed;
             if (!set_ko(eid, cs, mode == kGuardKnockout, present)) { c_fail.fetch_add(1); return kRFailed; }
             break;

@@ -23,7 +23,7 @@ bool copy_tick(uint32_t eid, const char* name, bool hostDown, double now, uint64
 bool held_down(uint32_t eid);
 
 // Settle outgoing movement before the ragdoll/knockout owner takes the body.
-bool take_fall(uint32_t eid, const char* name, double now);
+bool take_standalone_fall(uint32_t eid, const char* name, double now);
 bool rp_ragdoll_state(uint32_t eid, bool* down);
 bool rp_stand_up(uint32_t eid, const char* setter);
 // WO-131's temporary copy buff owns this body through the wake and physical stand-up.

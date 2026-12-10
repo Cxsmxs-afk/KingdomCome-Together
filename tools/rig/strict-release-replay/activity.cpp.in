@@ -31,8 +31,8 @@ Permit may_place(uint32_t id,Holder h,const char* path,Claim claim=Claim::Availa
 }
 namespace pipe {uint64_t observation_connection(){return 1;}}
 namespace npcdrive {uint64_t activity_binding(const char*,uint32_t& eid){eid=current?42:0;return current?generation:0;} using ::now_s; void set_activity_hold(uint32_t,bool){}}
-namespace bodydrive {bool release(uint32_t,const char*,uint64_t=0){++stops;return true;}}
-namespace wo215 {bool route_release(uint32_t,const char*,uint64_t=0){++stops;return true;}}
+namespace bodydrive {bool release_standalone(uint32_t,const char*){++stops;return true;} bool release(uint32_t,const char*,uint64_t){++stops;return true;}}
+namespace wo215 {uint64_t published_binding(uint32_t){return 0;} bool route_release_standalone(uint32_t,const char*){++stops;return true;} bool route_release(uint32_t,const char*,uint64_t){++stops;return true;}}
 enum {kApOk,kApExec,kApOwnerBusy};
 int g_execLoaded;
 int build_loaded(uint32_t,const R::Activity&,const KH::Hands*,const char*,KH::Hands*,void**){return kApOk;}

@@ -50,6 +50,7 @@ using kcdmp::holders::Holder;
 using kcdmp::holders::Claim;
 constexpr auto kStreamSetter="stream";
 Table table;
+uint64_t acquire_standalone(uint32_t eid,Holder h,double now){return table.acquire_standalone(eid,h,now);}
 Holder of(uint32_t eid){return table.owner(eid);}
 bool handover(uint32_t id,const char*,Holder h,double now,uint64_t b=0){return table.select(id,h,now,b).selected;}
 uint64_t may_place(uint32_t id,Holder h,const char* path,Claim c,uint64_t b=0){return table.acquire(id,h,path,c,b);}

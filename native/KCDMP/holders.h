@@ -50,9 +50,10 @@ void finish_drop(uint32_t eid, uint64_t binding);
 bool reserve_drop(uint32_t eid, uint64_t binding);
 bool forget_current(uint32_t eid, uint64_t binding);
 bool forget(uint32_t eid, uint64_t binding);
-bool forget(uint32_t eid);                                         // after an unbind, retain this frame's observed setter
-bool begin_drain(uint32_t eid, Holder holder, uint64_t binding = 0);                     // only a release may mutate the outgoing controller
-bool engine_stopped(uint32_t eid, Holder holder, uint64_t binding = 0);                   // engine evidence cannot retire an executing permit
+uint64_t acquire_standalone(uint32_t eid, Holder who, double now);
+bool finish_standalone(uint32_t eid, Holder who, uint64_t receipt);
+bool begin_drain(uint32_t eid, Holder holder, uint64_t binding);                     // only a release may mutate the outgoing controller
+bool engine_stopped(uint32_t eid, Holder holder, uint64_t binding);                   // engine evidence cannot retire an executing permit
 bool supersede_route(uint32_t eid, uint64_t binding);
 OwnerStats owner_stats();
 

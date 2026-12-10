@@ -1365,7 +1365,7 @@ bool snap_fix() { return g_snapFix.load(std::memory_order_relaxed); }
 
 // WO-141: bodies an activity holds (main thread only: wo141's reconcile and this tick).
 std::unordered_map<uint32_t, holders::Holder> g_activityHeld;
-struct UnboundShot { void* entity = nullptr; double until = 0; };
+struct UnboundShot { void* entity = nullptr; double until = 0; uint64_t receipt = 0; };
 std::unordered_map<uint32_t, UnboundShot> g_unboundShots;
 std::atomic<uint32_t> c_driftRefused{0};
 uint64_t g_activityScope = 0;
@@ -1388,9 +1388,7 @@ void set_activity_hold(uint32_t eid, bool on) {
         if (inserted) logf("MP-NPCWRITE eid=%u event=activity-hold (the activity owns the body)", eid);
     } else if (g_activityHeld.erase(eid)) {
         logf("MP-NPCWRITE eid=%u event=activity-release (the stream takes the body back)", eid);
-        const auto owner = holders::of(eid);
-        if (!is_bound_eid(eid) && (owner == holders::Holder::Seat || owner == holders::Holder::Activity))
-            holders::forget(eid);
+        // This flag acquired no physical holder. The placement owner releases its own binding.
     }
 }
 bool activity_held(uint32_t eid) {
@@ -1439,9 +1437,11 @@ bool begin_oneshot(uint32_t eid, uint16_t holdMs, uint64_t& binding) {
     }
     if (owner != holders::Holder::None && owner != holders::Holder::OneShot) return false;
     const double now = now_s();
-    if (!holders::handover(eid, nullptr, holders::Holder::OneShot, now)) return false;
+    const auto receipt = holders::acquire_standalone(eid, holders::Holder::OneShot, now);
+    if (!receipt) return false;
     auto& shot = g_unboundShots[eid];
     if (shot.entity != entity) shot = {entity, 0};
+    shot.receipt = receipt;
     shot.until = (std::max)(shot.until, now + holdMs / 1000.0);
     return true;
 }
@@ -1665,7 +1665,7 @@ void tick() {
             ++shot;
             continue;
         }
-        if (!is_bound_eid(eid) && holders::of(eid) == holders::Holder::OneShot) holders::forget(eid);
+        holders::finish_standalone(eid, holders::Holder::OneShot, shot->second.receipt);
         shot = g_unboundShots.erase(shot);
     }
     for (auto it = g_bound.begin(); it != g_bound.end();) {

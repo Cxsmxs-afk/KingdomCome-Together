@@ -20,10 +20,13 @@ enum class Holder { Route, Probe };
 struct Slot { uint64_t generation; };
 std::mutex g_ordMu;
 std::unordered_map<uint32_t,Slot> g_routeBindings;
-std::unordered_map<uint32_t,int> g_routes;
+struct Route { uint64_t binding; };
+std::unordered_map<uint32_t,Route> g_routes;
+bool route_pending(uint32_t,uint64_t){return false;}
+uint64_t published_binding(uint32_t eid){auto it=g_routeBindings.find(eid);return it==g_routeBindings.end()?0:it->second.generation;}
 int routeCalls, probeCalls, probeChecks;
 enum { kOrdCancel };
-void release_route(int&,const char*) {}
+void release_route(Route&,const char*) {}
 void post_order(uint32_t,int,void*,int,float,Holder h,uint64_t=0) {
     if(h==Holder::Probe) ++probeCalls; else ++routeCalls;
 }
@@ -39,7 +42,9 @@ int main() {
     g_routeBindings[42]={2};
     bool foreign=route_release(42,"old",1) && routeCalls==0 && probeCalls==0;
     bool own=route_release(42,"own",2) && routeCalls==1 && probeCalls==0 && probeChecks==0;
-    bool legacy=!route_release(42,"legacy",0) && probeCalls==1 && probeChecks==1;
+    bool legacy=!route_release(42,"missing",0) && !route_release_standalone(42,"bound") && probeCalls==0 &&
+        !release(42,"missing",0) && !release_standalone(42,"bound") && calls==2 &&
+        !route_release_standalone(43,"legacy") && probeCalls==1 && probeChecks==1;
     std::printf("driver stale=%d busy=%d done=%d route stale=%d own ignores probe=%d legacy=%d\n",
                 old,busy,done,foreign,own,legacy);
     return !(old && busy && done && foreign && own && legacy);

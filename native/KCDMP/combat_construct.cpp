@@ -841,7 +841,7 @@ std::optional<holders::Permit> begin_combat_pose(uint32_t eid, const char* path,
 
 static std::optional<holders::Permit> begin_death_pose(uint32_t eid) {
     void* body = engine::entity_by_id(eid);
-    if (!body || !wo210kd::take_fall(eid, engine::entity_name(body), npcdrive::now_s())) return std::nullopt;
+    if (!body || !wo210kd::take_standalone_fall(eid, engine::entity_name(body), npcdrive::now_s())) return std::nullopt;
     auto permit = holders::may_place(eid, holders::Holder::Fall, "rttr.death_pose", holders::Claim::Held);
     if (!permit) return std::nullopt;
     return std::optional<holders::Permit>(std::move(permit));

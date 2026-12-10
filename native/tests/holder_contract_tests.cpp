@@ -50,7 +50,7 @@ int holder_contract_tests(int* passed) {
         HCHECK(call && t.wrote(kBody, Holder::Route, "movement", call));
         t.finish(kBody, call);
         HCHECK(!t.engine_stopped(kBody, Holder::Route, a));
-        HCHECK(!t.engine_stopped(kBody, Holder::Route));
+        HCHECK(!t.engine_stopped(kBody, Holder::Route, 0));
         HCHECK(t.supersede_route(kBody, a, true));
         HCHECK(!t.select(kBody, Holder::Writer, 2).selected);
         HCHECK(!t.acquire(kBody, Holder::Route, "movement", Claim::Release, a));
@@ -108,14 +108,14 @@ int holder_contract_tests(int* passed) {
         HCHECK(!table.select(kBody, Holder::Seat, 2).selected);
         HCHECK(!table.acquire(kBody, Holder::Writer, "legacy-stream", Claim::Available));
         HCHECK(!table.forget(kBody));
-        table.engine_stopped(kBody, Holder::Route);
+        table.engine_stopped(kBody, Holder::Route, 0);
         HCHECK(!table.select(kBody, Holder::Seat, 2).selected);
         const auto stop = table.acquire(kBody, Holder::Driver, "walk", Claim::Release);
         HCHECK(stop != 0 && table.wrote(kBody, Holder::Driver, "walk", stop));
-        table.engine_stopped(kBody, Holder::Driver);
+        table.engine_stopped(kBody, Holder::Driver, 0);
         HCHECK(!table.select(kBody, Holder::Seat, 2).selected);
         table.finish(kBody, stop);
-        table.engine_stopped(kBody, Holder::Driver);
+        table.engine_stopped(kBody, Holder::Driver, 0);
         const auto seated = table.select(kBody, Holder::Seat, 2);
         HCHECK(seated.selected && seated.changed && seated.previous == Holder::Driver);
         HCHECK(write_once(table, kBody, Holder::Seat, "seat-align"));
@@ -189,7 +189,7 @@ int holder_contract_tests(int* passed) {
         HCHECK(table.size() == 1 && table.owner(kBody) == Holder::Route);
         HCHECK(write_once(table, kBody, Holder::Route, "route", Claim::Release));
         HCHECK(!table.select(kBody, Holder::Writer, 3).selected);
-        table.engine_stopped(kBody, Holder::Route);
+        table.engine_stopped(kBody, Holder::Route, 0);
         HCHECK(table.select(kBody, Holder::Writer, 3).selected);
         HCHECK(write_once(table, kBody, Holder::Writer, "stream"));
         HCHECK(table.stats().violations == 0);
@@ -212,7 +212,7 @@ int holder_contract_tests(int* passed) {
         HCHECK(!motion.may_drive(oldBinding, newScope));
         HCHECK(!motion.may_drive(newBinding, oldScope));
         motion.draining = true;
-        HCHECK(table.begin_drain(kBody, Holder::Driver));
+        HCHECK(table.begin_drain(kBody, Holder::Driver, 0));
         HCHECK(!motion.may_drive(oldBinding, oldScope));
         HCHECK(!table.select(kBody, Holder::Driver, 1).selected);
         HCHECK(!table.acquire(kBody, Holder::Driver, kRemoteControllerSetter, Claim::Held));
@@ -239,12 +239,12 @@ int holder_contract_tests(int* passed) {
         const auto retiredLease = table.acquire(kBody, Holder::Driver, kRemoteControllerSetter, Claim::Release);
         HCHECK(retiredLease != 0);
         table.synchronize({kSession.lifecycle + 1, 0}, 3); // load and disconnect
-        HCHECK(!table.engine_stopped(kBody, Holder::Driver));
+        HCHECK(!table.engine_stopped(kBody, Holder::Driver, 0));
         HCHECK(!table.select(kBody, Holder::Writer, 3).selected);
         HCHECK(!table.forget(kBody));
         table.synchronize({kSession.lifecycle + 2, kSession.connection + 1}, 4);
         table.finish(kBody, retiredLease);
-        HCHECK(table.engine_stopped(kBody, Holder::Driver));
+        HCHECK(table.engine_stopped(kBody, Holder::Driver, 0));
         HCHECK(table.select(kBody, Holder::Writer, 4).selected);
         HCHECK(write_once(table, kBody, Holder::Writer, kStreamSetter));
         HCHECK(table.stats().violations == 0);

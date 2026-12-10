@@ -12,9 +12,9 @@ struct Route {uint64_t binding; bool active; unsigned pendingSeq;};
 std::unordered_map<uint32_t,Route> g_routes;
 namespace holders { bool forget(uint32_t eid,uint64_t binding){return table.forget(eid,binding);} }
 @RESERVATIONS@@PUBLICATION@
-enum class Holder { Route };
+enum class Holder { Route, Escort };
 struct Order {int kind=1,seq=3; Holder owner=Holder::Route; bool verifyingStop=false; unsigned long long binding=1;};
-struct Live {void* ent; int id; unsigned long long binding; void* npc=nullptr; uint64_t loadStamp=4,wuid=22;};
+struct Live {void* ent; int id; unsigned long long binding; void* npc=nullptr; uint64_t loadStamp=4,wuid=22; Holder owner=Holder::Route;};
 std::unordered_map<int,Live> g_ourId;
 int cancels,retries,retired; bool confirmed,checkFlight,fault,busyBind,otherBind;
 enum class StopResult { Gone, Stopped };

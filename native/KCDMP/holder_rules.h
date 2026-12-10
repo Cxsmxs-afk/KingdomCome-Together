@@ -42,6 +42,7 @@ class Table {
         double since = 0;
         uint32_t handovers = 0;
         uint64_t selection = 0;
+        uint64_t standalone = 0;
         uint64_t binding = 0;
         uint64_t lease = 0;
         Holder leaseHolder = Holder::None;
@@ -63,6 +64,7 @@ class Table {
     Scope scope_{};
     uint64_t frame_ = 0;
     uint64_t lease_ = 0;
+    uint64_t standaloneSerial_ = 0;
 
     void remember_transient(uint32_t eid, Body& body) {
         if (body.transient) return;
@@ -133,6 +135,7 @@ public:
         }
         if (body.lease || body.engineActive) return {was};
         const double seconds = now - body.since;
+        body.standalone = 0;
         body.holder = who;
         body.binding = binding;
         body.since = now;
@@ -142,6 +145,23 @@ public:
             ++stats_.handovers;
         }
         return {was, true, true, seconds, body.handovers};
+    }
+
+    // A standalone order has no Puppet binding. Issue a distinct local receipt
+    // even if this EID is selected again with the same holder type.
+    uint64_t acquire_standalone(uint32_t eid, Holder who, double now) {
+        if (who != Holder::OneShot && who != Holder::Escort) return 0;
+        if (!select(eid, who, now, 0).selected) return 0;
+        do { ++standaloneSerial_; } while (!standaloneSerial_);
+        return bodies_.at(eid).standalone = standaloneSerial_;
+    }
+
+    bool finish_standalone(uint32_t eid, Holder who, uint64_t receipt) {
+        const auto row = bodies_.find(eid);
+        if (!receipt || row == bodies_.end() || row->second.binding ||
+            row->second.holder != who || row->second.standalone != receipt) return false;
+        if (who == Holder::Escort && !engine_stopped(eid, who, 0)) return false;
+        return forget(eid);
     }
 
     Holder owner(uint32_t eid) const {
@@ -199,7 +219,7 @@ public:
         return forget(eid);
     }
 
-    bool begin_drain(uint32_t eid, Holder holder, uint64_t binding = 0) {
+    bool begin_drain(uint32_t eid, Holder holder, uint64_t binding) {
         const auto it = bodies_.find(eid);
         if (it == bodies_.end() || it->second.binding != binding || it->second.holder != holder || !engine_request(holder)) return false;
         it->second.draining = true;
@@ -217,7 +237,7 @@ public:
         return true;
     }
 
-    bool engine_stopped(uint32_t eid, Holder holder, uint64_t binding = 0) {
+    bool engine_stopped(uint32_t eid, Holder holder, uint64_t binding) {
         const auto it = bodies_.find(eid);
         if (it == bodies_.end()) return !binding;
         auto& body = it->second;

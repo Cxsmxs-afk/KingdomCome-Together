@@ -544,6 +544,7 @@ size_t tasks_by_wuid(void* mgr, std::unordered_map<uint64_t, void*>* out);
 std::atomic<uint32_t> c_planCancels{0};
 enum : uint8_t { kOutQueued = 1, kOutRefused = 2, kOutNoNpc = 3 };
 struct Order {
+    uint64_t expectedStandalone = 0; // captured before a delayed Escort stop
     uint64_t binding = 0;
     uint8_t kind = 0;
     float target[3]{};
@@ -557,7 +558,7 @@ struct Order {
     bool verifyingStop = false;
 };
 struct Outcome { uint32_t seq = 0; uint32_t id = kNoRequest; uint8_t what = 0; };
-struct Lease { uint32_t seq = 0; Holder owner = Holder::None; bool stopping = false; uint64_t binding = 0; };
+struct Lease { uint32_t seq = 0; Holder owner = Holder::None; bool stopping = false; uint64_t binding = 0; uint64_t standalone = 0; };
 struct LiveOrder { uint32_t id = kNoRequest, seq = 0; void* ent = nullptr; Holder owner = Holder::None; uint64_t binding = 0; void* npc = nullptr; uint64_t loadStamp = 0, wuid = 0; };
 std::mutex g_ordMu;                                // protects messages and leases (never held across an engine call)
 std::unordered_map<uint32_t, Order> g_orders;      // eid -> the newest order not yet carried out
@@ -616,14 +617,21 @@ uint32_t submit_order(uint32_t eid, Order& o) {
         if (lease != g_leases.end()) return 0;
     } else if (stop_order(o.kind)) {
         if (lease == g_leases.end() || lease->second.owner != o.owner || lease->second.binding != o.binding) return 0;
+        if (o.owner == Holder::Escort && (!o.expectedStandalone || o.expectedStandalone != lease->second.standalone)) return 0;
         if (lease->second.stopping) return lease->second.seq;
-        lease->second = {o.seq, o.owner, true, o.binding};
+        lease->second.seq = o.seq;
+        lease->second.stopping = true;
     } else {
         if (lease != g_leases.end() && (lease->second.owner != o.owner || lease->second.binding != o.binding || lease->second.stopping)) return 0;
         const Holder current = holders::of(eid);
         if (current != Holder::None && current != Holder::Writer && current != o.owner) return 0;
-        if (!holders::handover(eid, nullptr, o.owner, now, o.binding)) return 0;
-        g_leases[eid] = {o.seq, o.owner, false, o.binding};
+        uint64_t standalone = 0;
+        if (o.owner == Holder::Escort) {
+            if (o.binding) return 0;
+            standalone = holders::acquire_standalone(eid, o.owner, now);
+            if (!standalone) return 0;
+        } else if (!holders::handover(eid, nullptr, o.owner, now, o.binding)) return 0;
+        g_leases[eid] = {o.seq, o.owner, false, o.binding, standalone};
     }
     g_orders[eid] = o;
     g_ordersPending.store(true, std::memory_order_release);
@@ -650,10 +658,11 @@ bool lease_current(uint32_t eid, uint32_t seq) {
 bool retire_lease(uint32_t eid, uint32_t seq, Holder owner, uint64_t binding) {
     std::lock_guard<std::mutex> l(g_ordMu);
     auto it = g_leases.find(eid);
-    if (it == g_leases.end() || it->second.seq != seq || it->second.binding != binding) return false;
-    const bool stopped = holders::engine_stopped(eid, owner, binding);
-    if (binding && !stopped) return false;
-    if (stopped && owner == Holder::Escort) holders::forget(eid);
+    if (it == g_leases.end() || it->second.seq != seq || it->second.owner != owner || it->second.binding != binding) return false;
+    const bool stopped = owner == Holder::Escort
+        ? holders::finish_standalone(eid, owner, it->second.standalone)
+        : holders::engine_stopped(eid, owner, binding);
+    if ((binding || owner == Holder::Escort) && !stopped) return false;
     g_leases.erase(it);
     return true;
 }
@@ -735,8 +744,8 @@ void ai_drain() {
                     g_ourId.erase(live);
                 continue;
             }
-            if (o.binding && live != g_ourId.end() && live->second.binding != o.binding) continue;
-            if (o.binding && live != g_ourId.end()) {
+            if (live != g_ourId.end() && (live->second.owner != o.owner || live->second.binding != o.binding)) continue;
+            if ((o.binding || o.owner == Holder::Escort) && live != g_ourId.end()) {
                 const auto& own = live->second;
                 uint64_t wuid = 0;
                 if (!ent || ent != own.ent || !npc || npc != own.npc || !own.wuid ||
@@ -801,7 +810,7 @@ void ai_drain() {
             else if (g_armed.load(std::memory_order_relaxed) && loadsequence::allows(o.loadStamp, loadsequence::Access::Live)) {
                 auto permit = holders::may_place(eid, o.owner, kPath, holders::Claim::Held, o.binding);
                 uint64_t wuid = 0;
-                if (permit && (!o.binding || (rd(npc, kNpcWuid, &wuid) && wuid))) {
+                if (permit && ((!o.binding && o.owner != Holder::Escort) || (rd(npc, kNpcWuid, &wuid) && wuid))) {
                     bool uncertain = false;
                     oc.id = queue_request(npc, o.target, o.speed, o.kind == kOrdExact, o.yaw, o.kind == kOrdReplay ? &o.x : nullptr, o.kind == kOrdGoPlain, uncertain);
                     if (oc.id != kNoRequest || uncertain) {
@@ -993,14 +1002,15 @@ void ended_ai(double now) {
         uint64_t w = 0;
         uint32_t cur = kNoRequest;
         bool ended = false;
-        if (npc && (!it->second.binding || it->second.npc == npc) && rd(npc, kNpcWuid, &w) &&
-            (!it->second.binding || (w && w == it->second.wuid))) {
+        if (npc && ((!it->second.binding && it->second.owner != Holder::Escort) || it->second.npc == npc) && rd(npc, kNpcWuid, &w) &&
+            ((!it->second.binding && it->second.owner != Holder::Escort) || (w && w == it->second.wuid))) {
             auto t = s_tasks.find(w);
             if (t != s_tasks.end() && rd(t->second, kTaskId, &cur)) ended = request_released(cur, it->second.id);
         }
-        const bool currentLoad = !it->second.binding || loadsequence::allows(it->second.loadStamp, loadsequence::Access::Live);
-        if (ended && currentLoad && (!it->second.binding || retire_lease(it->first, it->second.seq, it->second.owner, it->second.binding))) {
-            if (!it->second.binding) retire_lease(it->first, it->second.seq, it->second.owner, 0);
+        const bool currentLoad = (!it->second.binding && it->second.owner != Holder::Escort) || loadsequence::allows(it->second.loadStamp, loadsequence::Access::Live);
+        const bool needsReceipt = it->second.binding || it->second.owner == Holder::Escort;
+        if (ended && currentLoad && (!needsReceipt || retire_lease(it->first, it->second.seq, it->second.owner, it->second.binding))) {
+            if (!needsReceipt) retire_lease(it->first, it->second.seq, it->second.owner, 0);
             c_endedSeen.fetch_add(1, std::memory_order_relaxed);
             {
                 std::lock_guard<std::mutex> l(g_ordMu);
@@ -1277,7 +1287,7 @@ uint8_t probe_op(const uint8_t* body, size_t len, uint8_t* out, size_t cap, size
     const char* why = "ok";
     if (!g_api.armed) why = g_api.why;
     else if (!eid) why = "no entity of that name";
-    else if ((mode == 1 || mode == 3) && motion_pending(eid, Holder::Route) && !route_release(eid, "probe takeover")) why = "body still held by a route";
+    else if ((mode == 1 || mode == 3) && motion_pending(eid, Holder::Route) && !route_release_standalone(eid, "probe takeover")) why = "body still held by a route";
     else if (mode == 1 || mode == 3) {
         const Gait gait = static_cast<Gait>((g & 0x7F) < kGaits ? (g & 0x7F) : 0);
         const double now = now_s();
@@ -1914,19 +1924,31 @@ bool route_pending(uint32_t eid, uint64_t binding) {
 }
 
 bool route_release(uint32_t eid, const char* why, uint64_t binding) {
-    if (binding) {
+    if (!binding) return false;
+    {
         std::lock_guard<std::mutex> lock(g_ordMu);
         const auto slot = g_routeBindings.find(eid);
         if (slot == g_routeBindings.end() || slot->second.generation != binding) return true;
     }
     auto it = g_routes.find(eid);
-    if (it != g_routes.end()) {
+    if (it != g_routes.end() && it->second.binding == binding) {
         release_route(it->second, why);
         g_routes.erase(it);
     }
     post_order(eid, kOrdCancel, nullptr, 0, 0.0f, Holder::Route, binding);
-    if (binding) return !motion_pending(eid, Holder::Route);
-    post_order(eid, kOrdCancel, nullptr, 0, 0.0f, Holder::Probe);
+    return !route_pending(eid, binding);
+}
+
+bool route_release_standalone(uint32_t eid, const char* why) {
+    if (published_binding(eid)) return false;
+    auto it = g_routes.find(eid);
+    if (it != g_routes.end()) {
+        if (it->second.binding) return false;
+        release_route(it->second, why);
+        g_routes.erase(it);
+    }
+    post_order(eid, kOrdCancel, nullptr, 0, 0.0f, Holder::Route, 0);
+    post_order(eid, kOrdCancel, nullptr, 0, 0.0f, Holder::Probe, 0);
     return !motion_pending(eid, Holder::Route) && !motion_pending(eid, Holder::Probe);
 }
 
@@ -1943,17 +1965,33 @@ uint32_t order_go(uint32_t eid, const float target[3], uint8_t gait, bool escort
     return post_order(eid, kOrdGoPlain, target, speed_enum(static_cast<Gait>(gait < kGaits ? gait : 0)), 0.0f,
                       escort ? Holder::Escort : Holder::Probe);
 }
-void order_stop(uint32_t eid, bool escort) {
-    post_order(eid, kOrdStopPlain, nullptr, 0, 0.0f, escort ? Holder::Escort : Holder::Probe);
+static uint32_t stop_escort(uint32_t eid, uint64_t receipt) {
+    Order order{};
+    order.kind = kOrdStopPlain;
+    order.owner = Holder::Escort;
+    order.expectedStandalone = receipt;
+    return receipt ? submit_order(eid, order) : 0;
+}
+
+uint32_t order_stop(uint32_t eid, bool escort) {
+    if (!escort) return post_order(eid, kOrdStopPlain, nullptr, 0, 0.0f, Holder::Probe);
+    uint64_t receipt = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_ordMu);
+        const auto it = g_leases.find(eid);
+        if (it != g_leases.end() && it->second.owner == Holder::Escort) receipt = it->second.standalone;
+    }
+    return stop_escort(eid, receipt);
 }
 void release_escort_orders() {
-    std::vector<uint32_t> owned;
+    std::vector<std::pair<uint32_t, uint64_t>> owned;
     {
         std::lock_guard<std::mutex> lock(g_ordMu);
         for (const auto& item : g_leases)
-            if (item.second.owner == Holder::Escort && !item.second.stopping) owned.push_back(item.first);
+            if (item.second.owner == Holder::Escort && !item.second.stopping)
+                owned.emplace_back(item.first, item.second.standalone);
     }
-    for (uint32_t eid : owned) order_stop(eid, true);
+    for (const auto& item : owned) stop_escort(item.first, item.second);
 }
 bool ai_post(std::function<void()> fn) {
     if (!g_hooked.load(std::memory_order_relaxed)) return false;   // no door: the caller decides

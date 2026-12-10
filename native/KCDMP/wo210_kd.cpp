@@ -248,12 +248,17 @@ void count_line(const char* npc, const char* what, double heldS, std::atomic<uin
 } // namespace
 
 static bool take_fall(uint32_t eid, const char* name, double now, uint64_t binding) {
-    return bodydrive::release(eid, "ragdoll handover", binding) && wo215::route_release(eid, "ragdoll handover", binding) &&
+    return binding && bodydrive::release(eid, "ragdoll handover", binding) &&
+           wo215::route_release(eid, "ragdoll handover", binding) &&
            holders::handover(eid, name, holders::Holder::Fall, now, binding);
 }
 
-bool take_fall(uint32_t eid, const char* name, double now) {
-    return take_fall(eid, name, now, 0);
+bool take_standalone_fall(uint32_t eid, const char* name, double now) {
+    // Direct KO / finisher / RTTR pose have no copy-stream binding.
+    return !wo215::published_binding(eid) &&
+           bodydrive::release_standalone(eid, "ragdoll handover") &&
+           wo215::route_release_standalone(eid, "ragdoll handover") &&
+           holders::handover(eid, name, holders::Holder::Fall, now, 0);
 }
 
 bool rp_ragdoll_state(uint32_t eid, bool* down) {
@@ -442,7 +447,7 @@ uint8_t finish(uint32_t eid, uint8_t* deadStateAfter, bool* ragdolled) {
         res = kFinDone;
     });
     if (!ok1 || res != kFinDone) return ok1 ? res : kFinFaulted;
-    if (!take_fall(eid, engine::entity_name(engine::entity_by_id(eid)), npcdrive::now_s())) return kFinFaulted;
+    if (!take_standalone_fall(eid, engine::entity_name(engine::entity_by_id(eid)), npcdrive::now_s())) return kFinFaulted;
     auto permit = holders::may_place(eid, holders::Holder::Fall, "wo210.ragdoll_pose");
     if (!permit) return kFinFaulted;
     if (void* rm = manager_of(eid)) {

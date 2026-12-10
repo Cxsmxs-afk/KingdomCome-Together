@@ -109,10 +109,16 @@ Holder of(uint32_t eid) {
     return g_table.owner(eid);
 }
 
-bool forget(uint32_t eid) {
+uint64_t acquire_standalone(uint32_t eid, Holder who, double now) {
     std::lock_guard<std::mutex> lock(g_mutex);
     synchronize();
-    return g_table.forget(eid);
+    return g_table.acquire_standalone(eid, who, now);
+}
+
+bool finish_standalone(uint32_t eid, Holder who, uint64_t receipt) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    synchronize();
+    return g_table.finish_standalone(eid, who, receipt);
 }
 
 bool forget(uint32_t eid, uint64_t binding) {

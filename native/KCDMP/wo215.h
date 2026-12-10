@@ -59,7 +59,8 @@ struct RouteOut { Verdict v = Verdict::Writer; wo215rules::WriterWhy why = wo215
 RouteOut route_frame(const RouteIn& in);
 // False while the AI thread still has a queued/live request or owes its stop confirmation. Main thread.
 bool route_pending(uint32_t eid, uint64_t binding);
-bool route_release(uint32_t eid, const char* why, uint64_t binding = 0);
+bool route_release(uint32_t eid, const char* why, uint64_t binding);
+bool route_release_standalone(uint32_t eid, const char* why);
 // motion.cpp: the engine's own movement drives this body's gait (our pseudo-speed and velocity stay off it). Main thread.
 bool routed(uint32_t eid);
 // wo208.cpp: the copy's walk start and stop come from its own movement system (the owner never installs them). Main thread.
@@ -73,7 +74,7 @@ bool ai_post(std::function<void()> fn);
 // request cancelled the task's own way. Posted from the main thread, carried out at the AI update's next entry (its own thread),
 // like the route's orders. Returns the order's number.
 uint32_t order_go(uint32_t eid, const float target[3], uint8_t gait, bool escort);
-void order_stop(uint32_t eid, bool escort);
+uint32_t order_stop(uint32_t eid, bool escort);
 void release_escort_orders();
 // WO-221 C (B1d): the body's own movement plan -- the request its brain had queued when it was paused, still in its movement task -- is
 // cancelled the task's own way at the AI update's next entry (its own thread). Main thread; nothing when the task has no request.

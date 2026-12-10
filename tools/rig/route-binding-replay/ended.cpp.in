@@ -12,9 +12,10 @@ kcdmp::holders::Table table;
 bool engine_stopped(uint32_t eid, Holder h, uint64_t binding) {
     return table.engine_stopped(eid,h,binding);
 }
+bool finish_standalone(uint32_t eid, Holder h, uint64_t token){return table.finish_standalone(eid,h,token);}
 bool forget(uint32_t eid) { return table.forget(eid); }
 }
-struct Lease { uint32_t seq; Holder owner; bool stopping; uint64_t binding; };
+struct Lease { uint32_t seq; Holder owner; bool stopping; uint64_t binding; uint64_t standalone=0; };
 std::mutex g_ordMu;
 std::unordered_map<uint32_t,Lease> g_leases;
 @RESERVATIONS@
@@ -61,5 +62,13 @@ int main() {
     bool current=g_ourId.empty() && g_leases.empty() && c_endedSeen==1 &&
         g_ended.count(eid) && holders::table.select(eid,Holder::Writer,2).selected;
     std::printf("ended_ai late-A=%d stale-load=%d own-terminal-once=%d\n",stale,staleLoad,current);
-    return !(stale && staleLoad && current);
+    const uint32_t other=43;
+    auto first=holders::table.acquire_standalone(other,Holder::Escort,3);
+    auto next=holders::table.acquire_standalone(other,Holder::Escort,4);
+    g_leases[other]={15,Holder::Escort,false,0,first};
+    bool replaced=!retire_lease(other,15,Holder::Escort,0) && holders::table.owner(other)==Holder::Escort;
+    g_leases[other]={16,Holder::Escort,false,0,next};
+    bool own=retire_lease(other,16,Holder::Escort,0) && holders::table.owner(other)==Holder::None;
+    std::printf("escort stale=%d own=%d\n",replaced,own);
+    return !(stale && staleLoad && current && replaced && own);
 }

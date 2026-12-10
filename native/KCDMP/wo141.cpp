@@ -697,14 +697,21 @@ std::atomic<uint64_t> c_neutral{0};
 void neutralise_loaded(uint32_t eid, const char* name);
 
 // hands: null = WO-141's apply exactly as before (no hand element).
-uint8_t apply_now(uint32_t eid, const R::Activity& want, uint8_t* execResult, const KH::Hands* hands = nullptr,
-                  const char* name = nullptr, KH::Hands* missing = nullptr, uint64_t binding = 0) {
+uint8_t apply_now(uint32_t eid, const R::Activity& want, uint8_t* execResult, const KH::Hands* hands,
+                  const char* name, KH::Hands* missing, uint64_t binding) {
     *execResult = 0;
     using holders::Holder;
     const Holder old = holders::of(eid);
     if (old != Holder::None && old != Holder::Writer && old != Holder::Figure && old != Holder::Driver &&
         old != Holder::Route && old != Holder::Seat && old != Holder::Activity) return kApOwnerBusy;
-    if (!bodydrive::release(eid, "NPC-state placement", binding) || !wo215::route_release(eid, "NPC-state placement", binding)) return kApOwnerBusy;
+    if (binding) {
+        if (!bodydrive::release(eid, "NPC-state placement", binding) ||
+            !wo215::route_release(eid, "NPC-state placement", binding)) return kApOwnerBusy;
+    } else {
+        // Direct research command cmd_mk only; a bound copy requires its receipt.
+        if (wo215::published_binding(eid) || !bodydrive::release_standalone(eid, "NPC-state placement") ||
+            !wo215::route_release_standalone(eid, "NPC-state placement")) return kApOwnerBusy;
+    }
     const Holder who = R::object_stance(want.stance) || (old == Holder::Seat && !R::owns_position(want)) ? Holder::Seat : Holder::Activity;
     const bool published = old != Holder::None || R::owns_position(want);
     if (published && !holders::handover(eid, name, who, npcdrive::now_s(), binding)) return kApOwnerBusy;
@@ -1262,7 +1269,7 @@ void cmd_mk(const char* name, const char* rest) {
         act.unstanceObj = o ? engine::entity_guid(o) : 0;
     }
     uint8_t res = 0;
-    const uint8_t r = apply_now(engine::entity_id(ent), act, &res);
+    const uint8_t r = apply_now(engine::entity_id(ent), act, &res, nullptr, nullptr, nullptr, 0);
     R::Activity now; read_activity(engine::entity_id(ent), &now);
     logf("WO141-R mk %s %s: %s (exec %u): wanted %s; now %s", name, kind, applied_name(r), res, describe(act).c_str(), describe(now).c_str());
 }

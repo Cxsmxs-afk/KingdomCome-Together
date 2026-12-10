@@ -56,7 +56,7 @@ uint8_t op(uint8_t opc, const uint8_t* body, size_t len, uint8_t* out, size_t ca
     const uint32_t eid = e ? engine::entity_id(e) : 0;
     if (!eid) { c_noBody.fetch_add(1, std::memory_order_relaxed); return answer(kNoBody, 0); }
     if (!go) {
-        wo215::order_stop(eid, escort);
+        if (!wo215::order_stop(eid, escort)) return answer(kRefused, 0);
         const uint32_t k = c_stop.fetch_add(1, std::memory_order_relaxed) + 1;
         if (k <= 100 || k % 100 == 0) logf("WO221-ORDER eid=0x%X stop requested [n=%u]", eid, k);
         return answer(kOk, 0);

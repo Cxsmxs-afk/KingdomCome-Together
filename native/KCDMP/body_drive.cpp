@@ -645,7 +645,12 @@ bool ready_for_rebind(uint32_t eid) {
 
 bool release(uint32_t eid, const char* why, uint64_t binding) {
     auto it = g_drv.find(eid);
-    return it == g_drv.end() || (binding && it->second.binding != binding) || end_request(it->second, why);
+    return binding && (it == g_drv.end() || it->second.binding != binding || end_request(it->second, why));
+}
+
+bool release_standalone(uint32_t eid, const char* why) {
+    auto it = g_drv.find(eid);
+    return it == g_drv.end() || (!it->second.binding && end_request(it->second, why));
 }
 
 bool driven(uint32_t eid) {
