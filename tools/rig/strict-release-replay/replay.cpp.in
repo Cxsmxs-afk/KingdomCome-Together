@@ -16,7 +16,7 @@ using kcdmp::holders::Holder;
 struct Puppet {
     std::string key="npc", name="npc";
     uint64_t playoutBinding=1, wuid=1, receipt=31, receiptLoad=1, receiptConnection=1, writes=0;
-    double nextCleanupProbe=0;
+    double poseBoundAt=0, nextCleanupProbe=0;
     bool drainWaitReported=false;
     uint64_t acquiredWuid=10, acquiredLoad=1;
     uint32_t eid=42;
@@ -47,7 +47,7 @@ unsigned drainReports=0;
 void logf(const char* fmt,...){if(std::string(fmt).find("event=load-drain-wait")!=std::string::npos) ++drainReports;}
 namespace holders { Table table; bool forget(uint32_t id){return table.forget(id);} }
 namespace bodydrive { using kcdmp::bodydrive::ControllerRequest; bool pending(uint32_t,uint64_t){return false;} bool ready_for_rebind(uint32_t){return true;} bool release(uint32_t id,const char*,uint64_t){if(id==42 && current==&b) ++wrongDriverStops; return !busy;} }
-namespace wo215 {bool pendingA=false; bool route_pending(uint32_t eid,uint64_t binding){return pendingA && eid==42 && binding==1;} bool publish_route_binding(uint32_t,uint64_t){return true;} void forget_route_binding(uint32_t,uint64_t){} unsigned touchedB=0; bool route_release(uint32_t id,const char*,uint64_t){if(id==42 && current==&b) ++touchedB; return true;}}
+namespace wo215 {unsigned publishes=0; bool pendingA=false; bool route_pending(uint32_t eid,uint64_t binding){return pendingA && eid==42 && binding==1;} bool publish_route_binding(uint32_t,uint64_t){++publishes; return true;} void forget_route_binding(uint32_t,uint64_t){} unsigned touchedB=0; bool route_release(uint32_t id,const char*,uint64_t){if(id==42 && current==&b) ++touchedB; return true;}}
 namespace motion {void body_released(const char*,uint32_t){}}
 namespace rpmeasure {unsigned touchedB=0; void forget(uint32_t id){if(id==42 && current==&b) ++touchedB;}}
 namespace rptimeline {unsigned touchedB=0; void forget(uint32_t id,uint64_t binding){if(id==42 && binding==2 && current==&b) ++touchedB;}}
@@ -91,10 +91,10 @@ void tick_cleanup(){
         ++it;
     }
 }
-Reason rebind(){
+Reason rebind(bool refresh=false){
     const std::string key="npc";
     BindRequest req{}; req.eid=42;
-    void* e=current; uint64_t playoutBinding=1, wuid=2;
+    void* e=current; const double now=0; uint64_t nativeWuid=10, wuid=refresh ? 1 : 2;
     auto refuse=[](Reason reason,const char*){return reason;};
 @REBIND@
     return kOk;
@@ -110,6 +110,23 @@ bool load_cleanup(){
 int run(const std::string& which, bool published){
     Puppet p{}; p.ent=&a; g_bound.emplace(p.key,p);
     holders::table.synchronize({1,1},1);
+    if(which=="refresh-active" || which=="refresh-idle"){
+        using Claim=kcdmp::holders::Claim;
+        auto& table=holders::table;
+        if(!table.select(42,Holder::Route,0,1).selected) return 2;
+        bool active=which=="refresh-active";
+        if(active){
+            auto lease=table.acquire(42,Holder::Route,"movement",Claim::Held,1);
+            if(!lease || !table.wrote(42,Holder::Route,"movement",lease)) return 2;
+            table.finish(42,lease);
+        }
+        auto result=rebind(true);
+        auto token=g_bound.at("npc").playoutBinding;
+        if(result!=kOk || token!=1 || wo215::publishes || g_lastPlayoutBinding!=2) return 1;
+        if(active && table.select(42,Holder::Writer,1).selected) return 1;
+        if(table.engine_stopped(42,Holder::Route,2) || !table.engine_stopped(42,Holder::Route,token)) return 1;
+        return !table.select(42,Holder::Writer,2).selected;
+    }
     if(!holders::table.select(42,Holder::Writer,0).selected) return 2;
     if(which=="lost-terminal" || which=="late-after-load" || which=="late-after-connection"){
         if(releaseA()!=kOwnerBusy) return 2;

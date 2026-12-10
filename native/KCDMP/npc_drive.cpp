@@ -1559,27 +1559,24 @@ uint8_t bind_main(const BindRequest& req, uint64_t* accepted) {
     const auto existing = g_bound.find(key);
     const bool rebind = existing != g_bound.end();
     const bool sameBody = rebind && existing->second.eid == req.eid && existing->second.ent == e && existing->second.wuid == wuid;
-    if (g_lastPlayoutBinding == UINT64_MAX) return refuse(kTableFull, "playout binding exhausted");
-    if (rebind && !sameBody && !drop(existing, kUnbound, false))
-        return refuse(kOwnerBusy, "the previous body is still releasing its engine request");
-    const uint64_t nextBinding = g_lastPlayoutBinding + 1;
-    if (!bodydrive::ready_for_rebind(req.eid)) return refuse(kOwnerBusy, "previous driver request still active");
-    if (!wo215::publish_route_binding(req.eid, nextBinding))
-        return refuse(kOwnerBusy, "route engine call in progress");
-    supersede_previous_rows(key, req.eid);
+    if (sameBody && (existing->second.superseded || !nativeWuid || existing->second.acquiredWuid != nativeWuid ||
+                     loadsequence::old_generation(existing->second.acquiredLoad, loadsequence::stamp())))
+        return refuse(kOwnerBusy, "previous binding identity unconfirmed");
+    if (!sameBody) {
+        if (g_lastPlayoutBinding == UINT64_MAX) return refuse(kTableFull, "playout binding exhausted");
+        if (rebind && !drop(existing, kUnbound, false))
+            return refuse(kOwnerBusy, "the previous body is still releasing its engine request");
+        if (!bodydrive::ready_for_rebind(req.eid)) return refuse(kOwnerBusy, "previous driver request still active");
+        if (!wo215::publish_route_binding(req.eid, g_lastPlayoutBinding + 1))
+            return refuse(kOwnerBusy, "route engine call in progress");
+        supersede_previous_rows(key, req.eid);
+    }
     Puppet& p = g_bound[key];
     const double poseBoundAt = sameBody ? p.poseBoundAt : now;
     // WO-214 B: how long the stream this bind is for had been silent (a bind for a stream the host no longer sends drops at once)
     double streamAge = -1;
     { auto si = g_streams.find(key); if (si != g_streams.end() && si->second.lastSampleAt > 0) streamAge = now - si->second.lastSampleAt; }
-    // A real bind gets a fresh lifetime, even if the engine recycled the address.
-    // Preserve the delay on an in-place refresh only when this row actually owns it.
-    const uint64_t playoutBinding = ++g_lastPlayoutBinding;
-    if (sameBody) {
-        auto delay = g_playoutByEid.find(req.eid);
-        if (delay != g_playoutByEid.end() && delay->second.binding == p.playoutBinding)
-            delay->second.binding = playoutBinding;
-    }
+    const uint64_t playoutBinding = sameBody ? p.playoutBinding : ++g_lastPlayoutBinding;
     p = Puppet{};
     p.playoutBinding = playoutBinding;
     p.key = key; p.name = req.name; p.eid = req.eid; p.ent = e; p.wuid = wuid;

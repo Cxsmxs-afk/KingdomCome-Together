@@ -22,7 +22,7 @@ def main():
     parts = {
         "@SILENCE@": between("        const double silentS = sIt", "        if (oneBind && silentS"),
         "@ENTITY@": between("        void* e = engine::entity_by_id(p.eid);", "        const Stream& s = sIt", source.index("        const double silentS = sIt")),
-        "@REBIND@": between("    const auto existing = g_bound.find(key);", "    Puppet& p = g_bound[key];", source.index("uint8_t bind_main(")),
+        "@REBIND@": between("    const auto existing = g_bound.find(key);", "    p.key = key;", source.index("uint8_t bind_main(")),
         "@LOAD@": between("            if (body.superseded) continue;", "    if (!loadsequence::allowed(loadStamp", source.index("    if (previousLoadStamp != loadStamp)")),
         "@PLAYOUT_STORE@": between("        g_playoutByEid[p.eid] =", "        float pose[4];"),
         "@DROP@": between("void supersede_previous_rows(", "// WO-110 R6"),
@@ -38,7 +38,7 @@ def main():
         subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-I", str(native), "-x", "c++", "-", "-o", str(exe)],
                        input=code, text=True, check=True)
         failed = False
-        for case in ("own", "load-with-old-route", "lost-terminal", "late-after-load", "late-after-connection", "disconnect", "missing-stream", "stale-stream", "entity-gone", "rebind", "load-drain"):
+        for case in ("refresh-active", "refresh-idle", "own", "load-with-old-route", "lost-terminal", "late-after-load", "late-after-connection", "disconnect", "missing-stream", "stale-stream", "entity-gone", "rebind", "load-drain"):
             result = subprocess.run([exe, case, "published" if published else "engine-only"]).returncode
             if result not in (0, 1):
                 raise ValueError(f"{case} replay failed with status {result}")
