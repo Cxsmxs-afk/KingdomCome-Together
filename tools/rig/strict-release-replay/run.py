@@ -16,6 +16,10 @@ def main():
         return source[begin:source.index(end, begin)]
 
     parts = {
+        "@SILENCE@": between("        const double silentS = sIt", "        if (oneBind && silentS"),
+        "@ENTITY@": between("        void* e = engine::entity_by_id(p.eid);", "        const Stream& s = sIt", source.index("        const double silentS = sIt")),
+        "@REBIND@": between("    const auto existing = g_bound.find(key);", "    Puppet& p = g_bound[key];", source.index("uint8_t bind_main(")),
+        "@LOAD@": between("            rptimeline::forget(body.eid);", "    if (!loadsequence::allowed(loadStamp", source.index("    if (previousLoadStamp != loadStamp)")),
         "@DROP@": between("bool stop_movement(", "// WO-110 R6"),
         "@RETRY@": between("    for (auto it = g_bound.begin();", "    const uint64_t loadStamp", source.index("void tick()")),
     }
@@ -28,10 +32,13 @@ def main():
         exe = Path(tmp) / "replay"
         subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-I", str(native), "-x", "c++", "-", "-o", str(exe)],
                        input=code, text=True, check=True)
-        result = subprocess.run([exe]).returncode
-        if result not in (0, 1):
-            raise ValueError(f"replay failed with status {result}")
-        return result
+        failed = False
+        for case in ("own", "disconnect", "missing-stream", "stale-stream", "entity-gone", "rebind", "load-drain"):
+            result = subprocess.run([exe, case]).returncode
+            if result not in (0, 1):
+                raise ValueError(f"{case} replay failed with status {result}")
+            failed |= result == 1
+        return int(failed)
 
 
 if __name__ == "__main__":

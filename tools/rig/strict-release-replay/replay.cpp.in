@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "npc_strict_release.h"
 #include "holder_rules.h"
+#include "wo214_rules.h"
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
@@ -13,7 +14,7 @@ using kcdmp::holders::Table;
 using kcdmp::holders::Holder;
 struct Puppet {
     std::string key="npc", name="npc";
-    uint64_t receipt=31, receiptLoad=1, receiptConnection=1, writes=0;
+    uint64_t wuid=1, receipt=31, receiptLoad=1, receiptConnection=1, writes=0;
     uint32_t eid=42;
     void* ent;
     uint8_t pendingDrop=kOk;
@@ -34,12 +35,12 @@ const char* reason_name(uint8_t){return "";}
 void logf(const char*,...){}
 namespace holders { Table table; bool forget(uint32_t id){return table.forget(id);} }
 namespace bodydrive { bool release(uint32_t id,const char*){if(id==42 && current==&b) ++wrongDriverStops; return !busy;} }
-namespace wo215 {bool route_release(uint32_t,const char*){return true;}}
+namespace wo215 {unsigned touchedB=0; bool route_release(uint32_t id,const char*){if(id==42 && current==&b) ++touchedB; return true;}}
 namespace motion {void body_released(const char*,uint32_t){}}
-namespace rpmeasure {void forget(uint32_t){}}
-namespace rptimeline {void forget(uint32_t){}}
-namespace timelineactions {void forget(uint32_t){}}
-namespace rpctrl {void forget(uint32_t){}}
+namespace rpmeasure {unsigned touchedB=0; void forget(uint32_t id){if(id==42 && current==&b) ++touchedB;}}
+namespace rptimeline {unsigned touchedB=0; void forget(uint32_t id){if(id==42 && current==&b) ++touchedB;}}
+namespace timelineactions {unsigned touchedB=0; void forget(uint32_t id){if(id==42 && current==&b) ++touchedB;}}
+namespace rpctrl {unsigned touchedB=0; void forget(uint32_t id){if(id==42 && current==&b) ++touchedB;}}
 namespace loadsequence {uint64_t stamp(){return 1;}}
 namespace pipe {uint64_t observation_connection(){return 1;}}
 namespace engine {void* entity_by_id(uint32_t){return current;}}
@@ -60,19 +61,77 @@ Reason releaseA(){
             return drop(it,kUnbound,false);
         });
 }
-int run(){
+namespace wo214rules = kcdmp::wo214rules;
+namespace wo214 { void note_forget(){} }
+void pull_flush(Puppet&, double){}
+struct Stream { double lastSampleAt=0; };
+std::unordered_map<std::string, Stream> g_streams;
+int g_vftEntity=1;
+void tick_cleanup(){
+    for(auto it=g_bound.begin(); it!=g_bound.end();) {
+        Puppet& p=it->second;
+        auto sIt=g_streams.find(p.key);
+        const double now=100;
+        const bool oneBind=true, holdAll=false, keepMoving=false;
+@SILENCE@
+@ENTITY@
+        ++it;
+    }
+}
+Reason rebind(){
+    const std::string key="npc";
+    BindRequest req{}; req.eid=42;
+    void* e=current; uint64_t wuid=2;
+    auto refuse=[](Reason reason,const char*){return reason;};
+@REBIND@
+    return kOk;
+}
+bool load_cleanup(){
+    bool loadDrain=true;
+    if(loadDrain){
+        for(auto& row:g_bound){
+            auto& body=row.second;
+@LOAD@
+    return loadDrain;
+}
+int run(const std::string& which){
     Puppet p{}; p.ent=&a; g_bound.emplace(p.key,p);
     holders::table.synchronize({1,1},1);
-    if(releaseA()!=kOwnerBusy) return 2;
+    if(!holders::table.select(42,Holder::Writer,0).selected) return 2;
+    if(which=="own"){
+        if(releaseA()!=kOwnerBusy || g_bound.size()!=1 || holders::table.owner(42)!=Holder::Writer) return 1;
+        busy=false;
+        const bool ok=releaseA()==kOk && g_bound.empty() && holders::table.owner(42)!=Holder::Writer &&
+                      releaseA()==kEntityGone;
+        std::printf("own: busy -> completed once = %d\n",int(ok));
+        return ok ? 0 : 1;
+    }
+    if(which=="disconnect" && releaseA()!=kOwnerBusy) return 2;
     current=&b; busy=false;
     holders::table.synchronize({1,2},2);
     if(!holders::table.select(42,Holder::Writer,0).selected) return 2;
-    retry(false);
-    if(wrongDriverStops || holders::table.owner(42)!=Holder::Writer) return 2;
-    retry(true);
-    bool preserved=holders::table.owner(42)==Holder::Writer;
-    std::printf("disconnect: successor driver calls=%u successor holder preserved=%d\n",wrongDriverStops,int(preserved));
-    return wrongDriverStops || !preserved ? 1 : 0;
+    bool waitsForB=false;
+    if(which=="disconnect"){
+        retry(false);
+        if(wrongDriverStops || holders::table.owner(42)!=Holder::Writer) return 2;
+        retry(true);
+    } else if(which=="load-drain") {
+        busy=true; // The successor has its own pending movement acknowledgement.
+        waitsForB=load_cleanup();
+    } else if(which=="rebind") {
+        rebind();
+    } else {
+        if(which=="stale-stream") g_streams["npc"].lastSampleAt=0;
+        else if(which=="entity-gone") g_streams["npc"].lastSampleAt=100;
+        else if(which!="missing-stream") return 2;
+        tick_cleanup();
+    }
+    const bool held=holders::table.owner(42)==Holder::Writer;
+    std::printf("%s: B-driver=%u B-route=%u B-holder-preserved=%d B-timeline=%u B-controller=%u B-actions=%u B-measure=%u waits-for-B=%d\n",
+        which.c_str(),wrongDriverStops,wo215::touchedB,int(held),rptimeline::touchedB,rpctrl::touchedB,
+        timelineactions::touchedB,rpmeasure::touchedB,int(waitsForB));
+    return waitsForB || wrongDriverStops || wo215::touchedB || !held || rptimeline::touchedB || rpctrl::touchedB ||
+           timelineactions::touchedB || rpmeasure::touchedB ? 1 : 0;
 }
 }
-int main(){return replay::run();}
+int main(int argc,char** argv){return argc==2 ? replay::run(argv[1]) : 2;}
