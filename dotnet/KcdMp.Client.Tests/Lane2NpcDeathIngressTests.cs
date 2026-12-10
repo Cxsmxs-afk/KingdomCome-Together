@@ -59,29 +59,9 @@ public sealed class Lane2NpcDeathIngressTests
         await using var f = await Fixture.OpenAsync(strict: strict);
         f.PrepareHostHit(oldDll);
         Task ingress = f.Ingress("attributed");
-        if (strict)
-        {
-            await f.AssertCompletedWithoutWriteAsync(ingress);
-            Assert.Equal(0, f.GameRequests);
-            Assert.Equal(1, f.Refusals);
-        }
-        else
-        {
-            if (!oldDll)
-            {
-                var processor = await f.ReadWhilePendingAsync(ingress);
-                Assert.Equal(0x2B, processor.Op);
-                Assert.Equal(18, processor.Body[0]);
-                // A short reply has no decoded WO173 result.
-                await f.SendPipeReplyAsync([0xAC, 2, 0, 0, 1]);
-            }
-            var legacy = await f.ReadWhilePendingAsync(ingress);
-            Assert.Equal(0x19, legacy.Op);
-            await f.SendPipeReplyAsync([0x8B, 2, 0, 0, (byte)(oldDll ? 1 : 2)]);
-            await ingress.WaitAsync(f.Token);
-            Assert.True(f.GameRequests > 0);
-            Assert.Equal(0, f.Refusals);
-        }
+        await f.AssertCompletedWithoutWriteAsync(ingress);
+        Assert.Equal(0, f.GameRequests);
+        Assert.Equal(1, f.Refusals);
         await f.AssertNoWriteAsync();
     }
 
@@ -425,7 +405,6 @@ public sealed class Lane2NpcDeathIngressTests
                 return Convert.ToInt64(stats.GetType().GetField("DmgInRefused")!.GetValue(stats));
             }
         }
-        public ValueTask SendPipeReplyAsync(byte[] frame) => _wire.WriteAsync(frame, Token);
         public void PrepareHostHit(bool oldDll)
         {
             RemoveBinding();

@@ -1,0 +1,12 @@
+# WO173-Hostziel im Review
+
+Der Gast beobachtet eine lokale Soul und sendet ihren aufgelösten Namen. Bei einer Replik kann der Agent den Namen des Originals einsetzen (GameBridge.cs, ResolveSoulNameAsync und SendNpcDamageAsync). Das Relay prüft die Form und leitet den Namen mit Quelle, Werten und Flags weiter (ClientSession.cs, NpcDamageUp). Aus dem Paket lässt sich zwischen zwei gleichnamigen Körpern keine Auswahl treffen. Die 16 Soul-Bytes für Op18 werden erst auf dem Empfänger ermittelt. Auch ein erfolgreicher Vergleich zweier dort aus dem Namen abgeleiteter Werte beweist die Herkunft nicht.
+
+Der Reviewstand verwirft auf der Schadensautorität nichtfatale attribuierte NpcDamageDown vor der lokalen Auflösung. Damit entfallen für diese Meldungen auch Hold, Op28, WO121 und der einfache ApplyDamage-Fallback. Das betrifft **auch legitime Gasttreffer auf Welt-NPCs**. Der Testschalter unterscheidet die Kontrollmeldung. Die Änderung gehört bis zur positiven Abnahme ausschließlich in den Review.
+
+## Voraussetzung für eine spätere Zulassung
+
+1. Am Host auf dem Spielthread die eindeutige autorierte Platzierung vor dem Treffer mit dem aktuellen lebenden Objekt verknüpfen. Ein Original braucht dafür keine Puppet-Bindung. Die statische Layer-/Mission-Referenz, der GUID-Roundtrip und ein echter Vergleich gegen den gleichnamigen Stand-in sind getrennte Nachweise. Für Runtime-Spawns ohne belegte Erzeugungsidentität bleibt die Zulassung geschlossen.
+2. Erst nach diesem Nachweis eine begrenzte Host-Referenz für diesen Körper und diese Welt ausstellen. Beim Gast die Referenz mit dem dort tatsächlich angenommenen Körper verbinden. Beim Treffer muss genau dieser Körper die Referenz liefern. Ein Name dient nur der Anzeige. Alte Peers ohne diesen Vertrag erhalten keine Trefferberechtigung.
+3. Vor der direkten Anwendung und erneut beim Entnehmen aus der Hold-Queue müssen Hostwelt, Verbindung, Lebensrevision, Ladestamp, Körperinkarnation und tatsächlicher Empfänger noch stimmen. Rebind, Tod/Lebenswechsel, Reload, Reconnect oder fehlender Beleg entwerten die Referenz. Auch für die Folgearbeit denselben Empfänger weitergeben. Keine erneute Namenssuche in apply_attributed_ex und kein Legacy-Retry bei ausbleibender Antwort.
+4. Abnahme mit zwei realen Spielwelten: Original ohne Puppet, gleichnamiger Stand-in, beide Registrierungsreihenfolgen und Ersatz vor Eingang sowie während Hold. Die heutige Test-Policy kann die vorherige Ausstellung nur vorgeben. Die positive Engine-/Gastzuordnung bleibt offen.
