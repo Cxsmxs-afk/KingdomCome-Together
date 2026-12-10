@@ -52,6 +52,49 @@ public sealed partial class JoinCalendarIntegrationTests
     }
 
     [Fact]
+    public async Task Unresolved_host_save_stays_visible_across_due_auto_ticks_on_the_same_link()
+    {
+        using var fixture = new SaveFixture();
+        fixture.RecordLocalCheckpoint();
+        using var link = new MemoryStream();
+        using var replacement = new MemoryStream();
+        var bridge = new GameBridge(new ClientConfig());
+        Set(bridge, "_wo122Stream", link);
+        Set(bridge, "_wo122Connected", true);
+        Set(bridge, "_combatRoleApplied", true);
+        Set(bridge, "_myGhostId", (byte)2);
+        Set(bridge, "_hostModeKnown", true);
+        Set(bridge, "_hostSharedWorld", true);
+        Set(bridge, "_hostModeFrom", (byte)1);
+        Set(bridge, "_where", Enum.Parse(Field(bridge, "_where").FieldType, "Menu"));
+        Set(bridge, "_peerSeedKnown", true);
+        Set(bridge, "_peerHenryWorld", true);
+        Set(bridge, "_peerHostBuild", "1.5.5-release_1_5");
+        Call(bridge, "Wo125OnConsoleChoice", "fresh");
+        var type = typeof(GameBridge).GetNestedType("JoinCalendarRequest", BindingFlags.NonPublic)!;
+        Set(bridge, "_joinCalendarRequest", Activator.CreateInstance(type, 41u, (byte)1, link));
+        Set(bridge, "_joinOutId", 41u);
+        var status = JoinStatusCodec.Build(2, 41, Protocol.JoinStateRefused, Protocol.JoinReasonId("previous-save-unresolved"), 0);
+        byte[] down = [1, .. status[3..]];
+        await InvokeAsync(bridge, "Wo123OnFrameAsync", (int)Protocol.JoinStatusDown, down, CancellationToken.None, 0u, link);
+        for (int i = 0; i < 2; i++)
+        {
+            Set(bridge, "_autoNextUtc", DateTime.MinValue);
+            await InvokeAsync(bridge, "Wo124JoinerTickAsync");
+            Assert.Empty(link.ToArray());
+            Assert.Equal(0, Get<int>(bridge, "_autoRequests"));
+            Assert.Contains("previous-save-unresolved", bridge.JoinStatusJson());
+        }
+        Set(bridge, "_wo122Stream", replacement);
+        await InvokeAsync(bridge, "Wo123OnFrameAsync", (int)Protocol.JoinStatusDown, down, CancellationToken.None, 0u, link);
+        await InvokeAsync(bridge, "Wo124JoinerTickAsync");
+        Assert.Equal(1, Get<int>(bridge, "_autoRequests"));
+        var next = Get<uint>(bridge, "_joinOutId");
+        Assert.NotEqual(0u, next);
+        Assert.Equal(WorldReceiver.BuildRequest(next, Protocol.JoinQuestVersion, 1), replacement.ToArray());
+    }
+
+    [Fact]
     public async Task SaveProofTerminal_host_never_redirects_status()
     {
         using var original = new MemoryStream();

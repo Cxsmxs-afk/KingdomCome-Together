@@ -1227,6 +1227,8 @@ public partial class GameBridge
                 if (_joinCalendarRequest is not { } pending || pending.JoinId != joinId || pending.Host != src ||
                     !ReferenceEquals(pending.Link, receivedOn) || !ReferenceEquals(receivedOn, _wo122Stream) ||
                     _joinOutId != joinId || _jj is not null || _joinRx is not null || _leaveInProgress || _isDamageAuthority) return;
+                if (reason == Protocol.JoinReasonId("previous-save-unresolved"))
+                    Volatile.Write(ref _blockedJoinRetry, new(pending.Link, pending.Host, _w206.World, _peerTag, CurrentChoice()));
                 _joinOutId = 0;
                 ClearJoinCharacterRequest();
                 ClearJoinCalendarBootstrap();
