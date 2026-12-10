@@ -12,6 +12,7 @@
     <PackageReference Include="Serilog" Version="4.3.1" />
     <PackageReference Include="Serilog.Extensions.Hosting" Version="10.0.0" />
     <PackageReference Include="Serilog.Settings.Configuration" Version="10.0.0" />
+    <PackageReference Include="System.Text.Json" Version="[10.0.16]" />
     <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
     <!-- Not used by appsettings.json, which only writes to Console. It is here
          so this can run from the packaged release folder (WO-35): that folder

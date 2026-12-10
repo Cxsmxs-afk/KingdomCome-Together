@@ -35,7 +35,7 @@
 		     release folder holds System.Text.Json 10 (relay/master publishes);
 		     this exe's deps.json must list that version too, or its loader
 		     cannot resolve STJ 10's System.IO.Pipelines dependency. -->
-		<PackageReference Include="System.Text.Json" Version="10.0.0" />
+		<PackageReference Include="System.Text.Json" Version="[10.0.16]" />
 	</ItemGroup>
 
 	<ItemGroup>
