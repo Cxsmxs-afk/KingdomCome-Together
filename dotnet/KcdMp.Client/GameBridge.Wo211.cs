@@ -34,6 +34,7 @@ public partial class GameBridge
 
     private async Task Wo211NativeStatusAsync()
     {
+        if (CombatPipe.ReceiptDiscoveryEnabled) await _combat.ProbeReceiptStatusAsync();
         var r = await _combat.Wo163Async(Protocol.Wo211OpStatus, []);
         if (r is { Ok: true } rr) Console.WriteLine($"MP-W211-NATIVE {System.Text.Encoding.ASCII.GetString(rr.Payload)}");
     }

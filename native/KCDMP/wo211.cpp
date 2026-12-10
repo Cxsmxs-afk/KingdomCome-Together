@@ -3,6 +3,7 @@
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
 // WO-211: the 0.63.9 beta patch's native half (wo211.h).
 #include "wo211.h"
+#include "receipt_discovery.h"
 #include "wo211_rules.h"
 #include "wo208.h"
 #include "wo203.h"
@@ -149,13 +150,29 @@ uint8_t op(uint8_t opc, const uint8_t* body, size_t len, uint8_t* out, size_t ca
         return wo163::kROk;
     }
     if (opc == kOpStatus) {
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+        static const bool offerReceipts = [] {
+            char value[2]{};
+            return GetEnvironmentVariableA("KCDMP_TEST_RECEIPT_DISCOVERY", value, sizeof value) == 1 && value[0] == '1';
+        }();
+        if (offerReceipts && len > 1)
+            return receiptdiscovery::answer(body, len, out, cap, outLen) ? wo163::kROk : wo163::kRBadRequest;
+        if (offerReceipts && len == 1 && cap >= sizeof receiptdiscovery::offer) {
+            // Preserve the normal text after a bounded capability prefix.
+            constexpr size_t prefix = sizeof receiptdiscovery::offer - 1;
+            std::memcpy(out, receiptdiscovery::offer, prefix);
+            out += prefix;
+            cap -= prefix;
+            *outLen = prefix;
+        }
+#endif
         char t[1024];
         int n = status(t, sizeof t);
         if (n < 0) n = 0;
         if (static_cast<size_t>(n) >= sizeof t) n = static_cast<int>(sizeof t) - 1;
         if (static_cast<size_t>(n) > cap) n = static_cast<int>(cap);
         std::memcpy(out, t, static_cast<size_t>(n));
-        *outLen = static_cast<size_t>(n);
+        *outLen += static_cast<size_t>(n);
         return wo163::kROk;
     }
     if (opc == kOpOverflowReseat) {
