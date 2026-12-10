@@ -2,6 +2,7 @@
 // GPLv3 section 7 additional terms: NOTICE. This project's own code only; Kingdom Come: Deliverance II and its
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
 #pragma once
+#include "wo210_contact_observation.h"
 // WO-121 Phases 5 and 6 -- hits that carry an attacker (NPCs fight back) and
 // friendly fire.
 //
@@ -142,7 +143,7 @@ void mark_player_hit(uint32_t victimEid);
 // WO-210 E.2: the gate's dry run of the local player's blow on a copy (wo210_hit.cpp), on the calling thread: while it is open the hit
 // hook runs the original and nothing else -- no "hit by the player" mark (a later drop on that copy would be sent as his blow), no
 // host-side bookkeeping, no watch. The blow's report is the gate's own.
-void dry_run_begin();
+void dry_run_begin(wo210hit::ContactObservation* observation);
 void dry_run_end();
 
 // WO-165 (main thread): the replay window around one call into the engine's hit processor (wo165.cpp). While it is open, the slot hook

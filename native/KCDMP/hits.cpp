@@ -295,11 +295,25 @@ bool read_hit(const uint8_t* data, uint64_t* aw, uint32_t* aeid, uint64_t* vw, u
     return rd(data, 0x00, aw) && rd(data, 0x08, aeid) && rd(data, 0x10, vw) && rd(data, 0x18, veid) && rd(data, 0x4C, material);
 }
 
+thread_local wo210hit::ContactObservation* t_contactObservation = nullptr;
 thread_local bool t_dryRun = false;   // WO-210 E.2: the gate's dry run on this thread
 std::atomic<uint32_t> c_dryRunHits{0};
 
 void* hit_common(bool missile, HitFn orig, void* self, void* out, const uint8_t* data) {
-    if (t_dryRun) { c_dryRunHits.fetch_add(1, std::memory_order_relaxed); return orig(self, out, data); }   // WO-210 E.2: nothing of ours
+    if (t_dryRun) {
+        if (t_contactObservation) {
+            uint32_t eid = 0;
+            uint64_t wuid = 0;
+            KCDMP_FAULT_READ(provenanceRead, "hits::guest_contact_observation");
+            const bool read = !missile && data && fault::guarded(provenanceRead, [&] {
+                std::memcpy(&eid, data + 0x18, sizeof eid);
+                std::memcpy(&wuid, data + 0x10, sizeof wuid);
+            });
+            t_contactObservation->note(read ? eid : 0, read ? wuid : 0);
+        }
+        c_dryRunHits.fetch_add(1, std::memory_order_relaxed);
+        return orig(self, out, data);
+    }   // WO-210 E.2: nothing of ours
     (missile ? c_missile : c_melee).fetch_add(1, std::memory_order_relaxed);
     uint64_t aw = 0, vw = 0; uint32_t aeid = 0, veid = 0; uint8_t mat = 0;
     if (!g_pvpHook.load(std::memory_order_relaxed) || !read_hit(data, &aw, &aeid, &vw, &veid, &mat)) return orig(self, out, data);
@@ -1141,8 +1155,16 @@ uint32_t replay_seen() { return c_replaySeen.load(); }
 
 uint32_t eid_of_name(const char* name) { return name && *name ? eid_by_name(name) : 0; }
 
-void dry_run_begin() { t_dryRun = true; }
-void dry_run_end() { t_dryRun = false; }
+void dry_run_begin(wo210hit::ContactObservation* observation) {
+    if (t_dryRun) {
+        // A nested window cannot be correlated to one enclosing contact.
+        if (t_contactObservation) t_contactObservation->records = 2;
+        if (observation) observation->records = 2;
+    }
+    t_contactObservation = observation;
+    t_dryRun = true;
+}
+void dry_run_end() { t_contactObservation = nullptr; t_dryRun = false; }
 
 void mark_player_hit(uint32_t victimEid) {
     if (!victimEid) return;
