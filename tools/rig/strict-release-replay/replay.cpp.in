@@ -50,9 +50,11 @@ using kcdmp::holders::Holder;
 using kcdmp::holders::Claim;
 constexpr auto kStreamSetter="stream";
 Table table;
+Holder of(uint32_t eid){return table.owner(eid);}
 bool handover(uint32_t id,const char*,Holder h,double now,uint64_t b=0){return table.select(id,h,now,b).selected;}
 uint64_t may_place(uint32_t id,Holder h,const char* path,Claim c,uint64_t b=0){return table.acquire(id,h,path,c,b);}
- bool can_stop_for_drop(uint32_t id,uint64_t binding){return table.can_stop_for_drop(id,binding);}
+ bool reserve_drop(uint32_t id,uint64_t binding){return table.reserve_drop(id,binding);}
+ void finish_drop(uint32_t id,uint64_t binding){table.finish_drop(id,binding);}
  bool forget_current(uint32_t id,uint64_t binding){return table.forget_current(id,binding);} bool forget(uint32_t id,uint64_t binding){return table.forget(id,binding);} bool forget(uint32_t id){return table.forget(id);} }
 namespace bodydrive { using kcdmp::bodydrive::ControllerRequest; bool pending(uint32_t,uint64_t){return false;} bool can_retire_local(uint32_t,uint64_t){return true;} bool ready_for_rebind(uint32_t){return true;} bool release(uint32_t id,const char*,uint64_t){++driverAttempts; if(id==42 && current==&b) ++wrongDriverStops; return !busy;} }
 namespace wo215 {unsigned publishes=0; bool pendingA=false;
@@ -66,7 +68,18 @@ namespace timelineactions {unsigned touchedB=0; void forget(uint32_t id,uint64_t
 namespace rpctrl {unsigned touchedB=0; void forget(uint32_t id,uint64_t binding){if(binding==2 && id==42 && current==&b) ++touchedB;}}
 namespace loadsequence {enum class Access {Live}; bool allows(uint64_t, Access){return true;} uint64_t generation=1; uint64_t stamp(){return generation;} bool old_generation(uint64_t a,uint64_t b){return a!=b;}}
 namespace pipe {uint64_t connection=1; uint64_t observation_connection(){return connection;}}
-namespace engine {void* entity_by_id(uint32_t){return current;}}
+bool raceArmed=false, acquired=false;
+bool competing_order(uint32_t eid){
+    using holders::Holder;
+    struct { Holder owner; uint64_t binding; } o{Holder::Probe,0};
+    double now=1;
+@ROUTE_ACQUIRE@
+    return true;
+}
+namespace engine {void* entity_by_id(uint32_t eid){
+    if(raceArmed){raceArmed=false; acquired=competing_order(eid);}
+    return current;
+}}
 void* get_physics(void* e){return e;}
 int g_vftLiving=1;
 bool is_a(void* p,int){return p!=nullptr;}
@@ -121,6 +134,13 @@ bool load_cleanup(){
 int run(const std::string& which, bool published){
     Puppet p{}; p.ent=&a; g_bound.emplace(p.key,p);
     holders::table.synchronize({1,1},1);
+    if(which=="drop-race"){
+        if(!holders::table.select(42,Holder::Writer,0,1).selected) return 2;
+        raceArmed=true;
+        busy=false;
+        auto result=drop(g_bound.find("npc"),kUnbound,false);
+        return raceArmed || acquired || !result || driverAttempts!=1 || routeAttempts!=1 || g_bound.count("npc");
+    }
     if(which=="orphan-replacement" || which=="orphan-route" || which=="orphan-null"){
         auto& row=g_bound.at("npc");
         row.pendingDrop=kUnbound; row.strictReleasePending=true;

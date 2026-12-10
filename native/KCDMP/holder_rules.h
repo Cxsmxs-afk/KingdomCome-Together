@@ -57,6 +57,7 @@ class Table {
         bool draining = false;
     };
     std::unordered_map<uint32_t, Body> bodies_;
+    std::unordered_map<uint32_t, uint64_t> dropReservations_;
     std::vector<uint32_t> transient_;
     OwnerStats stats_{};
     Scope scope_{};
@@ -117,7 +118,7 @@ public:
     }
 
     Selection select(uint32_t eid, Holder who, double now, uint64_t binding = 0) {
-        if (!eid || !valid(who)) return {};
+        if (!eid || !valid(who) || dropReservations_.count(eid)) return {};
         auto& body = bodies_[eid];
         const Holder was = body.holder;
         if (body.retired || body.draining) return {was};
@@ -182,6 +183,15 @@ public:
                body.holder == Holder::Driver || body.holder == Holder::Route;
     }
 
+    bool reserve_drop(uint32_t eid, uint64_t binding) {
+        return eid && can_stop_for_drop(eid, binding) && dropReservations_.emplace(eid, binding).second;
+    }
+
+    void finish_drop(uint32_t eid, uint64_t binding) {
+        auto it = dropReservations_.find(eid);
+        if (it != dropReservations_.end() && it->second == binding) dropReservations_.erase(it);
+    }
+
     bool forget_current(uint32_t eid, uint64_t binding) {
         if (!binding) return false;
         const auto it = bodies_.find(eid);
@@ -221,6 +231,9 @@ public:
     uint64_t acquire(uint32_t eid, Holder who, std::string_view path, Claim claim, uint64_t binding = 0) {
         ++stats_.checks;
         if (!eid || !valid(who) || path.empty() || !frame_) return deny();
+        const auto drop = dropReservations_.find(eid);
+        if (drop != dropReservations_.end() &&
+            (drop->second != binding || claim != Claim::Release || !engine_request(who))) return deny();
         auto it = bodies_.find(eid);
         if (it == bodies_.end()) {
             if (claim != Claim::Available) return deny();

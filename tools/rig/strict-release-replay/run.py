@@ -19,7 +19,9 @@ def main():
         begin = source.index(start, after)
         return source[begin:source.index(end, begin)]
 
+    route = (native / "wo215.cpp").read_text()
     parts = {
+        "@ROUTE_ACQUIRE@": route[route.index("        const Holder current = holders::of(eid);"):route.index("        g_leases[eid] =")],
         "@HELD@": between("holders::handover(p.eid, p.name.c_str(), hold,", ") { ++it;"),
         "@POSE@": between("holders::handover(p.eid, p.name.c_str(), who,", ") { ++it;"),
         "@PERMIT@": between("holders::may_place(p.eid, who,", ";"),
@@ -42,7 +44,7 @@ def main():
         subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-I", str(native), "-x", "c++", "-", "-o", str(exe)],
                        input=code, text=True, check=True)
         failed = False
-        for case in ("orphan-replacement", "orphan-route", "orphan-null", "bound-shot", "active-seat", "foreign-route", "seat-pose", "seat-hold", "activity-hold", "normal-other-token", "normal-unscoped", "replaced-own-slot", "replaced-new-slot", "refresh-active", "refresh-idle", "own", "load-with-old-route", "lost-terminal", "late-after-load", "late-after-connection", "disconnect", "missing-stream", "stale-stream", "entity-gone", "rebind", "load-drain"):
+        for case in ("drop-race", "orphan-replacement", "orphan-route", "orphan-null", "bound-shot", "active-seat", "foreign-route", "seat-pose", "seat-hold", "activity-hold", "normal-other-token", "normal-unscoped", "replaced-own-slot", "replaced-new-slot", "refresh-active", "refresh-idle", "own", "load-with-old-route", "lost-terminal", "late-after-load", "late-after-connection", "disconnect", "missing-stream", "stale-stream", "entity-gone", "rebind", "load-drain"):
             result = subprocess.run([exe, case, "published" if published else "engine-only"]).returncode
             if result not in (0, 1):
                 raise ValueError(f"{case} replay failed with status {result}")

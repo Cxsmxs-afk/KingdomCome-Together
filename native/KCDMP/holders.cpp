@@ -121,10 +121,15 @@ bool forget(uint32_t eid, uint64_t binding) {
     return g_table.forget(eid, binding);
 }
 
-bool can_stop_for_drop(uint32_t eid, uint64_t binding) {
+bool reserve_drop(uint32_t eid, uint64_t binding) {
     std::lock_guard<std::mutex> lock(g_mutex);
     synchronize();
-    return g_table.can_stop_for_drop(eid, binding);
+    return g_table.reserve_drop(eid, binding);
+}
+
+void finish_drop(uint32_t eid, uint64_t binding) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_table.finish_drop(eid, binding);
 }
 
 bool forget_current(uint32_t eid, uint64_t binding) {
