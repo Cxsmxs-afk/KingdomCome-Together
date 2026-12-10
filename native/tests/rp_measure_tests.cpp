@@ -98,13 +98,13 @@ int rp_measure_tests(int* passed) {
     check(ledger.peer_counts(1)[9] == 0 && ledger.peer_counts(1)[13] == 1 && ledger.peer_counts(2)[9] == 15,
         "peer measurements are separate and true zero remains distinguishable");
 
-    ledger.pose(1, 100, 900, 1000, false, 0.0, false);
-    ledger.pose(1, 100, 1000, 1080, true, 10.01, false);
-    ledger.pose(1, 100, 1000, 1090, true, 0.0, false);
-    ledger.pose(1, 100, 990, 1091, true, 0.0, false);
-    ledger.pose(1, 100, 1010, 1100, true, 21.1, true);
-    ledger.pose(2, 200, 0, 1100, true, -3.0, false);
-    ledger.pose(2, 0, 1009, 1100, true, 100.0, true);
+    ledger.pose(1, 100, 1, 900, 1000, false, 0.0, false);
+    ledger.pose(1, 100, 1, 1000, 1080, true, 10.01, false);
+    ledger.pose(1, 100, 1, 1000, 1090, true, 0.0, false);
+    ledger.pose(1, 100, 1, 990, 1091, true, 0.0, false);
+    ledger.pose(1, 100, 1, 1010, 1100, true, 21.1, true);
+    ledger.pose(2, 200, 1, 0, 1100, true, -3.0, false);
+    ledger.pose(2, 0, 1, 1009, 1100, true, 100.0, true);
     total = ledger.counts();
     check(total[0] == 80 && total[1] == 90 && total[2] == 90 && total[11] == 2,
         "only distinct forward valid shared-clock stamps measure pose age");
@@ -118,20 +118,20 @@ int rp_measure_tests(int* passed) {
     check(ledger.has_body(1) && ledger.has_body(1, 100) && !ledger.has_body(1, 200) && !ledger.has_body(3),
         "only the verified bound figure is eligible for loaded-host follow-up");
 
-    ledger.pose(1, 101, 100, 120, true, 0.0, false);
+    ledger.pose(1, 101, 1, 100, 120, true, 0.0, false);
     check(!ledger.peer_of(100, peer) && ledger.peer_of(101, peer) && peer == 1 && ledger.peer_counts(1)[11] == 1
         && ledger.peer_counts(1)[0] == 20 && ledger.peer_counts(1)[12] == 0, "entity rebinding starts fresh per-peer windows");
-    ledger.pose(3, 101, 101, 121, true, 0.0, false);
+    ledger.pose(3, 101, 1, 101, 121, true, 0.0, false);
     check(ledger.peer_of(101, peer) && peer == 3 && ledger.peer_counts(1) == Counts{}, "reused entity identity clears the prior peer");
-    ledger.forget(101);
+    ledger.forget(101, 1);
     check(!ledger.peer_of(101, peer) && ledger.peer_counts(3) == Counts{} && ledger.counts()[11] == 4,
         "forget clears the entity and leaves interval aggregates intact");
     ledger.reset();
     check(ledger.counts() == Counts{} && ledger.peer_counts(2) == Counts{} && !ledger.peer_of(200, peer),
         "explicit session reset clears all metrics and figure associations");
 
-    ledger.pose(7, 88, UINT32_MAX - 5, UINT32_MAX - 3, true, 0.0, false);
-    ledger.pose(7, 88, 3, 4, true, 0.0, false);
+    ledger.pose(7, 88, 1, UINT32_MAX - 5, UINT32_MAX - 3, true, 0.0, false);
+    ledger.pose(7, 88, 1, 3, 4, true, 0.0, false);
     check(ledger.counts()[11] == 2 && ledger.counts()[0] == 1 && ledger.counts()[2] == 2,
         "forward arrival across stamp rollover is measured in the same window");
 
@@ -141,11 +141,11 @@ int rp_measure_tests(int* passed) {
     for (size_t i = 0; i < 4000; ++i) ledger.hop(2, 15.2);
     check(ledger.counts()[12] == 4101 && ledger.counts()[3] == 16 && ledger.peer_counts(2)[3] == 16,
         "bounded nearest-rank histogram preserves full-run coverage");
-    ledger.pose(2, 200, 1, 2, true, 2001.0, false);
-    ledger.pose(2, 200, 2, 3, true, 5021.0, false);
+    ledger.pose(2, 200, 1, 1, 2, true, 2001.0, false);
+    ledger.pose(2, 200, 1, 2, 3, true, 5021.0, false);
     check(ledger.counts()[5] == 5021 && ledger.counts()[6] == 5021,
         "coarse percentile never exceeds the exact maximum");
-    ledger.pose(2, 200, 1, 2, true, 1e40, true);
+    ledger.pose(2, 200, 1, 1, 2, true, 1e40, true);
     check(ledger.counts()[5] == UINT32_MAX && ledger.counts()[6] == UINT32_MAX,
         "oversized finite distance saturates without undefined conversion");
 
