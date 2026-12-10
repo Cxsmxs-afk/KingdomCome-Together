@@ -71,7 +71,7 @@ std::unordered_map<uint32_t, KdState> g_kd;   // main thread
 std::unordered_map<uint32_t, double> g_heldAt;   // the copies held down now (the drive's question), main thread
 std::atomic<uint32_t> c_falls{0}, c_fallRefused{0}, c_ups{0}, c_ownUps{0}, c_deadReleases{0}, c_switchUps{0}, c_hostDownSent{0}, c_noManager{0};
 std::atomic<uint32_t> c_suppressSet{0}, c_suppressCleared{0}, c_refalls{0};   // WO-217 B.2
-struct Follow { bool suppressed = false; int refalls = 0; double lastFallAt = -1e9; };
+struct Follow { uint64_t binding = 0; bool suppressed = false; int refalls = 0; double lastFallAt = -1e9; };
 std::unordered_map<uint32_t, Follow> g_follow;   // WO-217 B.2, main thread
 struct BuffPose { const void* entity; uint64_t world; bool down; };
 std::unordered_map<uint32_t, BuffPose> g_buffPose;
@@ -247,9 +247,13 @@ void count_line(const char* npc, const char* what, double heldS, std::atomic<uin
 
 } // namespace
 
+static bool take_fall(uint32_t eid, const char* name, double now, uint64_t binding) {
+    return bodydrive::release(eid, "ragdoll handover", binding) && wo215::route_release(eid, "ragdoll handover", binding) &&
+           holders::handover(eid, name, holders::Holder::Fall, now, binding);
+}
+
 bool take_fall(uint32_t eid, const char* name, double now) {
-    return bodydrive::release(eid, "ragdoll handover") && wo215::route_release(eid, "ragdoll handover") &&
-           holders::handover(eid, name, holders::Holder::Fall, now);
+    return take_fall(eid, name, now, 0);
 }
 
 bool rp_ragdoll_state(uint32_t eid, bool* down) {
@@ -286,16 +290,25 @@ bool host_down(uint32_t eid, void* e, const char* fullBodyClass) {
     return down;
 }
 
-bool copy_tick(uint32_t eid, const char* name, bool hostDown, double now) {
+bool copy_needs_fall_tick(uint32_t eid, bool down) {
+    return down || g_kd.count(eid) || g_buffPose.count(eid);
+}
+
+bool copy_tick(uint32_t eid, const char* name, bool hostDown, double now, uint64_t binding) {
+    if (!binding) return false;
     if (buff_holds(eid)) return true;
     if (!A.armed) return false;
     auto it = g_kd.find(eid);
     if (!hostDown && it == g_kd.end()) return false;   // the common case: no knockdown, no state
+    auto& fw = g_follow[eid];
+    if (fw.binding && fw.binding != binding) return false;
+    fw.binding = binding;
     KdState& s = g_kd[eid];
     void* rm = manager_of(eid);
     if (!rm) {
         if (s.held) { c_noManager.fetch_add(1); g_heldAt.erase(eid); }
         g_kd.erase(eid);
+        if (!fw.suppressed) g_follow.erase(eid);
         return false;
     }
     bool rag = false;
@@ -307,7 +320,6 @@ bool copy_tick(uint32_t eid, const char* name, bool hostDown, double now) {
     // WO-217 B.2 (kd_follow): while its host NPC lies the copy is held down -- the suppress flag stops its engine's own stand-up; one its engine
     // stood up anyway is laid down again (bounded); the get-up is the host's up edge only (the twin: WO-210's "up how=own" after 1 s)
     const bool follow = wo217::on(wo217rules::kBitKdFollow) && wo210::on(kBitKnockdownSync) && !wo172::copy_dead(eid);
-    Follow& fw = g_follow[eid];
     const bool enabled = wo210::on(kBitKnockdownSync);
     const bool dead = wo172::copy_dead(eid);
     if (!s.held && !fw.suppressed && (!hostDown || s.hostDown || !enabled || dead)) {
@@ -318,8 +330,8 @@ bool copy_tick(uint32_t eid, const char* name, bool hostDown, double now) {
     }
     // Read/admit the edge before committing state so an asynchronous route cancellation
     // cannot consume it. Leave the copy held while the outgoing movement stops.
-    if (!take_fall(eid, name, now)) { g_heldAt[eid] = now; return true; }
-    auto permit = holders::may_place(eid, holders::Holder::Fall, "wo210.ragdoll_pose");
+    if (!take_fall(eid, name, now, binding)) { g_heldAt[eid] = now; return true; }
+    auto permit = holders::may_place(eid, holders::Holder::Fall, "wo210.ragdoll_pose", holders::Claim::Held, binding);
     if (!permit) { g_heldAt[eid] = now; return true; }
     auto set_suppress = [&](bool v) {
         if (!A.suppressOff || fw.suppressed == v) return;

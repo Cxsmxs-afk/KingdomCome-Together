@@ -21,6 +21,7 @@
 #include "wo221.h"
 #include "wo210.h"
 #include "wo210_kd.h"
+#include "pipe_server.h"
 #include "wo210_rules.h"
 #include "wo213.h"
 #include "wo214.h"
@@ -523,7 +524,7 @@ bool row_holds(uint32_t eid, double now) {
 
 // ---- A.2 the joiner: the host's states as they arrive (op 133), kept per copy for the owner --------------------------------------
 // [n:1] n x ([eid:4][cm:1][nsc:1] nsc x kWireScope). Each state is applied one stream delay after it arrived (owner_delay_s()).
-struct CopyState { double at = 0; int cm = 0; int n = 0; uint8_t sc[2][kWireScope]{}; };
+struct CopyState { uint64_t fallBinding = 0, fallConnection = 0; double at = 0; int cm = 0; int n = 0; uint8_t sc[2][kWireScope]{}; };
 std::unordered_map<uint32_t, std::vector<CopyState>> g_copyStates;   // main thread
 std::atomic<uint32_t> c_statesIn{0}, c_statesBad{0};
 
@@ -543,6 +544,15 @@ uint8_t op_stream_in(const uint8_t* body, size_t len, uint8_t* out, size_t cap, 
         if (o + static_cast<size_t>(body[o - 1]) * kWireScope > len) { c_statesBad.fetch_add(1); return wo163::kRBadRequest; }
         for (int k = 0; k < body[o - 1]; ++k) if (k < 2) std::memcpy(s.sc[k], body + o + static_cast<size_t>(k) * kWireScope, kWireScope);
         o += static_cast<size_t>(body[o - 1]) * kWireScope;
+        if (auto* entity = engine::entity_by_id(eid)) {
+            uint32_t acceptedEid = 0;
+            const char* name = engine::entity_name(entity);
+            if (name && *name) {
+                const auto binding = npcdrive::activity_binding(name, acceptedEid);
+                if (acceptedEid == eid) s.fallBinding = binding;
+            }
+        }
+        s.fallConnection = pipe::observation_connection();
         auto& v = g_copyStates[eid];
         v.push_back(s);
         if (v.size() > 64) v.erase(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() - 64));
@@ -1462,7 +1472,16 @@ void owner_tick(double now) {
         // engine's way; while it lies the engine's ragdoll has the body (the owner installs nothing, the position stream writes nothing)
         bool kdHeld = false;
         KCDMP_FAULT_CALL(siteKd, "wo208::kd_tick");
-        fault::guarded(siteKd, [&] { kdHeld = wo210kd::copy_tick(eid, oc.name.c_str(), (v.back().cm & wo210rules::kCmDown) != 0, now); });   // the newest word: a fall starts at once
+        const auto& fall = v.back();
+        uint32_t boundEid = 0;
+        const bool down = (fall.cm & wo210rules::kCmDown) != 0;
+        if (wo210kd::copy_needs_fall_tick(eid, down) && fall.fallBinding && fall.fallConnection && fall.fallConnection == pipe::observation_connection() &&
+            npcdrive::activity_binding(oc.name.c_str(), boundEid) == fall.fallBinding && boundEid == eid) {
+            fault::guarded(siteKd, [&] {
+                kdHeld = wo210kd::copy_tick(eid, oc.name.c_str(), down,
+                                            now, fall.fallBinding);
+            });
+        }
         if (kdHeld) {
             { auto kh = g_owned.find(eid); if (kh != g_owned.end()) wo217::place_note(kh->second.ep217, wo217::Note::Held, "knockdown"); }
             if (pick > 0) v.erase(v.begin(), v.begin() + pick);

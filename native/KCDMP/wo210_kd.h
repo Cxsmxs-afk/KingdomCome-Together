@@ -16,7 +16,8 @@ bool host_down(uint32_t eid, void* entity, const char* fullBodyClass);   // the 
 
 // The joiner (the owner's tick, per copy with a state one stream delay old): the edge rules (wo210_rules.h kd_step) and their engine calls.
 // True while the copy is held down for its host NPC (the owner installs nothing, the position stream writes nothing).
-bool copy_tick(uint32_t eid, const char* name, bool hostDown, double now);
+bool copy_needs_fall_tick(uint32_t eid, bool down);
+bool copy_tick(uint32_t eid, const char* name, bool hostDown, double now, uint64_t binding);
 
 // The position writer (npc_drive): this copy lies for its host NPC's knockdown -- leave its body to the engine's ragdoll.
 bool held_down(uint32_t eid);
