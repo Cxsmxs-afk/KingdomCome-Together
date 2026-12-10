@@ -340,6 +340,12 @@ int wo216_tests(int* passed) {
             mixed.feed(ordinary.data(), ordinary.size(), acceptImmediate) && mixed.pop(&f) && f.sequence == 20 &&
             mixed.pop(&f) && f.sequence == 22 && !mixed.pop(&f),
             "s2-3: complete capability and edge bypass the older legacy backlog, edge IDs do not consume legacy sequence numbers");
+        pc::Reader extendedProbe;
+        const auto extended = wireFrame(pc::kGeneric, {pc::kEdgeCapabilities, 1});
+        WCHECK(extendedProbe.feed(extended.data(), extended.size(), acceptImmediate) &&
+            immediate.size() == 2 && extendedProbe.pop(&f) && f.body.size() == 2 &&
+            f.body[0] == pc::kEdgeCapabilities && f.body[1] == 1,
+            "extended op255 goes to ordinary FIFO; it cannot negotiate an additional capability");
         pc::Reader tooLargeEdge;
         const uint8_t tooLargeEdgeHeader[] = {pc::kEdge, static_cast<uint8_t>(pc::kEdgePayload + 1), static_cast<uint8_t>((pc::kEdgePayload + 1) >> 8)};
         WCHECK(!tooLargeEdge.feed(tooLargeEdgeHeader, sizeof tooLargeEdgeHeader, acceptImmediate) && tooLargeEdge.failed(),

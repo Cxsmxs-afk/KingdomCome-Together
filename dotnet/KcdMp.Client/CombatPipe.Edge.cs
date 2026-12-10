@@ -69,6 +69,8 @@ public sealed partial class CombatPipe
         public bool Writing;
     }
 
+    internal static bool SupportsEdgeV1(byte[]? body) => body is [1, _, EdgeCapabilityOp, 0, 1];
+
     /// <summary>Ask an installed DLL once per stream. An unanswered probe can be retried.</summary>
     public async Task<bool> ProbeEdgeAsync(CancellationToken ct = default)
     {
@@ -83,7 +85,7 @@ public sealed partial class CombatPipe
             {
                 if (!ReferenceEquals(source.Pipe, _pipe) || body is not { Length: >= 4 } || body[2] != EdgeCapabilityOp)
                     return false;
-                bool supported = body is [1, _, EdgeCapabilityOp, 0, 1];
+                bool supported = SupportsEdgeV1(body);
                 Volatile.Write(ref _edgeSupportedPipe, supported ? source.Pipe : null);
                 Volatile.Write(ref _edgeProbedPipe, source.Pipe);
                 return supported && EdgeTransportOn;

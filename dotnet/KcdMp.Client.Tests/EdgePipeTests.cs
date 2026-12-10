@@ -84,6 +84,32 @@ public sealed class EdgePipeTests
         }
     }
 
+    [Theory]
+    [InlineData("0100FF0001", true)]
+    [InlineData("0100FF000101", false)]
+    [InlineData("0100FF0002", false)]
+    [InlineData("0000FF12", false)]
+    public void Exact_edge_reply_parser(string hex, bool supported) =>
+        Assert.Equal(supported, CombatPipe.SupportsEdgeV1(Convert.FromHexString(hex)));
+
+    [Theory]
+    [InlineData("0100FF0001", true)]
+    [InlineData("0100FF000101", false)]
+    [InlineData("0100FF0002", false)]
+    [InlineData("0000FF12", false)]
+    public async Task Edge_probe_accepts_only_its_exact_existing_reply(string hex, bool supported)
+    {
+        await using var conn = new Connection();
+        var accept = conn.Server.WaitForConnectionAsync(conn.Token);
+        Assert.True(await conn.Pipe.EnsureConnectedAsync(conn.Token));
+        await accept;
+        var probe = conn.Pipe.ProbeEdgeAsync(conn.Token);
+        Assert.Equal(new byte[] { 255 }, await conn.Read(Generic));
+        await conn.Send(GenericReply, Convert.FromHexString(hex));
+        Assert.Equal(supported, await probe);
+        Assert.Equal(supported, conn.Pipe.EdgeActive);
+    }
+
     private static uint Id(byte[] request) => BinaryPrimitives.ReadUInt32LittleEndian(request);
 
     private sealed class PresentationCombatHarness(GameBridge bridge, object stamp)
