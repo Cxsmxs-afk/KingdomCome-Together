@@ -4,6 +4,7 @@
 // WO-173: the joiner's real hits on the host (wo173.h).
 #include "wo173.h"
 #include "npc_drive.h"
+#include "p4.h"
 #include "reader_binding.h"
 #include "pipe_server.h"
 #include "load_sequence.h"
@@ -153,9 +154,10 @@ static bool observe_direct() {
 static directreceipt::Subject direct_subject(const char* name, uint32_t expected) {
     directreceipt::Subject s{};
     s.load = loadsequence::stamp();
-    s.life = wo216::lifecycle_observation_stamp();
+    s.lifecycle = wo216::lifecycle_observation_stamp();
+    s.lifeEdge = p4::life_edge_tick();
     s.connection = pipe::observation_connection();
-    if (!(s.life & 1) || !s.connection || !loadsequence::allows(s.load, loadsequence::Access::Live)) return {};
+    if (!(s.lifecycle & 1) || !s.connection || !loadsequence::allows(s.load, loadsequence::Access::Live)) return {};
     s.binding = npcdrive::activity_binding(name, s.eid);
     if (!s.binding || s.eid != expected) return {};
     s.entity = engine::entity_by_id(s.eid);
@@ -389,7 +391,7 @@ uint8_t do_real_hit(const uint8_t* body, size_t len, uint8_t* out, size_t cap, s
             *admission = direct_subject(name.c_str(), veid);
             if (!admission->valid() || !readerbinding::admits(admission->binding) ||
                 admission->connection != readerbinding::hit.connection || admission->load != readerbinding::hit.load ||
-                admission->life != readerbinding::hit.lifecycle) return wo163::kRFailed;
+                admission->lifecycle != readerbinding::hit.lifecycle) return wo163::kRFailed;
         }
         *held = true;   // nothing applied, nothing logged yet: the blow waits for the window (applied once either way)
         return wo163::kROk;

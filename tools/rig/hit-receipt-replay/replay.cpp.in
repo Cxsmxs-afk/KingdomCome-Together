@@ -30,7 +30,7 @@ struct Puppet {bool superseded=false; int pendingDrop=0; void* ent=nullptr;
 constexpr int kOk=0;
 std::map<std::string,Puppet> g_bound;
 std::string lower(const char* name){return name;}
-namespace engine {const void* entity_by_id(uint32_t eid){return eid==current.eid?current.entity:nullptr;}}
+namespace engine {void* entity_by_id(uint32_t eid){return eid==current.eid?const_cast<void*>(current.entity):nullptr;}}
 namespace actions {uint64_t entity_wuid(void* ent){return current.entity==ent?current.wuid:0;}}
 namespace fixtureload {uint64_t stamp(){return current.load;}
 bool old_generation(uint64_t a,uint64_t b){return a!=b;}}
@@ -48,10 +48,12 @@ unsigned calls=0,writes=0;
 directreceipt::Slot directSlot;
 bool observe_direct(){return supported;}
 uint64_t GetTickCount64(){return nowTick;}
-directreceipt::Subject direct_subject(const char* name,unsigned eid){
-    auto s=capture(name);
-    return {s.load,s.life*2+1,s.connection,s.binding,s.wuid,eid,const_cast<void*>(s.entity)};
-}
+namespace npcdrive {using ::activity_binding;}
+namespace fixtureload {enum class Access{Live};bool allows(uint64_t stamp,Access){return stamp && stamp==current.load;}}
+namespace wo216 {uint64_t lifecycle_observation_stamp(){return current.life*2+1;}}
+namespace pipe {uint64_t observation_connection(){return current.connection;}}
+namespace p4 {uint64_t edge=0;uint64_t life_edge_tick(){return edge;}}
+@SUBJECT@
 bool consume(uint64_t id) {
     if(!id || id!=pending.id)return false;
     const auto ticket=pending;
@@ -193,6 +195,46 @@ int main(){
         if(i==5 || i==7){current={42,&b,&actorB,11,101,1,0,1};g_bound["same"]={false,0,&b,101,1,42,11};}
         window=true;tick_held(.5);tick_held(.6);
         if(!g_held.empty() || calls!=unsigned(i>=6) || bool(directSlot.id)!=(i==6))return 12;
+        ++tests;
+    }
+    current={42,&a,&actorA,10,100,1,0,1};
+    g_bound["same"]={false,0,&a,100,1,42,10};
+    supported=window=seen=returned=completeRecord=true;
+    blocked=wrongRecordWuid=changeDuringCall=false;
+    directSlot={};nowTick=1;
+    submit(capture("same"));
+    if(!directSlot.id)return 13;
+    ++p4::edge;
+    if(directSlot.current(directSlot.id,nowTick,direct_subject("same",42)))return 14;
+    ++tests;
+    for(bool deferred : {false,true}) for(int i=0;i<11;++i){
+        current={42,&a,&actorA,10,100,1,0,1};
+        g_bound["same"]={false,0,&a,100,1,42,10};
+        readerprobe::observationConnection=1;
+        auto frame=readerprobe::read(readerprobe::kWo163,{18},10);
+        window=!deferred;nowTick=100;p4::edge=0;
+        auto previous=directSlot.id;
+        {
+            readerbinding::Scope reader(readerprobe::limit(frame),{1,frame.loadStamp,frame.readerObservation});
+            submit(capture("same"));
+        }
+        if(deferred){window=true;tick_held(.5);}
+        auto id=directSlot.id;
+        if(id<=previous)return 15;
+        auto original=direct_subject("same",42);
+        if(i==1)++p4::edge;
+        if(i==2)++current.life;
+        if(i==3)++current.connection;
+        if(i==4)++current.load;
+        if(i==5)++g_bound.at("same").playoutBinding;
+        if(i==6)++current.wuid;
+        if(i==7){current.entity=&b;g_bound["same"].ent=&b;}
+        if(i==8)nowTick+=2000;
+        if(i==9)--nowTick;
+        if(i==10)nowTick+=1999;
+        if(directSlot.take(previous,nowTick,original))return 16;
+        if(directSlot.take(id,nowTick,direct_subject("same",42))!=(i==0 || i==10))return 17;
+        if(directSlot.take(id,100,original))return 18;
         ++tests;
     }
     std::printf("WO173 receipt prototype: %u cases passed\n",tests);

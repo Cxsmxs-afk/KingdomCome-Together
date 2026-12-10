@@ -18,6 +18,7 @@ from reader_probe import header
 parts = {
     "@READER@": header(native),
     "@EARLY@": section(hit,"    if (queued &&", "    void* vsoul"),
+    "@SUBJECT@": section(hit,"static directreceipt::Subject direct_subject", "struct Held").replace("loadsequence::","fixtureload::"),
     "@CONTACT@": section(processor, "    if (rq.observeContact &&", "    switch (res.outcome)"),
     "@BINDING@": section((native / "npc_drive.cpp").read_text(), "uint64_t activity_binding(", "bool is_bound_eid(").replace("loadsequence::","fixtureload::"),
     "@HOLD@": section(hit, "    if (mayHold && held", "    p.atkType"),
