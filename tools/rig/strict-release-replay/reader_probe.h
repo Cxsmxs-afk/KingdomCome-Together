@@ -10,8 +10,9 @@ using namespace kcdmp;
 constexpr uint8_t kWo143=0x28,kWo163=0x2b,kAvatarEvent=0x17;
 
 inline uint64_t watermark=0, life=1, observationConnection=1;
+namespace wo173 {inline constexpr uint8_t kOpRealHit=18;}
 namespace wo215 {inline uint64_t binding_watermark(){return watermark;}}
-namespace wo216 {inline uint64_t lifecycle_generation(){return 1;}}
+namespace wo216 {inline uint64_t lifecycle_observation_stamp(){return life*2-1;} inline uint64_t lifecycle_generation(){return 1;}}
 namespace p4 {inline uint64_t life_edge_tick(){return life;}}
 inline uint64_t observation_connection(){return observationConnection;}
 @LIMIT@
@@ -26,6 +27,7 @@ inline kcdmp::pipecontrol::Frame read(uint8_t type, std::initializer_list<uint8_
     auto stamp = [&](auto& frame) {
         auto& f=frame;
         @STAMP@
+        frame.loadStamp = 1;
         frame.readerLife = life;
         frame.readerGeneration = 1;
     };

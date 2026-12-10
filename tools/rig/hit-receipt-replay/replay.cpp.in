@@ -9,6 +9,7 @@ namespace directreceipt = kcdmp::wo173::directreceipt;
 #include <map>
 #include <vector>
 #include <string>
+@READER@
 using namespace kcdmp;
 using namespace wo173rules;
 struct Subject {
@@ -31,7 +32,7 @@ std::map<std::string,Puppet> g_bound;
 std::string lower(const char* name){return name;}
 namespace engine {const void* entity_by_id(uint32_t eid){return eid==current.eid?current.entity:nullptr;}}
 namespace actions {uint64_t entity_wuid(void* ent){return current.entity==ent?current.wuid:0;}}
-namespace loadsequence {uint64_t stamp(){return current.load;}
+namespace fixtureload {uint64_t stamp(){return current.load;}
 bool old_generation(uint64_t a,uint64_t b){return a!=b;}}
 @BINDING@
 Subject capture(const char* key) {
@@ -58,7 +59,7 @@ bool consume(uint64_t id) {
     if(!supported || nowTick>=ticket.deadline || !ticket.subject.matches(capture("same")))return false;
     ++writes; return true;
 }
-namespace wo163 {constexpr int kROk=0;}
+namespace wo163 {constexpr int kROk=0,kRFailed=5;}
 namespace wo178 {bool hold_on(){return true;}}
 namespace wo166 {bool striking_recently(unsigned){return window;}}
 namespace kcdmp::wo178rules {constexpr double kHoldS=1;bool should_hold(bool on,bool,double){return on;}}
@@ -98,16 +99,17 @@ Result replay(const Request& rq){
     }
     return res;
 }}
-struct Held {std::vector<uint8_t> body;double t0;uint32_t id,avatarEid; Subject origin;};
+struct Held {std::vector<uint8_t> body;double t0;uint32_t id,avatarEid; directreceipt::Subject origin; Subject fixtureOrigin;};
 std::vector<Held> g_held;
 std::map<uint32_t,std::vector<uint8_t>> g_heldDone;
 std::atomic<unsigned> c_held{},c_heldEngine{},c_heldRaw{},c_heldOther{};
 uint32_t g_heldSeq=0;
-uint8_t do_real_hit(const uint8_t*,size_t,uint8_t* out,size_t,size_t* outLen,bool mayHold,bool* held,double heldS,const Subject& origin){
+uint8_t do_real_hit(const uint8_t*,size_t,uint8_t* out,size_t,size_t* outLen,bool mayHold,bool* held,double heldS,directreceipt::Subject* admission,const directreceipt::Subject* queued,const Subject& origin){
     auto fb=window?Fallback::None:Fallback::NoSwingWindow;
-    @HOLD@
     const uint32_t avatarEid=1,veid=current.eid;
     const int f=0;bool strikeForCall=false;std::string name="same";
+    @EARLY@
+    @HOLD@
     @ENGINE@
     out[0]=fb==Fallback::None;*outLen=33;return wo163::kROk;
 }
@@ -129,6 +131,8 @@ int main(){
         if(n==6)admitted.binding=0;
         window=!deferred;writes=calls=0;pending={};delivered=0;nowTick=1;
         directSlot={};
+        auto frame=readerprobe::read(readerprobe::kWo163,{18},10);
+        readerbinding::Scope reader(readerprobe::limit(frame),{1,frame.loadStamp,frame.readerObservation});
         submit(admitted);
         if(deferred){
             if(g_held.size()!=1 || delivered || calls)return 1;
@@ -136,9 +140,9 @@ int main(){
             window=true;tick_held(.5);
             if(!g_held.empty())return 2;
         }
-        if(calls!=1)return 3;
+        if(calls!=unsigned(!(deferred && n==7)))return 3;
         // The native producer has no caller-supplied origin: it captures the live direct target.
-        const bool nativeIssued=!deferred && (n==0 || n>=6);
+        const bool nativeIssued=(n==0 || n>=6) && !(deferred && n==7);
         if(bool(directSlot.id)!=nativeIssued)return 7;
         if(nativeIssued && (!directSlot.current(directSlot.id,nowTick,direct_subject("same",42)) ||
             directSlot.current(directSlot.id,nowTick+2000,direct_subject("same",42))))return 8;
@@ -163,6 +167,32 @@ int main(){
         g_bound["same"]={false,0,&a,100,1,42,10};
         submit(capture("same"));
         if(calls!=1 || directSlot.id)return 9;
+        ++tests;
+    }
+    // First-byte to admission (single and batch), then admission to drain.
+    for(bool batch : {false,true}) for(int i=0;i<8;++i){
+        readerprobe::observationConnection=1;
+        current={42,&a,&actorA,10,100,1,0,1};
+        g_bound["same"]={false,0,&a,100,1,42,10};
+        auto frame=readerprobe::read(readerprobe::kWo163,{18},i==0?9:10,batch);
+        if(i==1)readerprobe::observationConnection=2;
+        if(i==2)g_bound.clear();
+        supported=i!=7; window=false; directSlot={};calls=0;
+        completeRecord=true;wrongRecordWuid=false;
+        {
+            readerbinding::Scope reader(readerprobe::limit(frame),{1,frame.loadStamp,frame.readerObservation});
+            int r=submit(capture("same"));
+            if(i<=2){
+                if(r!=wo163::kRFailed || !g_held.empty() || directSlot.id || calls)return 10;
+                ++tests;continue;
+            }
+        }
+        if(g_held.size()!=1 || directSlot.id || calls)return 11;
+        if(i==3)++current.connection;
+        if(i==4)++current.load;
+        if(i==5 || i==7){current={42,&b,&actorB,11,101,1,0,1};g_bound["same"]={false,0,&b,101,1,42,11};}
+        window=true;tick_held(.5);tick_held(.6);
+        if(!g_held.empty() || calls!=unsigned(i>=6) || bool(directSlot.id)!=(i==6))return 12;
         ++tests;
     }
     std::printf("WO173 receipt prototype: %u cases passed\n",tests);

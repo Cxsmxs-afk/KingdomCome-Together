@@ -4,6 +4,7 @@
 // WO-173: the joiner's real hits on the host (wo173.h).
 #include "wo173.h"
 #include "npc_drive.h"
+#include "reader_binding.h"
 #include "pipe_server.h"
 #include "load_sequence.h"
 #include "respawn_actions.h"
@@ -161,7 +162,7 @@ static directreceipt::Subject direct_subject(const char* name, uint32_t expected
     if (s.entity) s.wuid = actions::entity_wuid(s.entity);
     return s;
 }
-struct Held { std::vector<uint8_t> body; double t0 = 0; uint32_t id = 0; uint32_t avatarEid = 0; };
+struct Held { directreceipt::Subject origin{}; std::vector<uint8_t> body; double t0 = 0; uint32_t id = 0; uint32_t avatarEid = 0; };
 std::vector<Held> g_held;
 std::unordered_map<uint32_t, std::vector<uint8_t>> g_heldDone;   // id -> op 18's 33-byte answer
 uint32_t g_heldSeq = 0;
@@ -346,7 +347,7 @@ void finish(Pending& p, bool measured, float eHp, float eSt) {
 
 // mayHold: WO-178 C4 (1) -- a blow whose only missing precondition is the figure's strike window is not applied: *held says so and the
 // caller keeps it (tick runs it again with mayHold false once the window opens or kHoldS runs out). heldS: how long it waited (-1 none).
-uint8_t do_real_hit(const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t* outLen, bool mayHold, bool* held, double heldS) {
+uint8_t do_real_hit(const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t* outLen, bool mayHold, bool* held, double heldS, directreceipt::Subject* admission, const directreceipt::Subject* queued) {
     if (held) *held = false;
     // [op][type][zone][hand][strength:f32][rflags][attributed body]
     if (len < 9 + 30 || cap < 33) return wo163::kRBadRequest;
@@ -363,6 +364,7 @@ uint8_t do_real_hit(const uint8_t* body, size_t len, uint8_t* out, size_t cap, s
     if (!std::isfinite(st) || !std::isfinite(hp)) return wo163::kRBadRequest;
     const std::string name(reinterpret_cast<const char*>(ab + 30), ab[29]);
     const uint32_t veid = name.empty() ? 0 : hits::eid_of_name(name.c_str());
+    if (queued && !queued->matches(direct_subject(name.c_str(), veid))) return wo163::kRFailed;
     void* vsoul = veid ? hits::soul_of_eid(veid) : nullptr;
 
     Pending p{};
@@ -382,6 +384,13 @@ uint8_t do_real_hit(const uint8_t* body, size_t len, uint8_t* out, size_t cap, s
     pre.arranged = veid != 0 && hits::scene_owned_eid(veid, "wo173-real-hit");   // WO-176 (A1): a quest's arranged fight takes no figure's blow
     Fallback fb = precondition(pre);
     if (mayHold && held && fb == Fallback::NoSwingWindow && kcdmp::wo178rules::should_hold(wo178::hold_on(), true, 0.0)) {
+        if (observe_direct()) {
+            if (!admission) return wo163::kRFailed;
+            *admission = direct_subject(name.c_str(), veid);
+            if (!admission->valid() || !readerbinding::admits(admission->binding) ||
+                admission->connection != readerbinding::hit.connection || admission->load != readerbinding::hit.load ||
+                admission->life != readerbinding::hit.lifecycle) return wo163::kRFailed;
+        }
         *held = true;   // nothing applied, nothing logged yet: the blow waits for the window (applied once either way)
         return wo163::kROk;
     }
@@ -404,7 +413,8 @@ uint8_t do_real_hit(const uint8_t* body, size_t len, uint8_t* out, size_t cap, s
         rq.strikeForCall = strikeForCall;
         rq.flags = wo165::kFlagSkipFilter | wo165::kFlagIntended | (g_reactOn.load() && !g_reactFaulted.load() ? wo165::kFlagReact : 0);
         const bool observe = mayHold && heldS < 0 && observe_direct();
-        const auto directOrigin = observe ? direct_subject(name.c_str(), veid) : directreceipt::Subject{};
+        const auto directOrigin = queued ? *queued : observe ? direct_subject(name.c_str(), veid) : directreceipt::Subject{};
+        if (queued && !queued->matches(direct_subject(name.c_str(), veid))) return wo163::kRFailed;
         rq.observeContact = directOrigin.valid();
         rr = wo165::replay(rq);
         if (rq.observeContact && rr.contactWuid && rr.reason == wo165::kOk)
@@ -604,7 +614,7 @@ void tick_held(double now) {
         if (!open && waited < kcdmp::wo178rules::kHoldS) { ++it; continue; }
         uint8_t res[33]{};
         size_t rl = 0;
-        const uint8_t r = do_real_hit(it->body.data(), it->body.size(), res, sizeof res, &rl, false, nullptr, waited);
+        const uint8_t r = do_real_hit(it->body.data(), it->body.size(), res, sizeof res, &rl, false, nullptr, waited, nullptr, it->origin.valid() ? &it->origin : nullptr);
         if (r != wo163::kROk || rl != 33) { c_heldOther.fetch_add(1); std::memset(res, 0, sizeof res); }
         else (res[0] == 1 ? c_heldEngine : res[0] == 2 ? c_heldRaw : c_heldOther).fetch_add(1);
         logf("WO178-HOLD id=%u waited_ms=%.0f window=%s result=%s", it->id, waited * 1000.0, open ? "opened" : "timed-out",
@@ -651,10 +661,12 @@ uint8_t handle(uint8_t op, const uint8_t* body, size_t len, uint8_t* out, size_t
             // hold, no_raw_blows fallback, or legacy retry after uncertain IO.
             if(len>=9&&(body[8]&0x80)!=0)return p6::measured_apply(body,len,out,cap,outLen);
             bool held = false;
-            const uint8_t r = do_real_hit(body, len, out, cap, outLen, true, &held, -1.0);
+            directreceipt::Subject admission{};
+            const uint8_t r = do_real_hit(body, len, out, cap, outLen, true, &held, -1.0, &admission, nullptr);
             if (r != wo163::kROk || !held) return r;
             // WO-178 C4 (1): applied = 4 (held) and the hold's id in the seq field; op 28 answers once tick has run it
             Held h{};
+            h.origin = admission;
             h.body.assign(body, body + len);
             h.t0 = now_s();
             h.id = ++g_heldSeq;

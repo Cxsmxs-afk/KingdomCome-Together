@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import subprocess
 import tempfile
+import sys
 
 here = Path(__file__).resolve().parent
 native = here.parents[2] / "native/KCDMP"
@@ -12,9 +13,13 @@ def section(text, begin, end):
     start = text.index(begin)
     return text[start:text.index(end, start)]
 
+sys.path.insert(0,str(here.parent/"strict-release-replay"))
+from reader_probe import header
 parts = {
+    "@READER@": header(native),
+    "@EARLY@": section(hit,"    if (queued &&", "    void* vsoul"),
     "@CONTACT@": section(processor, "    if (rq.observeContact &&", "    switch (res.outcome)"),
-    "@BINDING@": section((native / "npc_drive.cpp").read_text(), "uint64_t activity_binding(", "bool is_bound_eid("),
+    "@BINDING@": section((native / "npc_drive.cpp").read_text(), "uint64_t activity_binding(", "bool is_bound_eid(").replace("loadsequence::","fixtureload::"),
     "@HOLD@": section(hit, "    if (mayHold && held", "    p.atkType"),
     "@ENGINE@": section(hit, "    wo165::Result rr{};", "    hits::AttribResult"),
     "@HELD_ENTRY@": section(hit, "            bool held = false;", "            std::memset(out, 0, 33);"),
@@ -25,8 +30,8 @@ parts = {
 }
 # Prototype-only adaptation: preserve the admission subject on each queued request.
 # Keep dispatch, engine selection, and result classification from the checkout.
-parts["@HELD_ENTRY@"] = parts["@HELD_ENTRY@"].replace("&held, -1.0)", "&held, -1.0, origin)").replace("g_held.push_back(h);", "h.origin = origin; g_held.push_back(h);")
-parts["@DRAIN@"] = parts["@DRAIN@"].replace("nullptr, waited)", "nullptr, waited, it->origin)")
+parts["@HELD_ENTRY@"] = parts["@HELD_ENTRY@"].replace("&admission, nullptr)", "&admission, nullptr, origin)").replace("g_held.push_back(h);", "h.fixtureOrigin = origin; g_held.push_back(h);")
+parts["@DRAIN@"] = parts["@DRAIN@"].replace("&it->origin : nullptr)", "&it->origin : nullptr, it->fixtureOrigin)")
 parts["@ENGINE@"] = parts["@ENGINE@"].replace("rr = wo165::replay(rq);", "rq.origin = origin; rr = wo165::replay(rq);")
 code = (here/"replay.cpp.in").read_text()
 for tag, value in parts.items():

@@ -28,7 +28,7 @@ int entity, actor;
 namespace engine { void* entity_by_id(uint32_t){return &entity;} }
 uint64_t life=1;
 uint64_t GetTickCount64(){return 1;}
-namespace wo216 { uint64_t lifecycle_generation(){return 1;} bool lifecycle_gameplay(){return true;} }
+namespace wo216 { uint64_t lifecycle_observation_stamp(){return 3;} uint64_t lifecycle_generation(){return 1;} bool lifecycle_gameplay(){return true;} }
 namespace p4 { uint64_t life_edge_tick(){return life;} }
 constexpr uint8_t kAvatarEvent=0x17,kWo143=0x28,kWo163=0x2b;
 namespace wo218rules {constexpr uint8_t kBatch=0x2d;}

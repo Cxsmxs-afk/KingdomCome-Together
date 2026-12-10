@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <cstring>
 namespace kcdmp::p6render {
-struct Stamp {uint64_t generation=0,life=0,readTick=0;bool gameplay=false;uint64_t bindingLimit=0,connection=0;};
+struct Stamp {uint64_t generation=0,life=0,readTick=0;bool gameplay=false;uint64_t bindingLimit=0,connection=0,load=0,observation=0;};
 inline bool text(const uint8_t* b,size_t n,const char* value){return std::strlen(value)==n&&std::memcmp(b,value,n)==0;}
 inline bool ranged_shot(const uint8_t* b,size_t n){
     if(!b||n<2||b[0]!=4)return false;
