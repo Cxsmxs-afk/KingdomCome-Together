@@ -20,6 +20,7 @@ using timelineactions::Scope;
 
 constexpr uint32_t kEid = 7, kRow = 24;
 constexpr uint8_t kPeer = 2;
+constexpr uint64_t kBinding = 19;
 constexpr uint64_t kHostMs = 4000, kReadMs = 1000;
 constexpr uint16_t kSequence = 17;
 int body, actor;
@@ -165,6 +166,9 @@ void* actor_of(uint32_t eid) { return eid == kEid ? &actor : nullptr; }
 }
 namespace kcdmp::npcdrive {
 bool is_bound_eid(uint32_t eid) { return eid == kEid; }
+uint64_t partner_binding(uint32_t eid, uint8_t peer, void* entity) {
+    return eid == kEid && peer == kPeer && entity == &body ? kBinding : 0;
+}
 PartnerPose partner_pose(uint32_t eid, uint8_t peer, void* entity) {
     return eid == kEid && peer == kPeer && entity == &body ? sim.pose : PartnerPose{};
 }
@@ -181,7 +185,10 @@ namespace kcdmp::pipe {
 uint64_t observation_connection() { return sim.scope.connection; }
 }
 namespace kcdmp::rptimeline {
-Frame frame(uint32_t, uint8_t) { return {sim.target, sim.applied, sim.scope.lifecycle, sim.scope.connection}; }
+Frame frame(uint32_t eid, uint8_t peer, uint64_t binding) {
+    if (eid != kEid || peer != kPeer || binding != kBinding) return {};
+    return {sim.target, sim.applied, sim.scope.lifecycle, sim.scope.connection};
+}
 void note_action_pose(uint64_t, uint64_t) {}
 }
 namespace kcdmp::rpmeasure {
