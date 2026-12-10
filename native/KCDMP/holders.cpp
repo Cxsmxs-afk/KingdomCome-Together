@@ -121,6 +121,12 @@ bool finish_standalone(uint32_t eid, Holder who, uint64_t receipt) {
     return g_table.finish_standalone(eid, who, receipt);
 }
 
+bool forget_replaced_fall(uint32_t eid, uint64_t binding) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    synchronize();
+    return g_table.forget_replaced_fall(eid, binding);
+}
+
 bool forget(uint32_t eid, uint64_t binding) {
     std::lock_guard<std::mutex> lock(g_mutex);
     synchronize();

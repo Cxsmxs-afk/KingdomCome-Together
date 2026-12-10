@@ -12,6 +12,8 @@ namespace holders { kcdmp::holders::Table table; bool supersede_route(unsigned i
 struct Route {uint64_t binding; bool active; unsigned pendingSeq;};
 std::unordered_map<uint32_t,Route> g_routes;
 namespace holders { bool forget(uint32_t eid,uint64_t binding){return table.forget(eid,binding);} }
+namespace holders {bool forget_replaced_fall(unsigned id,uint64_t b){return table.forget_replaced_fall(id,b);}}
+bool publish_route_binding(uint32_t,uint64_t,uint64_t=0);
 @RESERVATIONS@@PUBLICATION@
 enum class Holder { Route, Escort };
 struct Order {int kind=1,seq=3; Holder owner=Holder::Route; bool verifyingStop=false; unsigned long long binding=1;};

@@ -1653,12 +1653,22 @@ uint64_t published_binding(uint32_t eid) {
     return slot == g_routeBindings.end() ? 0 : slot->second.generation;
 }
 
-bool publish_route_binding(uint32_t eid, uint64_t binding) {
+bool publish_route_binding(uint32_t eid, uint64_t binding, uint64_t replacedFall) {
     std::unique_lock<std::mutex> lock(g_ordMu, std::try_to_lock);
     if (!lock || !eid || !binding) return false;
+    const auto current = g_routeBindings.find(eid);
+    if (replacedFall && (current == g_routeBindings.end() || current->second.generation != replacedFall)) return false;
     auto& slot = g_routeBindings[eid];
     if (slot.inCall) return false;
-    if (slot.generation && slot.generation != binding) {
+    if (replacedFall) {
+        const auto route = g_routes.find(eid);
+        if (binding <= replacedFall || g_leases.count(eid) ||
+            (route != g_routes.end() && (route->second.binding != replacedFall ||
+             route->second.active || route->second.pendingSeq))) return false;
+        if (!holders::forget_replaced_fall(eid, replacedFall)) return false;
+        if (route != g_routes.end()) g_routes.erase(route);
+        g_ended.erase(eid);
+    } else if (slot.generation && slot.generation != binding) {
         // Publication alone cannot prove that the preceding engine task ended.
         const auto lease = g_leases.find(eid);
         if (lease != g_leases.end() && lease->second.binding == slot.generation) return false;

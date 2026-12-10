@@ -50,6 +50,8 @@ bool drop_current(uint32_t eid, uint64_t binding);
 void finish_drop(uint32_t eid, uint64_t binding);
 bool reserve_drop(uint32_t eid, uint64_t binding, std::optional<Scope>& attempt);
 bool forget_current(uint32_t eid, uint64_t binding);
+bool forget_replaced_fall(uint32_t eid, uint64_t binding);
+
 bool forget(uint32_t eid, uint64_t binding);
 uint64_t acquire_standalone(uint32_t eid, Holder who, double now);
 bool finish_standalone(uint32_t eid, Holder who, uint64_t receipt);

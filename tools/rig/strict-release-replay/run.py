@@ -28,7 +28,7 @@ def main():
         "@SHOT_SELECT@": between("holders::handover(eid, body.name.c_str(), holders::Holder::OneShot", ")\n            return false;"),
         "@SILENCE@": between("        const double silentS = sIt", "        if (oneBind && silentS"),
         "@ENTITY@": between("        void* e = engine::entity_by_id(p.eid);", "        const Stream& s = sIt", source.index("        const double silentS = sIt")),
-        "@REBIND@": between("    const auto existing = g_bound.find(key);", "    p.key = key;", source.index("uint8_t bind_main(")),
+        "@REBIND@": between("    auto replaced = g_bound.end();", "    p.key = key;", source.index("uint8_t bind_main(")),
         "@LOAD@": between("            if (body.superseded) continue;", "    if (!loadsequence::allowed(loadStamp", source.index("    if (previousLoadStamp != loadStamp)")),
         "@PLAYOUT_STORE@": between("        g_playoutByEid[p.eid] =", "        float pose[4];"),
         "@DROP@": between("void supersede_previous_rows(", "// WO-110 R6"),

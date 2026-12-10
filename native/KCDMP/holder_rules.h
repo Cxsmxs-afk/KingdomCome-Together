@@ -185,6 +185,15 @@ public:
         return true;
     }
 
+    bool forget_replaced_fall(uint32_t eid, uint64_t binding) {
+        if (!binding || dropReservations_.count(eid)) return false;
+        const auto it = bodies_.find(eid);
+        if (it == bodies_.end()) return true;
+        if (it->second.binding != binding || it->second.holder != Holder::Fall ||
+            (it->second.writeHolder != Holder::None && it->second.writeFrame == frame_)) return false;
+        return forget(eid);
+    }
+
     // Local retirement after a proven replacement. Never acknowledges an engine stop.
     bool forget(uint32_t eid, uint64_t binding) {
         if (!binding) return false;

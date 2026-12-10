@@ -541,10 +541,8 @@ bool owns_cleanup_target(Puppet& p) {
     return false;
 }
 
-bool retire_local(std::unordered_map<std::string, Puppet>::iterator it) {
+void erase_local_binding(std::unordered_map<std::string, Puppet>::iterator it) {
     const auto& body = it->second;
-    if (!bodydrive::can_retire_local(body.eid, body.playoutBinding) ||
-        !wo215::retire_replaced_binding(body.eid, body.playoutBinding)) return false;
     const auto playout = g_playoutByEid.find(body.eid);
     if (playout != g_playoutByEid.end() && playout->second.binding == body.playoutBinding)
         g_playoutByEid.erase(playout);
@@ -554,7 +552,31 @@ bool retire_local(std::unordered_map<std::string, Puppet>::iterator it) {
     timelineactions::forget(body.eid, body.playoutBinding);
     wo210kd::retire_fall(body.eid, body.playoutBinding);
     g_bound.erase(it);
+}
+
+bool retire_local(std::unordered_map<std::string, Puppet>::iterator it) {
+    const auto& body = it->second;
+    if (!bodydrive::can_retire_local(body.eid, body.playoutBinding) ||
+        !wo215::retire_replaced_binding(body.eid, body.playoutBinding)) return false;
+    erase_local_binding(it);
     return true;
+}
+
+// Main, during bind admission. Only a different observed body AND XGen key
+// allow the old copy's local follow data to leave before the first new row.
+bool find_replaced_follow(uint32_t eid, void* entity, uint64_t wuid, decltype(g_bound)::iterator& replaced) {
+    const uint64_t binding = wo210kd::follow_binding(eid);
+    if (!binding) return true;
+    for (auto it = g_bound.begin(); it != g_bound.end(); ++it) {
+        const auto& old = it->second;
+        if (old.eid != eid || old.playoutBinding != binding) continue;
+        if (!entity || !old.ent || !wuid || !old.acquiredWuid) return false;
+        if (old.ent == entity) return old.acquiredWuid == wuid;
+        if (old.acquiredWuid == wuid) return false;
+        replaced = it;
+        return true;
+    }
+    return false;
 }
 
 bool drop(std::unordered_map<std::string, Puppet>::iterator it, uint8_t reason, bool tell) {
@@ -1580,6 +1602,9 @@ uint8_t bind_main(const BindRequest& req, uint64_t* accepted) {
             return kOk;
         }
     }
+    auto replaced = g_bound.end();
+    if (!find_replaced_follow(req.eid, e, nativeWuid, replaced))
+        return refuse(kOwnerBusy, "previous fall binding unresolved");
     const auto existing = g_bound.find(key);
     const bool rebind = existing != g_bound.end();
     const bool sameBody = rebind && existing->second.eid == req.eid && existing->second.ent == e && existing->second.wuid == wuid;
@@ -1588,11 +1613,16 @@ uint8_t bind_main(const BindRequest& req, uint64_t* accepted) {
         return refuse(kOwnerBusy, "previous binding identity unconfirmed");
     if (!sameBody) {
         if (g_lastPlayoutBinding == UINT64_MAX) return refuse(kTableFull, "playout binding exhausted");
-        if (rebind && !drop(existing, kUnbound, false))
+        if (replaced != g_bound.end() && rebind && existing != replaced)
+            return refuse(kOwnerBusy, "requested key still bound to another body");
+        if (rebind && replaced == g_bound.end() && !drop(existing, kUnbound, false))
             return refuse(kOwnerBusy, "the previous body is still releasing its engine request");
         if (!bodydrive::ready_for_rebind(req.eid)) return refuse(kOwnerBusy, "previous driver request still active");
-        if (!wo215::publish_route_binding(req.eid, g_lastPlayoutBinding + 1))
+        const uint64_t oldFall = replaced == g_bound.end() ? 0 : replaced->second.playoutBinding;
+        if (!wo215::publish_route_binding(req.eid, g_lastPlayoutBinding + 1, oldFall))
             return refuse(kOwnerBusy, "route engine call in progress");
+        if (oldFall) erase_local_binding(replaced);
+        wo210kd::clear_buff_pose(req.eid); // new bound copy cannot inherit a standalone KO hold
         supersede_previous_rows(key, req.eid);
     }
     Puppet& p = g_bound[key];

@@ -63,11 +63,11 @@ bool changeOnRead=false,changeOnDriver=false,changeOnRoute=false;
 namespace bodydrive { using kcdmp::bodydrive::ControllerRequest; bool pending(uint32_t,uint64_t){return false;} bool can_retire_local(uint32_t,uint64_t){return true;} bool ready_for_rebind(uint32_t){return true;} bool release(uint32_t id,const char*,uint64_t){++driverAttempts; if(changeOnDriver) holders::table.synchronize({1,2},1); if(id==42 && current==&b) ++wrongDriverStops; return !busy;} }
 namespace wo215 {unsigned publishes=0; bool pendingA=false;
 bool retire_replaced_binding(uint32_t eid,uint64_t binding){return !pendingA && holders::forget(eid,binding);}
- bool route_pending(uint32_t eid,uint64_t binding){return pendingA && eid==42 && binding==1;} bool publish_route_binding(uint32_t,uint64_t){++publishes; return true;} void forget_route_binding(uint32_t,uint64_t){} unsigned touchedB=0; bool route_release(uint32_t id,const char*,uint64_t){++routeAttempts; if(changeOnRoute) holders::table.synchronize({2,1},1); if(id==42 && current==&b) ++touchedB; return true;}}
+ bool route_pending(uint32_t eid,uint64_t binding){return pendingA && eid==42 && binding==1;} bool publish_route_binding(uint32_t,uint64_t,uint64_t){++publishes; return true;} void forget_route_binding(uint32_t,uint64_t){} unsigned touchedB=0; bool route_release(uint32_t id,const char*,uint64_t){++routeAttempts; if(changeOnRoute) holders::table.synchronize({2,1},1); if(id==42 && current==&b) ++touchedB; return true;}}
 namespace motion {void body_released(const char*,uint32_t){}}
 namespace rpmeasure {unsigned touchedB=0; void forget(uint32_t id,uint64_t binding){if(binding==2 && id==42 && current==&b) ++touchedB;}}
 namespace rptimeline {unsigned touchedB=0; void forget(uint32_t id,uint64_t binding){if(id==42 && binding==2 && current==&b) ++touchedB;}}
-namespace wo210kd {void retire_fall(uint32_t,uint64_t){}}
+namespace wo210kd {void clear_buff_pose(uint32_t){} uint64_t follow_binding(uint32_t){return 0;} void retire_fall(uint32_t,uint64_t){}}
 namespace timelineactions {unsigned touchedB=0; void forget(uint32_t id,uint64_t binding){if(binding==2 && id==42 && current==&b) ++touchedB;}}
 namespace rpctrl {unsigned touchedB=0; void forget(uint32_t id,uint64_t binding){if(binding==2 && id==42 && current==&b) ++touchedB;}}
 namespace loadsequence {enum class Access {Live}; bool allows(uint64_t, Access){return true;} uint64_t generation=1; uint64_t stamp(){return generation;} bool old_generation(uint64_t a,uint64_t b){return a!=b;}}

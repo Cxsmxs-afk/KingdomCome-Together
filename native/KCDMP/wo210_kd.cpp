@@ -3,6 +3,7 @@
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
 // WO-210 C.3: a host NPC's knockdown on its copy, the engine's way (wo210_kd.h).
 #include "wo210_kd.h"
+#include "pipe_server.h"
 #include "wo217.h"
 #include "wo210.h"
 #include "wo210_rules.h"
@@ -73,7 +74,7 @@ std::atomic<uint32_t> c_falls{0}, c_fallRefused{0}, c_ups{0}, c_ownUps{0}, c_dea
 std::atomic<uint32_t> c_suppressSet{0}, c_suppressCleared{0}, c_refalls{0};   // WO-217 B.2
 struct Follow { uint64_t binding = 0; bool suppressed = false; int refalls = 0; double lastFallAt = -1e9; };
 std::unordered_map<uint32_t, Follow> g_follow;   // WO-217 B.2, main thread
-struct BuffPose { const void* entity; uint64_t world; bool down; };
+struct BuffPose { const void* entity; uint64_t world, connection; bool down; };
 std::unordered_map<uint32_t, BuffPose> g_buffPose;
 
 bool find_seq_exact(const uint8_t* b, size_t n, const uint8_t* pat, size_t pn, size_t* at) {
@@ -231,7 +232,8 @@ bool buff_holds(uint32_t eid) {
     const auto it = g_buffPose.find(eid);
     if (it == g_buffPose.end()) return false;
     void* entity = engine::entity_by_id(eid);
-    if (entity && entity == it->second.entity && wo216::lifecycle_generation() == it->second.world) {
+    if (entity && entity == it->second.entity && wo216::lifecycle_generation() == it->second.world &&
+        pipe::observation_connection() == it->second.connection) {
         const bool down = it->second.down;
         npcdrive::PhysicsStatus physics{};
         if (down || !npcdrive::physics_status(entity, &physics) || !physics.present || !physics.living) return true;
@@ -278,7 +280,11 @@ bool rp_stand_up(uint32_t eid, const char* setter) {
 }
 
 void note_buff_pose(uint32_t eid, bool down) {
-    if (void* e = engine::entity_by_id(eid)) g_buffPose[eid] = {e, wo216::lifecycle_generation(), down};
+    // Only the standalone, untyped WO131 Fall permit produces this observation.
+    const auto connection = pipe::observation_connection();
+    if (!connection || wo215::published_binding(eid)) return;
+    if (void* e = engine::entity_by_id(eid))
+        g_buffPose[eid] = {e, wo216::lifecycle_generation(), connection, down};
 }
 
 void clear_buff_pose(uint32_t eid) { g_buffPose.erase(eid); }
@@ -400,6 +406,11 @@ bool held_down(uint32_t eid) {
     if (g_heldAt.empty()) return false;
     const auto it = g_heldAt.find(eid);
     return it != g_heldAt.end() && npcdrive::now_s() - it->second <= kHeldStaleS;
+}
+
+uint64_t follow_binding(uint32_t eid) {
+    const auto it = g_follow.find(eid);
+    return it == g_follow.end() ? 0 : it->second.binding;
 }
 
 void retire_fall(uint32_t eid, uint64_t binding) {

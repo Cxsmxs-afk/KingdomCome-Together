@@ -32,7 +32,7 @@ bool route_armed();      // A.0's request was found on this build (and has not f
 // ---- A: one bound body, one frame (main thread; npc_drive.cpp's writer asks before it writes) ----
 uint64_t binding_watermark();
 uint64_t published_binding(uint32_t eid); // Pipe ingress: no engine reads.
-bool publish_route_binding(uint32_t eid, uint64_t binding);
+bool publish_route_binding(uint32_t eid, uint64_t binding, uint64_t replacedFall = 0);
 bool retire_replaced_binding(uint32_t eid, uint64_t binding);
 void forget_route_binding(uint32_t eid, uint64_t binding);
 
