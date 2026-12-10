@@ -45,7 +45,14 @@ void notify_drop(uint8_t,const std::string&){++notices;}
 const char* reason_name(uint8_t){return "";}
 unsigned drainReports=0;
 void logf(const char* fmt,...){if(std::string(fmt).find("event=load-drain-wait")!=std::string::npos) ++drainReports;}
-namespace holders { Table table; bool forget_current(uint32_t id,uint64_t binding){return table.forget_current(id,binding);} bool forget(uint32_t id,uint64_t binding){return table.forget(id,binding);} bool forget(uint32_t id){return table.forget(id);} }
+namespace holders {
+using kcdmp::holders::Holder;
+using kcdmp::holders::Claim;
+constexpr auto kStreamSetter="stream";
+Table table;
+bool handover(uint32_t id,const char*,Holder h,double now,uint64_t b=0){return table.select(id,h,now,b).selected;}
+uint64_t may_place(uint32_t id,Holder h,const char* path,Claim c,uint64_t b=0){return table.acquire(id,h,path,c,b);}
+ bool forget_current(uint32_t id,uint64_t binding){return table.forget_current(id,binding);} bool forget(uint32_t id,uint64_t binding){return table.forget(id,binding);} bool forget(uint32_t id){return table.forget(id);} }
 namespace bodydrive { using kcdmp::bodydrive::ControllerRequest; bool pending(uint32_t,uint64_t){return false;} bool ready_for_rebind(uint32_t){return true;} bool release(uint32_t id,const char*,uint64_t){if(id==42 && current==&b) ++wrongDriverStops; return !busy;} }
 namespace wo215 {unsigned publishes=0; bool pendingA=false; bool route_pending(uint32_t eid,uint64_t binding){return pendingA && eid==42 && binding==1;} bool publish_route_binding(uint32_t,uint64_t){++publishes; return true;} void forget_route_binding(uint32_t,uint64_t){} unsigned touchedB=0; bool route_release(uint32_t id,const char*,uint64_t){if(id==42 && current==&b) ++touchedB; return true;}}
 namespace motion {void body_released(const char*,uint32_t){}}
@@ -110,6 +117,20 @@ bool load_cleanup(){
 int run(const std::string& which, bool published){
     Puppet p{}; p.ent=&a; g_bound.emplace(p.key,p);
     holders::table.synchronize({1,1},1);
+    if(which=="seat-pose" || which=="seat-hold" || which=="activity-hold"){
+        const double now=0;
+        const auto hold=which=="activity-hold" ? Holder::Activity : Holder::Seat;
+        if(!(@HELD@)) return 2;
+        if(which=="seat-pose"){
+            const auto who=Holder::Seat;
+            if(!(@POSE@)) return 1;
+            auto lease=@PERMIT@;
+            if(!lease || !holders::table.wrote(p.eid,who,"wo217-seat-place",lease)) return 1;
+            holders::table.finish(p.eid,lease);
+        }
+        busy=false;
+        return releaseA()!=kOk || !g_bound.empty() || holders::table.owner(p.eid)!=Holder::None;
+    }
     if(which=="normal-other-token" || which=="normal-unscoped"){
         auto token=which=="normal-unscoped" ? 0u : 2u;
         if(!holders::table.select(42,Holder::Writer,0,token).selected) return 2;
