@@ -1,0 +1,97 @@
+// Offline policy prototype, invoked explicitly by original_target.py.
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <map>
+#include <optional>
+#include <string>
+#include <strings.h>
+
+struct Body { unsigned eid, wuid, life; const char* name; };
+struct Scope { unsigned load, connection; };
+struct Grant { unsigned request; Body* body; unsigned eid, wuid, life; Scope scope; };
+enum class Path { Processor, Raw, Legacy };
+struct Writes { unsigned processor{}, raw{}, legacy{}; Body* recipient{}; };
+
+Body original{1, 101, 1, "Jezek"}, twin{2, 102, 1, "Jezek"};
+Body* rows[2];
+std::map<std::string, unsigned> g_nameEids;
+#define _stricmp strcasecmp
+#define KCDMP_FAULT_READ(site, label) constexpr int site = 0
+namespace fault {
+template<class F> bool guarded(int, F fn) { fn(); return true; }
+}
+namespace engine {
+const char* entity_name(void* ptr) { return static_cast<Body*>(ptr)->name; }
+unsigned entity_id(void* ptr) { return static_cast<Body*>(ptr)->eid; }
+void* entity_by_id(unsigned id) {
+    for (auto* body : rows) if (body && body->eid == id) return body;
+    return nullptr;
+}
+void for_each_entity(bool (*visit)(void*, void*), void* arg) {
+    for (auto* body : rows) if (body && visit(body, arg)) break;
+}
+}
+@VISITOR@
+@LOOKUP@
+
+// A fixture authority supplies the original before ingress. The current wire
+// cannot supply this grant. A refusal terminates the simulated dispatch.
+bool dispatch(std::optional<Grant>& slot, unsigned request, Scope now, Path path, Writes& writes) {
+    if (!slot || slot->request != request) return false;
+    const Grant grant = *slot;
+    slot.reset();
+    if (grant.scope.connection != now.connection || grant.scope.load != now.load) return false;
+    Body* match = nullptr;
+    for (auto* body : rows) {
+        if (!body || body->eid != grant.eid) continue;
+        if (match) return false;
+        match = body;
+    }
+    if (!match || match != grant.body || match->wuid != grant.wuid || match->life != grant.life)
+        return false;
+    // Legacy accepts a name only and cannot receive this exact recipient.
+    if (path == Path::Legacy) return false;
+    writes.recipient = match;
+    if (path == Path::Raw) ++writes.raw;
+    else ++writes.processor;
+    return true;
+}
+
+int main() {
+    for (int first = 0; first < 2; ++first) {
+        rows[first] = &original;
+        rows[1-first] = &twin;
+        g_nameEids.clear();
+        assert(eid_by_name("Jezek") == rows[0]->eid);
+        const Scope scope{7, 11};
+        const Grant issued{31, &original, original.eid, original.wuid, original.life, scope};
+        for (auto path : {Path::Processor, Path::Raw, Path::Legacy})
+        for (int test = 0; test < 9; ++test) {
+            std::optional<Grant> grant = issued;
+            Scope now = scope;
+            unsigned request = issued.request;
+            Body replacement = original;
+            if (test == 1) grant.reset(); // includes an old peer with no grant
+            if (test == 2) ++now.load;
+            if (test == 3) ++now.connection;
+            if (test == 4) ++original.life;
+            if (test == 5) ++original.wuid;
+            if (test == 6) rows[first] = &replacement;
+            if (test == 7) twin.eid = original.eid; // ambiguous live reference
+            if (test == 8) ++request;
+            Writes writes;
+            const bool allowed = test == 0 && path != Path::Legacy;
+            assert(dispatch(grant, request, now, path, writes) == allowed);
+            if (allowed) assert(!dispatch(grant, request, now, path, writes));
+            assert(writes.processor == unsigned(allowed && path == Path::Processor));
+            assert(writes.recipient == (allowed ? &original : nullptr));
+            assert(writes.raw == unsigned(allowed && path == Path::Raw) && writes.legacy == 0);
+            original.life = issued.life;
+            original.wuid = issued.wuid;
+            twin.eid = 2;
+            rows[first] = &original;
+        }
+    }
+    std::puts("2 production lookups; 54 offline policy cases passed");
+}
