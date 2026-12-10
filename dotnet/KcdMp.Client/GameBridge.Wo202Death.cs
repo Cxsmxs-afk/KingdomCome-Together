@@ -93,6 +93,12 @@ public partial class GameBridge
                     // did not set it (the handler's lethal-no-reaction branch: its ragdoll, then StartDeadAction).
                     bool upright0 = Wo195Rules.Upright(x.Payload[0], x.Payload[2]);
                     var f = await Wo210FinishBodyAsync(npc);
+                    if (f is { Result: Protocol.Wo210FinishMissingOrigin })
+                    {
+                        if (upright0) Interlocked.Increment(ref _w202DeathFallFailed);
+                        else Interlocked.Increment(ref _w202DeathLying);
+                        return;
+                    }
                     string how = Wo210FinishHow(f, upright0);
                     if (f is { Result: Protocol.Wo210FinishDone } && upright0)
                     {

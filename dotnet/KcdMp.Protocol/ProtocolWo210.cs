@@ -18,7 +18,7 @@ public static partial class Protocol
     public const byte Wo210OpConfig = 138, Wo210OpStatus = 139, Wo210OpAsks = 140, Wo210OpStreamForget = 141;
     public const byte Wo210AskRelease = 1;
 
-    /// <summary>C.1 / C.2: 142 FinishBody [eid:4][nameLen:1][name] (eid 0 = by name) -> [result:1][deadState:1] -- a body whose soul is dead
+    /// <summary>C.1 / C.2: 142 FinishBody [eid:4][nameLen:1][name] (eid 0 = refused, missing origin) -> [result:1][deadState:1] -- a body whose soul is dead
     /// but which never got the engine's dead state (no death reaction) is finished the engine's own way: its ragdoll manager's
     /// RequestRagdoll (when not lying already) and the state expansion's StartDeadAction, so the game's loot test passes. Results:
     /// 0 finished, 1 already in the dead state, 2 the soul is alive (refused), 3 not armed on this build, 4 no such body, 5 faulted.</summary>
@@ -28,7 +28,7 @@ public static partial class Protocol
     /// the host never applies a value from it.</summary>
     public const byte NpcDamageFlagJudgeThere = 0x08;
 
-    public const byte Wo210FinishDone = 0, Wo210FinishAlready = 1, Wo210FinishAlive = 2, Wo210FinishNotArmed = 3, Wo210FinishNoBody = 4, Wo210FinishFaulted = 5, Wo210FinishBound = 6;
+    public const byte Wo210FinishDone = 0, Wo210FinishAlready = 1, Wo210FinishAlive = 2, Wo210FinishNotArmed = 3, Wo210FinishNoBody = 4, Wo210FinishFaulted = 5, Wo210FinishBound = 6, Wo210FinishMissingOrigin = 7;
 
     /// <summary>
     /// A.3 / A.4: the joiner asks the host for these bodies' whole-body state again (a posture the stream has not confirmed for 2.5 s,

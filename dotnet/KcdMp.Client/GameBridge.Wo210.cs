@@ -231,10 +231,12 @@ public partial class GameBridge
 
     private long _w210Finished, _w210FinishAlready, _w210FinishOther;
 
-    /// <summary>Op 142 on a dead body (by entity id, else by name): its result (Protocol.Wo210Finish*) and whether it now holds the engine's
+    /// <summary>Op 142 on a dead body (explicit standalone entity id): its result (Protocol.Wo210Finish*) and whether it now holds the engine's
     /// dead state (the game's loot test needs it); null when the DLL did not answer.</summary>
     private async Task<(byte Result, bool DeadState)?> Wo210FinishBodyAsync(string npc, uint eid = 0)
     {
+        // Older DLLs resolve eid zero by name. Refuse locally before sending to any version.
+        if (eid == 0) return (Protocol.Wo210FinishMissingOrigin, false);
         byte[] name = System.Text.Encoding.ASCII.GetBytes(npc);
         if (name.Length == 0 || name.Length > 63) return null;
         var a = new byte[5 + name.Length];
@@ -248,6 +250,7 @@ public partial class GameBridge
     }
 
     private static string Wo210FinishHow((byte Result, bool DeadState)? f, bool upright) => f is not { } v ? "no-answer"
+        : v.Result == Protocol.Wo210FinishMissingOrigin ? "name-without-origin"
         : v.Result == Protocol.Wo210FinishBound ? "bound-without-receipt"
         : v.Result == Protocol.Wo210FinishAlready ? "engine" : v.Result == Protocol.Wo210FinishDone ? (upright ? "finished-upright" : "finished") : $"refused-{v.Result}";
 

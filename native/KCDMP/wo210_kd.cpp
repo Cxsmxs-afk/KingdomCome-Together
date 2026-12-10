@@ -427,13 +427,13 @@ void forget(uint32_t eid) { g_kd.erase(eid); g_heldAt.erase(eid); g_follow.erase
 namespace {
 
 constexpr uint8_t kOpFinish = 142;
-constexpr uint8_t kFinDone = 0, kFinAlready = 1, kFinAlive = 2, kFinNotArmed = 3, kFinNoBody = 4, kFinFaulted = 5, kFinBound = 6;
+constexpr uint8_t kFinDone = 0, kFinAlready = 1, kFinAlive = 2, kFinNotArmed = 3, kFinNoBody = 4, kFinFaulted = 5, kFinBound = 6, kFinMissingOrigin = 7;
 KCDMP_FAULT_CALL(g_siteFinish, "wo210kd::finish");
-std::atomic<uint32_t> c_fin[7]{};
+std::atomic<uint32_t> c_fin[8]{};
 
 const char* fin_name(uint8_t r) {
-    static const char* const k[] = {"finished", "already-dead-state", "alive", "not-armed", "no-body", "faulted", "bound-without-receipt"};
-    return r <= kFinBound ? k[r] : "?";
+    static const char* const k[] = {"finished", "already-dead-state", "alive", "not-armed", "no-body", "faulted", "bound-without-receipt", "name-without-origin"};
+    return r <= kFinMissingOrigin ? k[r] : "?";
 }
 
 // The handler's own order: the actor's dead test, the model's dead state, the ragdoll (unless lying), StartDeadAction(expansion, false).
@@ -482,7 +482,7 @@ uint8_t finish(uint32_t eid, uint8_t* deadStateAfter, bool* ragdolled) {
     return ok2 ? res : kFinFaulted;
 }
 
-// [op][eid:4][nameLen:1][name] (eid 0 = by name) -> [result:1][deadState:1]
+// [op][eid:4][nameLen:1][name] (name is a diagnostic label; eid 0 is refused) -> [result:1][deadState:1]
 uint8_t op_finish(uint8_t, const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t* outLen) {
     *outLen = 0;
     if (len < 6 || cap < 2) return wo163::kRBadRequest;
@@ -492,10 +492,9 @@ uint8_t op_finish(uint8_t, const uint8_t* body, size_t len, uint8_t* out, size_t
     if (len != 6 + nl || nl > 63) return wo163::kRBadRequest;
     char name[64] = {};
     std::memcpy(name, body + 6, nl);
-    if (!eid && nl) eid = hits::eid_of_name(name);
     uint8_t dead = 0; bool rag = false;
-    const uint8_t r = eid ? finish(eid, &dead, &rag) : kFinNoBody;
-    const uint32_t k = c_fin[r <= kFinBound ? r : kFinFaulted].fetch_add(1) + 1;
+    const uint8_t r = eid ? finish(eid, &dead, &rag) : kFinMissingOrigin;
+    const uint32_t k = c_fin[r <= kFinMissingOrigin ? r : kFinFaulted].fetch_add(1) + 1;
     if (r != kFinAlready || k <= 50)
         logf("WO210-DEATH finish npc=%s result=%s dead_state=%u ragdoll=%s [n=%u]", nl ? name : "?", fin_name(r), dead, rag ? "requested" : "lying-already-or-none", k);
     out[0] = r; out[1] = dead;

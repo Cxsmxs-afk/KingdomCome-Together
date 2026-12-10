@@ -30,7 +30,7 @@ namespace npcdrive {double now_s(){return 1;}}
 namespace holders {enum class Holder{Fall};struct Permit {operator bool(){return true;} void wrote(){}};
 Permit may_place(uint32_t,Holder,const char*){return {};} bool handover(uint32_t,const char*,Holder,double,uint64_t){return true;}}
 namespace fault {template<class F> bool guarded(int,F f){f();return true;}}
-namespace hits {uint32_t eid_of_name(const char*){return current?42:0;}}
+namespace hits {unsigned lookups=0;uint32_t eid_of_name(const char*){++lookups;return current?42:0;}}
 namespace wo163 {enum{kROk,kRBadRequest};}
 void* manager_of(uint32_t){return nullptr;}bool is_ragdoll(void*){return false;}
 void logf(const char*,...){}
@@ -40,15 +40,19 @@ int g_siteFall;
 int main(){
     a.vt=b.vt=vtable;
     uint8_t packet[]={142,0,0,0,0,3,'n','p','c'},out[2];size_t n;
-    for(int i=0;i<4;i++){
-        current=i==0?&a:i==1?&b:i==2?nullptr:&a;
+    for(int i=0;i<5;i++){
+        current=i==1 || i==3 ? &b : i==2 ? nullptr : &a;
         binding=i==0?11:i==1?12:0;
-        // Positive control addresses fixture actor A directly, with no intervening rebind.
-        if(i==3)packet[1]=42;
+        // Two explicitly addressed bound targets, absent body, delayed name-only B, explicit standalone A.
+        packet[1]=i==3?0:42;
+        const int expected=i<2?kFinBound:i==2?kFinNoBody:i==3?7:kFinDone;
         if(op_finish(142,packet,sizeof packet,out,2,&n)!=0 || n!=2 ||
-           out[0]!=(i<2?6:i==2?kFinNoBody:kFinDone) || a.writes!=(i==3) || b.writes)return 1;
+           out[0]!=expected || a.writes!=(i==4) || b.writes || hits::lookups){
+            std::printf("case=%d result=%u A=%d B=%d lookups=%u\n",i,out[0],a.writes,b.writes,hits::lookups);
+            return 1;
+        }
     }
-    std::puts("Op 142: 4/4 passed");
+    std::puts("Op 142: 5/5 passed");
 }
 """
 with tempfile.TemporaryDirectory() as tmp:
