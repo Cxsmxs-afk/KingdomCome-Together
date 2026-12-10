@@ -1169,7 +1169,7 @@ void research_watch() {
         else if (k >= 3 && !std::strcmp(verb, "sethands")) {   // sethands <npc> <left guid|-> <right guid|->
             char l[64]{}, r[64]{}; sscanf_s(rest, "%63s %63s", l, 64u, r, 64u);
             K::Hands h; if (std::strcmp(l, "-")) parse_guid(l, h.left.b); if (std::strcmp(r, "-")) parse_guid(r, h.right.b);
-            X::set_hands(a1, h);
+            if (!X::set_hands(a1, h)) { logf("WO143-R sethands: no current binding"); return; }
             logf("WO143-R sethands %s:%s (WO-141's apply %s)", a1, X::hand_classes_text(h).c_str(), X::apply_on() ? "on" : "OFF");
         }
         else if (k >= 3 && !std::strcmp(verb, "setgaits")) {   // setgaits <npc> <mask hex>
@@ -1416,8 +1416,7 @@ uint8_t handle(const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t
             if (!name_at(1, &nm, &at) || nm.empty() || len != at + 32) return kRBadRequest;
             if (!(g_apply.load() & kBitHands) || !g_handArmed) return kRNotArmed;
             K::Hands h; std::memcpy(h.left.b, body + at, 16); std::memcpy(h.right.b, body + at + 16, 16);
-            X::set_hands(nm, h);
-            return kROk;
+            return X::set_hands(nm, h) ? kROk : kRNotFound;
         }
         case 3: {   // Gaits [nameLen][name][mask:2] -> [set:2][cleared:2]
             std::string nm; size_t at = 0;

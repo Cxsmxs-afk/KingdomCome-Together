@@ -2517,6 +2517,18 @@ bool physics_status(void* e, PhysicsStatus* out) {
 }
 
 // WO-210 E.6 (main thread): does this writer drive the body -- a copy of the host's NPC (or a partner's figure) on this machine
+uint64_t activity_binding(const char* name, uint32_t& eid) {
+    eid = 0;
+    const auto it = g_bound.find(lower(name));
+    if (it == g_bound.end()) return 0;
+    const Puppet& p = it->second;
+    if (p.superseded || p.pendingDrop != kOk || !p.ent || !p.acquiredWuid ||
+        loadsequence::old_generation(p.acquiredLoad, loadsequence::stamp()) ||
+        engine::entity_by_id(p.eid) != p.ent || actions::entity_wuid(p.ent) != p.acquiredWuid) return 0;
+    eid = p.eid;
+    return p.playoutBinding;
+}
+
 bool is_bound_eid(uint32_t eid) {
     if (!eid) return false;
     for (const auto& kv : g_bound) if (kv.second.eid == eid) return true;

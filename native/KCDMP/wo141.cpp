@@ -3,6 +3,7 @@
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
 #include "load_sequence.h"
 #include "wo141.h"
+#include "pipe_server.h"
 #include "wo208.h"
 #include "wo209.h"
 #include "wo209_rules.h"
@@ -697,17 +698,17 @@ void neutralise_loaded(uint32_t eid, const char* name);
 
 // hands: null = WO-141's apply exactly as before (no hand element).
 uint8_t apply_now(uint32_t eid, const R::Activity& want, uint8_t* execResult, const KH::Hands* hands = nullptr,
-                  const char* name = nullptr, KH::Hands* missing = nullptr) {
+                  const char* name = nullptr, KH::Hands* missing = nullptr, uint64_t binding = 0) {
     *execResult = 0;
     using holders::Holder;
     const Holder old = holders::of(eid);
     if (old != Holder::None && old != Holder::Writer && old != Holder::Figure && old != Holder::Driver &&
         old != Holder::Route && old != Holder::Seat && old != Holder::Activity) return kApOwnerBusy;
-    if (!bodydrive::release(eid, "NPC-state placement") || !wo215::route_release(eid, "NPC-state placement")) return kApOwnerBusy;
+    if (!bodydrive::release(eid, "NPC-state placement", binding) || !wo215::route_release(eid, "NPC-state placement", binding)) return kApOwnerBusy;
     const Holder who = R::object_stance(want.stance) || (old == Holder::Seat && !R::owns_position(want)) ? Holder::Seat : Holder::Activity;
     const bool published = old != Holder::None || R::owns_position(want);
-    if (published && !holders::handover(eid, name, who, npcdrive::now_s())) return kApOwnerBusy;
-    auto permit = holders::may_place(eid, who, "wo141.loaded_state_pose");
+    if (published && !holders::handover(eid, name, who, npcdrive::now_s(), binding)) return kApOwnerBusy;
+    auto permit = holders::may_place(eid, who, "wo141.loaded_state_pose", holders::Claim::Available, binding);
     if (!permit) return kApOwnerBusy;
     void* ctx = nullptr;
     const uint8_t b = build_loaded(eid, want, hands, name, missing, &ctx);
@@ -731,6 +732,7 @@ std::unordered_map<std::string, Sent> g_sent;     // host: per lower name (the p
 bool g_resync = false;
 
 struct Desired {
+    uint64_t binding = 0, connection = 0;
     std::string name;
     R::Activity a;
     uint32_t eid = 0;
@@ -771,6 +773,28 @@ std::unordered_set<uint64_t> g_bedSitNoted;          // WO-144 5: beds told once
 // shown exactly as WO-141 shows it).
 bool hands_ride(const Desired& d) { return g_handsArmed && R::hands_ride(d.handsSet, d.handsDropped, d.a.stance); }
 std::unordered_map<std::string, Desired> g_desired;
+
+bool current_desired(const Desired& d) {
+    uint32_t eid = 0;
+    return d.binding && d.connection && d.connection == pipe::observation_connection() &&
+           npcdrive::activity_binding(d.name.c_str(), eid) == d.binding && eid == d.eid;
+}
+
+Desired* admit_desired(const std::string& name) {
+    uint32_t eid = 0;
+    const uint64_t binding = npcdrive::activity_binding(name.c_str(), eid);
+    const uint64_t connection = pipe::observation_connection();
+    if (!binding || !connection) return nullptr;
+    Desired& d = g_desired[lower(name.c_str())];
+    if (d.binding != binding || d.connection != connection) {
+        d = Desired{};
+        d.name = name;
+        d.binding = binding;
+        d.connection = connection;
+        d.eid = eid;
+    }
+    return &d;
+}
 
 std::atomic<uint64_t> c_rowsSent{0}, c_applies{0}, c_applyOk{0}, c_applyFail{0}, c_leaves{0}, c_reads{0}, c_shows{0};
 std::atomic<uint64_t> c_sweeps{0}, c_sweepMissing{0}, c_sitFailed{0}, c_sitFallback{0};   // WO-164
@@ -889,7 +913,7 @@ void synchronize_load(uint64_t stamp) {
     previous = stamp;
     for (const auto& row : g_desired) {
         const auto& desired = row.second;
-        if (desired.held && desired.eid) npcdrive::set_activity_hold(desired.eid, false);
+        if (desired.held && current_desired(desired)) npcdrive::set_activity_hold(desired.eid, false);
     }
     g_desired.clear();
     g_neutralAt.clear();
@@ -906,13 +930,10 @@ void reconcile_tick(double now) {
     for (auto it = g_desired.begin(); it != g_desired.end();) {
         if (loadStamp != loadsequence::stamp()) break;
         Desired& d = it->second;
+        if (!current_desired(d)) { it = g_desired.erase(it); continue; }
         // WO-200 II.4: a host copy (not a partner's figure) never asks the planner for anything here: its activity shows through the
         // host's rows (WO-197) and its values; its loaded state is kept equal to what the body is, so nothing is left to demand.
         if (neutral && !R::is_avatar_name(d.name.c_str())) {
-            if (!d.eid) {
-                void* e = now - d.resolveAt >= 2.0 ? entity_by_name(d.name.c_str()) : nullptr;
-                if (e) d.eid = engine::entity_id(e); else if (now - d.resolveAt >= 2.0) d.resolveAt = now;
-            }
             // WO-201 B9: an activity of the host's that owns its body's place (a workstation, a seat, a bed) keeps the writer off the
             // copy, as without the neutral rule: written every row, a woodcutter's copy turned in place with every swing of the host's
             // body (about 100 degrees a second) and queued its look pose again at each turn -- ~12 overflows a second on that one copy
@@ -948,7 +969,7 @@ void reconcile_tick(double now) {
                     if (g_wakeDress.load() && !d.hostNight && cur.stance != R::kLying && d.copyNight && now >= d.dressNextAt) {
                         d.dressNextAt = now + 20.0;
                         uint8_t dres = 0;
-                        const uint8_t dr = apply_now(d.eid, cur, &dres, nullptr, d.name.c_str());
+                        const uint8_t dr = apply_now(d.eid, cur, &dres, nullptr, d.name.c_str(), nullptr, d.binding);
                         c_outfitDressed.fetch_add(1, std::memory_order_relaxed);
                         d.dressElem = nullptr;
                         g_neutralMark.erase(it->first);   // the loaded state was written: the next neutral pass reads it afresh
@@ -960,15 +981,6 @@ void reconcile_tick(double now) {
             }
             ++it;
             continue;
-        }
-        void* ent = d.eid ? engine::entity_by_id(d.eid) : nullptr;
-        if (d.eid && (!ent || lower(engine::entity_name(ent)) != it->first)) { if (d.held) npcdrive::set_activity_hold(d.eid, false); d.eid = 0; d.held = false; }
-        if (!d.eid) {
-            if (now - d.resolveAt < 2.0) { ++it; continue; }
-            d.resolveAt = now;
-            void* e = entity_by_name(d.name.c_str());
-            d.eid = e ? engine::entity_id(e) : 0;
-            if (!d.eid) { ++it; continue; }
         }
         // WO-172 C1: a dead copy is never given an activity or a tool again (the field: a held sword asked back into a corpse's
         // hand every 1.5 s -- the engine re-created the body standing)
@@ -1057,7 +1069,7 @@ void reconcile_tick(double now) {
             if (d.copyNight && now >= d.dressNextAt) {
                 d.dressNextAt = now + 20.0;
                 uint8_t dres = 0;
-                const uint8_t dr = apply_now(d.eid, cur, &dres, nullptr, d.name.c_str());
+                const uint8_t dr = apply_now(d.eid, cur, &dres, nullptr, d.name.c_str(), nullptr, d.binding);
                 c_outfitDressed.fetch_add(1, std::memory_order_relaxed);
                 d.dressElem = nullptr;   // read again: did the planner dress it?
                 logf("WO164-OUTFIT npc=%s applied (%s, exec %u) -- the host's body is dressed, this copy was still in its night undress thread=%lu",
@@ -1079,7 +1091,7 @@ void reconcile_tick(double now) {
                  d.name.c_str(), d.handsTries);
             ++it; continue;   // the next tick applies the activity alone
         }
-        const uint8_t r = apply_now(d.eid, d.a, &res, useHands ? &d.hands : nullptr, d.name.c_str(), &missing);
+        const uint8_t r = apply_now(d.eid, d.a, &res, useHands ? &d.hands : nullptr, d.name.c_str(), &missing, d.binding);
         if (r == kApOwnerBusy) { ++it; continue; }   // wait for the previous engine owner; no planner refusal was observed
         if (r == kApOk && res && owns) { npcdrive::set_activity_hold(d.eid, true); d.held = true; }
         if (useHands && missing.empty()) ++d.handsTries;   // a temporary tool still on its way does not count
@@ -1261,7 +1273,9 @@ void cmd_want(const char* name, const char* rest) {   // want <entity> <same as 
     if (!std::strcmp(kind, "stance")) { act.stance = static_cast<uint8_t>(atoi(a)); void* o = entity_by_name(b); act.stanceObj = o ? engine::entity_guid(o) : 0; }
     else if (!std::strcmp(kind, "unstance")) { const int id = unstance_id(a); act.unstance = static_cast<uint16_t>(id < 0 ? R::kNoUnstance : id);
                                                void* o = b[0] ? entity_by_name(b) : nullptr; act.unstanceObj = o ? engine::entity_guid(o) : 0; }
-    Desired& d = g_desired[lower(name)];
+    auto* admitted = admit_desired(name);
+    if (!admitted) return;
+    Desired& d = *admitted;
     d.name = name; d.a = R::normalised(act); d.pace = {}; d.matched = false;
     logf("WO141-R want %s: %s", name, describe(d.a).c_str());
 }
@@ -1342,18 +1356,21 @@ std::string status_text() {
     return b;
 }
 
-void set_desired(const std::string& name, const R::Activity& a) {
+bool set_desired(const std::string& name, const R::Activity& a) {
     synchronize_load(loadsequence::stamp());
-    Desired& d = g_desired[lower(name.c_str())];
+    auto* admitted = admit_desired(name);
+    if (!admitted) return false;
+    Desired& d = *admitted;
     d.hostNight = (a.flags & R::kFlagNightDress) != 0;   // WO-164 N
     // WO-164 S1: the seat this figure fell back from, asked again: it keeps standing beside it for a while
-    if (d.refusedSitAt > -1e8 && R::same(d.refusedSit, a) && now_s() - d.refusedSitAt < R::kSitFallbackS) { d.name = name; return; }
+    if (d.refusedSitAt > -1e8 && R::same(d.refusedSit, a) && now_s() - d.refusedSitAt < R::kSitFallbackS) { d.name = name; return true; }
     const bool changed = d.name.empty() || !R::same(d.a, a);
     d.name = name;
     if (changed) { d.a = R::normalised(a); d.pace = {}; d.matched = false; d.handsDropped = false; d.handsTries = 0; d.refusals = 0; d.gaveUpAt = -1e9; }
     // WO-197 Part C (mp_anim_seats / mp_anim_routines / mp_anim_work): a changed activity is applied on the next frame instead of the next
     // 250 ms tick (the replayed town: median 210-225 ms, p95 500-700 ms from the row's arrival to its apply)
     if (changed && kcdmp::wo197::activity_now(d.a.minigame != R::kNoMinigame, d.a.stance != 0, d.a.unstance != R::kNoUnstance)) g_applySoon = true;
+    return true;
 }
 
 } // namespace
@@ -1518,13 +1535,16 @@ bool apply_on() { return g_applyOn.load(); }
 // The body with this name holds these tools (reconciled with its activity; a
 // body with no activity row gets "none" beside them). Empty hands put the
 // tools away (and then the entry goes, once in step).
-void set_hands(const std::string& name, const KH::Hands& h) {
+bool set_hands(const std::string& name, const KH::Hands& h) {
     synchronize_load(loadsequence::stamp());
-    Desired& d = g_desired[lower(name.c_str())];
+    auto* admitted = admit_desired(name);
+    if (!admitted) return false;
+    Desired& d = *admitted;
     if (d.name.empty()) { d.name = name; d.a = R::normalised(R::Activity{}); }
     const bool changed = !d.handsSet || d.hands != h;
     d.handsSet = true; d.hands = h;
     if (changed) { d.pace = {}; d.matched = false; KH::log_reset(d.logPace); d.handsDropped = false; d.handsTries = 0; }
+    return true;
 }
 // mp_hand_items off: every body puts its tools away (the reconcile does it).
 int clear_all_hands() {
@@ -1547,7 +1567,8 @@ bool retake_hands(const std::string& name) {
     if (it == g_desired.end() || !it->second.handsSet || !it->second.eid) return false;
     Desired& d = it->second;
     uint8_t res = 0;
-    const uint8_t r1 = apply_now(d.eid, d.a, &res, nullptr, d.name.c_str(), nullptr);
+    if (!current_desired(d)) return false;
+    const uint8_t r1 = apply_now(d.eid, d.a, &res, nullptr, d.name.c_str(), nullptr, d.binding);
     d.pace = {}; d.matched = false;   // the reconcile takes them again at once
     return r1 == kApOk;
 }
@@ -1595,7 +1616,7 @@ void set_frame_callback(FrameFn fn) { g_frame = fn; }
 
 void on_pipe_closed() {
     g_captureNpcs = false; g_capturePlayer = false; g_applyOn = false;
-    for (auto& kv : g_desired) if (kv.second.held && kv.second.eid) npcdrive::set_activity_hold(kv.second.eid, false);
+    for (auto& kv : g_desired) if (kv.second.held && current_desired(kv.second)) npcdrive::set_activity_hold(kv.second.eid, false);
     g_desired.clear();
     g_sent.clear();
     g_shownUntil = -1;
@@ -1623,7 +1644,7 @@ uint8_t handle(const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t
             const bool changed = npcs != g_captureNpcs.load() || me != g_capturePlayer.load() || ap != g_applyOn.load() || ms != g_periodMs.load();
             g_captureNpcs = npcs && g_readArmed; g_capturePlayer = me && g_readArmed; g_applyOn = ap && g_applyArmed; g_periodMs = ms;
             if (!g_applyOn) {
-                for (auto& kv : g_desired) if (kv.second.held && kv.second.eid) npcdrive::set_activity_hold(kv.second.eid, false);
+                for (auto& kv : g_desired) if (kv.second.held && current_desired(kv.second)) npcdrive::set_activity_hold(kv.second.eid, false);
                 g_desired.clear();
             }
             if (changed)
@@ -1643,7 +1664,7 @@ uint8_t handle(const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t
                                                                             wo200::copy_neutral_always(), wo209::fix_on(wo209rules::kFixOwnerNeutral));
             if (!g_applyOn.load() || ownerKeeps) { out[0] = 0; *outLen = 1; return kRNotArmed; }
             const bool known = g_desired.count(lower(nm.c_str())) != 0;
-            set_desired(nm, a);
+            if (!set_desired(nm, a)) return kRNotFound;
             out[0] = known ? 1 : 0; *outLen = 1;
             return kROk;
         }
@@ -1652,7 +1673,7 @@ uint8_t handle(const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t
             if (!name_at(1, &nm, &at) || nm.empty() || len != at || cap < 1) return kRBadRequest;
             auto it = g_desired.find(lower(nm.c_str()));
             out[0] = it != g_desired.end() ? 1 : 0; *outLen = 1;
-            if (it != g_desired.end()) { set_desired(nm, R::Activity{}); c_leaves.fetch_add(1); logf("WO141-LEAVE %s: stands up, the writer takes the body back", nm.c_str()); }
+            if (it != g_desired.end()) { if (!set_desired(nm, R::Activity{})) return kRNotFound; c_leaves.fetch_add(1); logf("WO141-LEAVE %s: stands up, the writer takes the body back", nm.c_str()); }
             return kROk;
         }
         case kOpStatus: {
@@ -1675,7 +1696,7 @@ uint8_t handle(const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t
         case kOpForget: {
             if (cap < 2) return kRBadRequest;
             const size_t n = g_desired.size();
-            for (auto& kv : g_desired) if (kv.second.held && kv.second.eid) npcdrive::set_activity_hold(kv.second.eid, false);
+            for (auto& kv : g_desired) if (kv.second.held && current_desired(kv.second)) npcdrive::set_activity_hold(kv.second.eid, false);
             g_desired.clear();
             out[0] = static_cast<uint8_t>(n & 0xFF); out[1] = static_cast<uint8_t>(n >> 8); *outLen = 2;
             if (n) logf("WO141-FORGET %zu desired activit%s dropped (no apply)", n, n == 1 ? "y" : "ies");
@@ -1706,7 +1727,7 @@ uint8_t handle(const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t
                 if (holdS > 0 && !R::is_avatar_name(d.name.c_str())) {
                     d.refusals = R::kMissesBeforeGiveUp;
                     d.gaveUpAt = now_s() - (R::kGiveUpRetryS - holdS);
-                    if (d.held && d.eid) { npcdrive::set_activity_hold(d.eid, false); d.held = false; }
+                    if (d.held && current_desired(d)) { npcdrive::set_activity_hold(d.eid, false); d.held = false; }
                 }
             }
             logf("WO164-SWEEP-NATIVE npc=%s loaded=neutral hold_s=%d desired=%s thread=%lu", nm.c_str(), holdS, had ? "yes" : "no",
