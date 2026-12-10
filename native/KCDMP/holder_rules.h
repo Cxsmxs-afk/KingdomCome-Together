@@ -171,6 +171,16 @@ public:
     }
 
     // A normal release may report completion, so an existing foreign slot blocks it.
+    bool can_stop_for_drop(uint32_t eid, uint64_t binding) const {
+        if (!binding) return false;
+        const auto it = bodies_.find(eid);
+        if (it == bodies_.end()) return true;
+        const auto& body = it->second;
+        if (body.binding != binding || body.lease) return false;
+        return (!body.engineActive && !body.draining) ||
+               body.holder == Holder::Driver || body.holder == Holder::Route;
+    }
+
     bool forget_current(uint32_t eid, uint64_t binding) {
         if (!binding) return false;
         const auto it = bodies_.find(eid);

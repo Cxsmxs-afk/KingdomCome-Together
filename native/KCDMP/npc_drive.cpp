@@ -557,7 +557,8 @@ bool drop(std::unordered_map<std::string, Puppet>::iterator it, uint8_t reason, 
     }
     it->second.pendingDrop = reason;
     it->second.tellDrop = tell;
-    if (!owns_cleanup_target(it->second)) return false;
+    if (!holders::can_stop_for_drop(it->second.eid, it->second.playoutBinding) ||
+        !owns_cleanup_target(it->second)) return false;
     if (!stop_movement(it->second.eid, reason_name(reason), it->second.playoutBinding) || !holders::forget_current(it->second.eid, it->second.playoutBinding)) return false;
     logf("MP-NPCWRITE npc=%s event=drop reason=%s eid=0x%X writes=%llu", it->second.name.c_str(), reason_name(reason),
          it->second.eid, static_cast<unsigned long long>(it->second.writes));

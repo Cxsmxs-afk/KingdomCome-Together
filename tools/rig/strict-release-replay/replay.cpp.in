@@ -27,7 +27,7 @@ struct Puppet {
 int a,b;
 void* current=&a;
 bool busy=true;
-unsigned wrongDriverStops=0;
+unsigned wrongDriverStops=0, driverAttempts=0, routeAttempts=0;
 std::unordered_map<std::string,Puppet> g_bound;
 std::unordered_set<uint32_t> g_driftBlocked;
 struct BoundPlayout { uint64_t binding; double delay; };
@@ -52,9 +52,10 @@ constexpr auto kStreamSetter="stream";
 Table table;
 bool handover(uint32_t id,const char*,Holder h,double now,uint64_t b=0){return table.select(id,h,now,b).selected;}
 uint64_t may_place(uint32_t id,Holder h,const char* path,Claim c,uint64_t b=0){return table.acquire(id,h,path,c,b);}
+ bool can_stop_for_drop(uint32_t id,uint64_t binding){return table.can_stop_for_drop(id,binding);}
  bool forget_current(uint32_t id,uint64_t binding){return table.forget_current(id,binding);} bool forget(uint32_t id,uint64_t binding){return table.forget(id,binding);} bool forget(uint32_t id){return table.forget(id);} }
-namespace bodydrive { using kcdmp::bodydrive::ControllerRequest; bool pending(uint32_t,uint64_t){return false;} bool ready_for_rebind(uint32_t){return true;} bool release(uint32_t id,const char*,uint64_t){if(id==42 && current==&b) ++wrongDriverStops; return !busy;} }
-namespace wo215 {unsigned publishes=0; bool pendingA=false; bool route_pending(uint32_t eid,uint64_t binding){return pendingA && eid==42 && binding==1;} bool publish_route_binding(uint32_t,uint64_t){++publishes; return true;} void forget_route_binding(uint32_t,uint64_t){} unsigned touchedB=0; bool route_release(uint32_t id,const char*,uint64_t){if(id==42 && current==&b) ++touchedB; return true;}}
+namespace bodydrive { using kcdmp::bodydrive::ControllerRequest; bool pending(uint32_t,uint64_t){return false;} bool ready_for_rebind(uint32_t){return true;} bool release(uint32_t id,const char*,uint64_t){++driverAttempts; if(id==42 && current==&b) ++wrongDriverStops; return !busy;} }
+namespace wo215 {unsigned publishes=0; bool pendingA=false; bool route_pending(uint32_t eid,uint64_t binding){return pendingA && eid==42 && binding==1;} bool publish_route_binding(uint32_t,uint64_t){++publishes; return true;} void forget_route_binding(uint32_t,uint64_t){} unsigned touchedB=0; bool route_release(uint32_t id,const char*,uint64_t){++routeAttempts; if(id==42 && current==&b) ++touchedB; return true;}}
 namespace motion {void body_released(const char*,uint32_t){}}
 namespace rpmeasure {unsigned touchedB=0; void forget(uint32_t id,uint64_t binding){if(binding==2 && id==42 && current==&b) ++touchedB;}}
 namespace rptimeline {unsigned touchedB=0; void forget(uint32_t id,uint64_t binding){if(id==42 && binding==2 && current==&b) ++touchedB;}}
@@ -117,26 +118,32 @@ bool load_cleanup(){
 int run(const std::string& which, bool published){
     Puppet p{}; p.ent=&a; g_bound.emplace(p.key,p);
     holders::table.synchronize({1,1},1);
-    if(which=="seat-pose" || which=="seat-hold" || which=="activity-hold"){
+    if((which=="seat-pose" || which=="active-seat") || which=="seat-hold" || which=="activity-hold"){
         const double now=0;
         const auto hold=which=="activity-hold" ? Holder::Activity : Holder::Seat;
         if(!(@HELD@)) return 2;
-        if(which=="seat-pose"){
+        if((which=="seat-pose" || which=="active-seat")){
             const auto who=Holder::Seat;
             if(!(@POSE@)) return 1;
             auto lease=@PERMIT@;
             if(!lease || !holders::table.wrote(p.eid,who,"wo217-seat-place",lease)) return 1;
+            if(which=="active-seat"){
+                busy=false;
+                if(releaseA()!=kOwnerBusy || driverAttempts || routeAttempts || notices ||
+                   !g_bound.count("npc") || holders::table.owner(p.eid)!=Holder::Seat) return 1;
+            }
             holders::table.finish(p.eid,lease);
         }
         busy=false;
-        return releaseA()!=kOk || !g_bound.empty() || holders::table.owner(p.eid)!=Holder::None;
+        return releaseA()!=kOk || driverAttempts!=1 || routeAttempts!=1 || !g_bound.empty() || holders::table.owner(p.eid)!=Holder::None;
     }
-    if(which=="normal-other-token" || which=="normal-unscoped"){
+    if(which=="normal-other-token" || which=="normal-unscoped" || which=="foreign-route"){
         auto token=which=="normal-unscoped" ? 0u : 2u;
-        if(!holders::table.select(42,Holder::Writer,0,token).selected) return 2;
+        const auto owner=which=="foreign-route" ? Holder::Route : Holder::Writer;
+        if(!holders::table.select(42,owner,0,token).selected) return 2;
         busy=false;
         return releaseA()!=kOwnerBusy || !g_bound.count("npc") ||
-               holders::table.owner(42)!=Holder::Writer || notices;
+               holders::table.owner(42)!=owner || notices || driverAttempts || routeAttempts;
     }
     if(which=="replaced-own-slot" || which=="replaced-new-slot"){
         const bool successor=which=="replaced-new-slot";
