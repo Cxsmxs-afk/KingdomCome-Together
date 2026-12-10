@@ -24,6 +24,7 @@
 #include "respawn_actions.h"
 #include "p4.h"
 #include "pipe_server.h"
+#include "reader_binding.h"
 #include "rp_body_action_rules.h"
 #include "rp_timeline_actions.h"
 #include "script_context.h"
@@ -618,7 +619,8 @@ struct ShotBinding {
         ShotBinding result;
         result.connection = pipe::observation_connection();
         if (!result.connection) return result;
-        result.token = npcdrive::activity_binding(name.c_str(), result.eid);
+        const auto binding = npcdrive::activity_binding(name.c_str(), result.eid);
+        if (readerbinding::admits(binding)) result.token = binding;
         return result;
     }
     bool current(const std::string& name) const {

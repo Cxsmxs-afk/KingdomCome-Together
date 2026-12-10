@@ -22,6 +22,7 @@
 #include "wo210.h"
 #include "wo210_kd.h"
 #include "pipe_server.h"
+#include "reader_binding.h"
 #include "wo210_rules.h"
 #include "wo213.h"
 #include "wo214.h"
@@ -549,7 +550,7 @@ uint8_t op_stream_in(const uint8_t* body, size_t len, uint8_t* out, size_t cap, 
             const char* name = engine::entity_name(entity);
             if (name && *name) {
                 const auto binding = npcdrive::activity_binding(name, acceptedEid);
-                if (acceptedEid == eid) s.fallBinding = binding;
+                if (acceptedEid == eid && readerbinding::admits(binding)) s.fallBinding = binding;
             }
         }
         s.fallConnection = pipe::observation_connection();

@@ -3,6 +3,7 @@
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
 #include "crash_capture.h"
 #include "pipe_server.h"
+#include "reader_binding.h"
 #include "wo208.h"
 #include "wo216.h"
 #include "wo209.h"
@@ -789,6 +790,14 @@ void rp_note_ranged(const uint8_t* body, size_t len, const p6render::Stamp& stam
         rpmeasure::note_action(std::string_view(reinterpret_cast<const char*>(body + 2), body[1]), stamp.readTick);
 }
 
+// Only binding-sensitive operations consult the first-byte witness.
+uint64_t reader_binding_limit(uint8_t type, uint8_t op, const p6render::Stamp& stamp) {
+    if (!(type == kWo143 && (op == 4 || op == 8)) && !(type == kWo163 && op == 133)) return 0;
+    return stamp.connection == observation_connection() &&
+           stamp.generation == wo216::lifecycle_generation() && stamp.life == p4::life_edge_tick()
+        ? stamp.bindingLimit : 0;
+}
+
 // One generic request, here on the main thread: the reply frame's body into rb (the exact bytes the single path sends, seq 0).
 size_t w218_run_sub(uint8_t type, const uint8_t* body, size_t len, uint8_t* rb, size_t cap, bool* faulted, uint64_t calendarEpoch,const p6render::Stamp& renderStamp, uint64_t loadStamp) {
     *faulted = false;
@@ -809,6 +818,7 @@ size_t w218_run_sub(uint8_t type, const uint8_t* body, size_t len, uint8_t* rb, 
     uint8_t reason = 5;
     size_t n = 0;
     const size_t pcap = cap - 4;
+    const readerbinding::Scope bindingScope(reader_binding_limit(type, op, renderStamp));
     const bool ok = fault::guarded(g_siteBatchSub, [&] {
         switch (type) {
             case kWo131: reason = kcdmp::wo131::handle(body, len, rb + 4, pcap < 256 ? pcap : 256, &n); break;
@@ -1295,7 +1305,8 @@ bool ingest(ReaderContext& input, const uint8_t* bytes, size_t n) {
     },[](pipecontrol::Frame& f){
         f.loadStamp = loadsequence::stamp();
         f.readerTick=GetTickCount64();f.readerGeneration=wo216::lifecycle_generation();f.readerLife=p4::life_edge_tick();f.readerGameplay=wo216::lifecycle_gameplay();
-        if (f.type == kAvatarEvent) f.avatarBindingLimit = wo215::binding_watermark();
+        if (f.type == kAvatarEvent || f.type == kWo143 || f.type == kWo163 || f.type == wo218rules::kBatch)
+            f.avatarBindingLimit = wo215::binding_watermark();
         if (f.type == kNpcSamples || f.type == pipecontrol::kEdge) {
             f.readerQpc = edge_qpc();
             f.readerObservation = wo216::lifecycle_observation_stamp();
@@ -1580,7 +1591,8 @@ void dispatch_frame(HANDLE h, uint64_t generation, const pipecontrol::Frame& inc
         BYTE empty = 0; const BYTE* body = len ? incoming.body.data() : &empty;
         const uint8_t seq = incoming.sequence;
         crash::note_pipe(type, len ? body[0] : 0, len);
-        const p6render::Stamp renderStamp{incoming.readerGeneration,incoming.readerLife,incoming.readerTick,incoming.readerGameplay};
+        const p6render::Stamp renderStamp{incoming.readerGeneration,incoming.readerLife,incoming.readerTick,incoming.readerGameplay,
+                                          incoming.avatarBindingLimit,generation + 1};
         if (type == wo218rules::kBatch) { w218_on_batch(h, body, len, renderStamp, incoming.loadStamp); return; }
         t_loadStamp = incoming.loadStamp;
         t_loadAccess = load_access(type, body, len);
@@ -2515,6 +2527,7 @@ void dispatch_frame(HANDLE h, uint64_t generation, const pipecontrol::Frame& inc
                 bool faulted = false;
                 const bool ran = run_sync_bounded<R>(
                     [copy,renderStamp](R& out) {
+                        const readerbinding::Scope bindingScope(reader_binding_limit(kWo143, copy.empty() ? 0 : copy[0], renderStamp));
                         out.op = copy.empty() ? 0 : copy[0];
                         if(!p6render::invoke(copy.data(),copy.size(),renderStamp,GetTickCount64(),wo216::lifecycle_generation(),p4::life_edge_tick(),wo216::lifecycle_gameplay(),[&]{out.reason=kcdmp::wo143::handle(copy.data(),copy.size(),out.buf,sizeof(out.buf),&out.n);})){out.reason=wo143::kRFailed;out.n=0;}
                         rp_note_ranged(copy.data(), copy.size(), renderStamp, out.reason, out.buf, out.n);
@@ -2602,8 +2615,9 @@ void dispatch_frame(HANDLE h, uint64_t generation, const pipecontrol::Frame& inc
                 R r{};
                 bool faulted = false;
                 const bool ran = run_sync_bounded<R>(
-                    [copy](R& out) {
+                    [copy,renderStamp](R& out) {
                         out.op = copy.empty() ? 0 : copy[0];
+                        const readerbinding::Scope bindingScope(reader_binding_limit(kWo163, out.op, renderStamp));
                         out.reason = kcdmp::wo163::handle(copy.data(), copy.size(), out.buf, sizeof(out.buf), &out.n);
                     }, "Wo163", r, &faulted);
                 if (!ran) { r.reason = faulted ? kReasonTaskFaulted : kcdmp::wo163::kRFailed; r.n = 0; r.op = len ? body[0] : 0; }

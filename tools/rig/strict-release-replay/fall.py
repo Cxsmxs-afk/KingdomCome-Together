@@ -3,12 +3,14 @@ from pathlib import Path
 import os
 import subprocess
 import tempfile
+from reader_probe import header
 
 native = Path(__file__).resolve().parents[3] / 'native/KCDMP'
 src = (native / 'wo208.cpp').read_text()
 row = src[src.index('struct CopyState {'):src.index('// ---- A.2 the owner:')]
 dispatch = src[src.index('        bool kdHeld = false;'):src.index('        if (kdHeld)')]
 code = r"""
+#include "reader_probe.h"
 #include <atomic>
 #include <vector>
 #include <unordered_map>
@@ -16,6 +18,7 @@ code = r"""
 #include <string>
 #include <cstdio>
 constexpr size_t kWireScope=32;
+namespace readerbinding=kcdmp::readerbinding;
 namespace wo163 {enum {kROk,kRBadRequest};}
 namespace wo210rules {constexpr int kCmDown=1;}
 struct Body { const char* name; } a{"npc"}, b{"npc"};
@@ -42,16 +45,21 @@ void tick(){
 }
 int main(){
     bool all=true;
-    for(int n=0;n<5;++n){
+    for(int n=0;n<9;++n){
         current=&a;binding=n==2?0:10;connection=1;calls=0;seen=0;
-        uint8_t packet[]={133,1,42,0,0,0,1,0}, out=0; size_t len=0;
-        if(op_stream_in(packet,sizeof packet,&out,1,&len)!=wo163::kROk || out!=1) return 2;
+        if(n==8){current=&b;++binding;}
+        auto frame=readerprobe::read(0x2b,{133,1,42,0,0,0,1,0},binding,n==7);
+        if(n==5 || n==7){current=&b;++binding;}
+        if(n==6)++readerprobe::life;
+        readerbinding::Scope scoped(readerprobe::limit(frame));
+        uint8_t out=0; size_t len=0;
+        if(op_stream_in(frame.body.data(),frame.body.size(),&out,1,&len)!=wo163::kROk || out!=1) return 2;
         if(n==1){current=&b;binding=11;}
         if(n==2) binding=10;
         if(n==3) ++connection;
         if(n==4) ++binding;
         tick();
-        bool pass=n==0 ? calls==1 && seen==10 : calls==0;
+        bool pass=n==0 ? calls==1 && seen==10 : n==8 ? calls==1 && seen==11 : calls==0;
         std::printf("case=%d dispatch=%d token=%llu pass=%d\\n",n,calls,(unsigned long long)seen,pass);
         all &= pass;
     }
@@ -60,5 +68,5 @@ int main(){
 """
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / 'fall'
-    subprocess.run([os.environ.get('CXX','c++'), '-std=c++17', '-x','c++','-','-o',str(exe)],input=code,text=True,check=True)
+    subprocess.run([os.environ.get('CXX','c++'), '-std=c++17', '-I',str(native),'-I',str(Path(__file__).parent),'-x','c++','-','-o',str(exe)],input=code.replace('#include "reader_probe.h"',header(native)),text=True,check=True)
     raise SystemExit(subprocess.run([exe]).returncode)
