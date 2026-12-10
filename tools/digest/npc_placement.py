@@ -100,13 +100,13 @@ def verify(layer, pak, name):
     return guid
 
 
-def compare_host(log, lines, name, guid, stage):
+def compare_host(log, lines, name, guid, stage, batch_lines=None):
     if not 0 < lines[0] < lines[1]:
         raise Invalid("invalid-line-order")
     generations = []
     launch = None
     with log.open(encoding="utf-8-sig", errors="replace") as stream:
-        for number in lines:
+        for index, number in enumerate(lines):
             stream.seek(0)
             row, error = scan_native(stream, stage, name, number, include_launch=True)
             if error:
@@ -131,10 +131,23 @@ def compare_host(log, lines, name, guid, stage):
             rendered = f"{raw[8:]}-{raw[4:8]}-{raw[:4]}".lower()
             if rendered != row["body_guid_str"].lower() or rendered != guid.lower():
                 raise Invalid("placement-mismatch")
+            if batch_lines:
+                stream.seek(0)
+                batch, error = scan_native(stream, "batch-row", name, batch_lines[index], include_launch=True)
+                if error:
+                    raise Invalid(error)
+                keys = ("launch_line", "build", "eid", "body_guid", "body_guid_str",
+                        "local_control_stamp", "load_gen", "by_guid_ok")
+                if (not batch["armed"] or not re.fullmatch(r"0x[1-9A-Fa-f][0-9A-Fa-f]{0,7}", row["eid"])
+                        or any(row[key] != batch[key] for key in keys)):
+                    raise Invalid("batch-probe-scope-mismatch")
             generations.append(generation)
     if generations[1] <= generations[0]:
         raise Invalid("no-new-generation")
-    return {"relation": "equal", "lines": lines, "load_generations": generations}
+    result = {"relation": "equal", "lines": lines, "load_generations": generations}
+    if batch_lines:
+        result["batch_lines"] = batch_lines
+    return result
 
 
 def main():
@@ -145,7 +158,11 @@ def main():
     parser.add_argument("--host-log", type=Path, help="completed native host log for a solo reload comparison")
     parser.add_argument("--host-lines", type=int, nargs=2, metavar=("BEFORE", "AFTER"))
     parser.add_argument("--host-probe", action="store_true", help="select explicit solo probe rows instead of batch rows")
+    parser.add_argument("--batch-lines", type=int, nargs=2, metavar=("BEFORE", "AFTER"),
+                        help="corroborate each explicit host probe with an independently packed row in the same local scope")
     args = parser.parse_args()
+    if args.batch_lines and (not args.host_probe or not 0 < args.batch_lines[0] < args.batch_lines[1]):
+        parser.error("--batch-lines requires --host-probe and increasing positive line numbers")
     if args.host_probe and args.host_log is None:
         parser.error("--host-probe requires --host-log")
     if (args.host_log is None) != (args.host_lines is None):
@@ -156,7 +173,7 @@ def main():
         if args.host_log is not None:
             result["scope"] = "solo-host-body-observation"
             result["host_observation"] = compare_host(args.host_log, args.host_lines, args.name, result["entity_guid"],
-                                                      "host-probe" if args.host_probe else "batch-row")
+                                                      "host-probe" if args.host_probe else "batch-row", args.batch_lines)
     except Invalid as error:
         result["reason"] = str(error)
     except (OSError, ET.ParseError, LookupError, zipfile.BadZipFile, RuntimeError, EOFError, zlib.error):

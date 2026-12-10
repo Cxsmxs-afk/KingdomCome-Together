@@ -77,3 +77,14 @@ class PlacementCliTests(unittest.TestCase):
             probe = subprocess.run(args + ["--host-probe"], capture_output=True)
             self.assertEqual(probe.returncode, 0)
             self.assertEqual(json.loads(probe.stdout)["live_binding"], "unverified")
+            # Native batch rows must independently report the same local body in each load.
+            batch1, batch2 = first.splitlines()[-1], next_row.strip()
+            for changed, matches in [(batch2, True), (batch2.replace("eid=0xE", "eid=0xF"), False),
+                                     (batch2.replace("stamp=12884901891", "stamp=12884901895"), False),
+                                     (batch2.replace("by_guid_ok=1", "by_guid_ok=missing"), False)]:
+                native.write_text(first.replace("batch-row", "host-probe") + batch1 + "\n"
+                                  + next_row.rstrip().replace("batch-row", "host-probe") + "\n" + changed + "\n")
+                paired = subprocess.run(args[:-1] + ["5", "--host-probe", "--batch-lines", "4", "6"], capture_output=True)
+                self.assertEqual(paired.returncode, 0 if matches else 1, paired.stdout)
+                if matches:
+                    self.assertEqual(json.loads(paired.stdout)["host_observation"]["batch_lines"], [4, 6])
