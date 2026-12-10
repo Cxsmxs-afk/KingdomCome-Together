@@ -29,7 +29,12 @@
 
 namespace kcdmp::wo173 {
 
+// Local result metadata only. Neither field is part of the pipe response.
+constexpr uint64_t kReceiptTag = uint64_t{1} << 63; // test result domain, disjoint from 32-bit hold keys
+struct HitAssociation { uint64_t request{}, receipt{}; };
 #ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+uint8_t handle_test_result(uint8_t op, const uint8_t* body, size_t len, uint8_t* out,
+                           size_t cap, size_t* outLen, HitAssociation& association);
 bool apply_test_receipt(uint64_t id); // local Main-thread test entry; no pipe registration
 #endif
 

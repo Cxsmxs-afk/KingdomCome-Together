@@ -20,6 +20,8 @@ parts = {
     "@POSE@": section(kd,"bool request_finish_pose(", "// The handler"),
     "@APPLY@": section(kd,"bool apply_test_receipt(", "#endif").replace("loadsequence::","fixtureload::"),
     "@ENTRY@": section(hit,"bool apply_test_receipt(", "#endif"),
+    "@ASSOCIATION@": section((native/"wo173.h").read_text(),"constexpr uint64_t kReceiptTag", "#ifdef"),
+    "@POLL@": section(hit,"            if (len != 5 || cap < 34)", "        }\n        case kOpStatus").replace("loadsequence::","fixtureload::"),
     "@READER@": header(native),
     "@EARLY@": section(hit,"    if (queued &&", "    void* vsoul"),
     "@SUBJECT@": section(hit,"static directreceipt::Subject direct_subject", "struct Held").replace("loadsequence::","fixtureload::"),
@@ -27,7 +29,7 @@ parts = {
     "@BINDING@": section((native / "npc_drive.cpp").read_text(), "uint64_t activity_binding(", "bool is_bound_eid(").replace("loadsequence::","fixtureload::"),
     "@HOLD@": section(hit, "    if (mayHold && held", "    p.atkType"),
     "@ENGINE@": section(hit, "    wo165::Result rr{};", "    hits::AttribResult"),
-    "@HELD_ENTRY@": section(hit, "            bool held = false;", "            std::memset(out, 0, 33);"),
+    "@HELD_ENTRY@": section(hit, "            bool held = false;", "        }\n        case wo178::kOpHeldResult"),
     "@DRAIN@": section(hit, "void tick_held(double now)", "void tick()"),
     "@INPUT@": section(processor, "    build_hit_in(hitIn,", "    res.seq ="),
     "@CALL@": section(processor, "        ok = call_process(", "        if (stSet)"),
@@ -35,8 +37,8 @@ parts = {
 }
 # Prototype-only adaptation: preserve the admission subject on each queued request.
 # Keep dispatch, engine selection, and result classification from the checkout.
-parts["@HELD_ENTRY@"] = parts["@HELD_ENTRY@"].replace("&admission, nullptr)", "&admission, nullptr, origin)").replace("g_held.push_back(h);", "h.fixtureOrigin = origin; g_held.push_back(h);")
-parts["@DRAIN@"] = parts["@DRAIN@"].replace("&it->origin : nullptr)", "&it->origin : nullptr, it->fixtureOrigin)")
+parts["@HELD_ENTRY@"] = parts["@HELD_ENTRY@"].replace("&admission, nullptr, association)", "&admission, nullptr, association, origin)").replace("g_held.push_back(h);", "h.fixtureOrigin = origin; g_held.push_back(h);")
+parts["@DRAIN@"] = parts["@DRAIN@"].replace("&it->origin : nullptr, association)", "&it->origin : nullptr, association, it->fixtureOrigin)")
 parts["@ENGINE@"] = parts["@ENGINE@"].replace("rr = wo165::replay(rq);", "rq.origin = origin; rr = wo165::replay(rq);")
 code = (here/"replay.cpp.in").read_text()
 for tag, value in parts.items():

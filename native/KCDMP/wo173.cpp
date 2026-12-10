@@ -169,9 +169,19 @@ static directreceipt::Subject direct_subject(const char* name, uint32_t expected
     if (s.entity) s.wuid = actions::entity_wuid(s.entity);
     return s;
 }
-struct Held { directreceipt::Subject origin{}; std::vector<uint8_t> body; double t0 = 0; uint32_t id = 0; uint32_t avatarEid = 0; };
+struct DoneRow {
+    uint8_t bytes[33]{};
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+    HitAssociation association{};
+#endif
+};
+struct Held {
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+    HitAssociation association{};
+#endif
+    directreceipt::Subject origin{}; std::vector<uint8_t> body; double t0 = 0; uint32_t id = 0; uint32_t avatarEid = 0; };
 std::vector<Held> g_held;
-std::unordered_map<uint32_t, std::vector<uint8_t>> g_heldDone;   // id -> op 18's 33-byte answer
+std::unordered_map<uint32_t, DoneRow> g_heldDone;   // id -> op 18's 33-byte answer
 uint32_t g_heldSeq = 0;
 std::atomic<uint32_t> c_held{0}, c_heldEngine{0}, c_heldRaw{0}, c_heldOther{0}, c_floorStopped{0}, c_medianCapped{0};
 std::atomic<uint32_t> c_corrRetired{0}, c_noValues{0};   // WO-210 C.4
@@ -354,7 +364,7 @@ void finish(Pending& p, bool measured, float eHp, float eSt) {
 
 // mayHold: WO-178 C4 (1) -- a blow whose only missing precondition is the figure's strike window is not applied: *held says so and the
 // caller keeps it (tick runs it again with mayHold false once the window opens or kHoldS runs out). heldS: how long it waited (-1 none).
-uint8_t do_real_hit(const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t* outLen, bool mayHold, bool* held, double heldS, directreceipt::Subject* admission, const directreceipt::Subject* queued) {
+uint8_t do_real_hit(const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t* outLen, bool mayHold, bool* held, double heldS, directreceipt::Subject* admission, const directreceipt::Subject* queued, HitAssociation* association) {
     if (held) *held = false;
     // [op][type][zone][hand][strength:f32][rflags][attributed body]
     if (len < 9 + 30 || cap < 33) return wo163::kRBadRequest;
@@ -424,8 +434,13 @@ uint8_t do_real_hit(const uint8_t* body, size_t len, uint8_t* out, size_t cap, s
         if (queued && !queued->matches(direct_subject(name.c_str(), veid))) return wo163::kRFailed;
         rq.observeContact = directOrigin.valid();
         rr = wo165::replay(rq);
-        if (rq.observeContact && rr.contactWuid && rr.reason == wo165::kOk)
-            directSlot.issue(directOrigin, direct_subject(name.c_str(), veid), rr.contactEntity, rr.contactWuid, GetTickCount64());
+        if (rq.observeContact && rr.contactWuid && rr.reason == wo165::kOk &&
+            directSlot.issue(directOrigin, direct_subject(name.c_str(), veid), rr.contactEntity, rr.contactWuid, GetTickCount64())) {
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+            if (association && association->request && directSlot.id < kReceiptTag)
+                association->receipt = kReceiptTag | directSlot.id;
+#endif
+        }
         if (rr.reason != wo165::kOk) {
             fb = Fallback::Replay;
             static unsigned s_said = 0;
@@ -628,13 +643,22 @@ void tick_held(double now) {
         if (!open && waited < kcdmp::wo178rules::kHoldS) { ++it; continue; }
         uint8_t res[33]{};
         size_t rl = 0;
-        const uint8_t r = do_real_hit(it->body.data(), it->body.size(), res, sizeof res, &rl, false, nullptr, waited, nullptr, it->origin.valid() ? &it->origin : nullptr);
+        HitAssociation* association = nullptr;
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+        association = &it->association;
+#endif
+        const uint8_t r = do_real_hit(it->body.data(), it->body.size(), res, sizeof res, &rl, false, nullptr, waited, nullptr, it->origin.valid() ? &it->origin : nullptr, association);
         if (r != wo163::kROk || rl != 33) { c_heldOther.fetch_add(1); std::memset(res, 0, sizeof res); }
         else (res[0] == 1 ? c_heldEngine : res[0] == 2 ? c_heldRaw : c_heldOther).fetch_add(1);
         logf("WO178-HOLD id=%u waited_ms=%.0f window=%s result=%s", it->id, waited * 1000.0, open ? "opened" : "timed-out",
              r != wo163::kROk ? "bad-request" : res[0] == 1 ? "engine" : res[0] == 2 ? "raw" : "none");
         if (g_heldDone.size() > 256) g_heldDone.clear();
-        g_heldDone[it->id] = std::vector<uint8_t>(res, res + 33);
+        auto& done = g_heldDone[it->id];
+        std::memcpy(done.bytes, res, sizeof done.bytes);
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+        done.association = it->association;
+        if (r != wo163::kROk || rl != sizeof res) done.association.receipt = 0;
+#endif
         it = g_held.erase(it);
     }
 }
@@ -667,7 +691,7 @@ void tick() {
     }
 }
 
-uint8_t handle(uint8_t op, const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t* outLen) {
+static uint8_t handle_result(uint8_t op, const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t* outLen, HitAssociation* association) {
     *outLen = 0;
     switch (op) {
         case kOpRealHit: {
@@ -675,11 +699,20 @@ uint8_t handle(uint8_t op, const uint8_t* body, size_t len, uint8_t* out, size_t
             // hold, no_raw_blows fallback, or legacy retry after uncertain IO.
             if(len>=9&&(body[8]&0x80)!=0)return p6::measured_apply(body,len,out,cap,outLen);
             bool held = false;
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+            static uint64_t lastRequest = 0;
+            if (association && lastRequest != UINT64_MAX) association->request = ++lastRequest;
+#endif
             directreceipt::Subject admission{};
-            const uint8_t r = do_real_hit(body, len, out, cap, outLen, true, &held, -1.0, &admission, nullptr);
+            const uint8_t r = do_real_hit(body, len, out, cap, outLen, true, &held, -1.0, &admission, nullptr, association);
             if (r != wo163::kROk || !held) return r;
             // WO-178 C4 (1): applied = 4 (held) and the hold's id in the seq field; op 28 answers once tick has run it
             Held h{};
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+            if ((association && g_held.size() >= 256) || (observe_direct() && g_heldSeq == UINT32_MAX))
+                return wo163::kRFailed;
+            if (association) h.association = *association;
+#endif
             h.origin = admission;
             h.body.assign(body, body + len);
             h.t0 = now_s();
@@ -703,7 +736,20 @@ uint8_t handle(uint8_t op, const uint8_t* body, size_t len, uint8_t* out, size_t
             for (const auto& h : g_held) if (h.id == id) { pending = true; break; }
             std::memset(out, 0, 34);
             out[0] = d != g_heldDone.end() ? 2 : pending ? 1 : 0;
-            if (d != g_heldDone.end()) { std::memcpy(out + 1, d->second.data(), 33); g_heldDone.erase(d); }
+            if (d != g_heldDone.end()) {
+                std::memcpy(out + 1, d->second.bytes, sizeof d->second.bytes);
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+                if (association) {
+                    *association = d->second.association;
+                    const auto& scope = directSlot.subject;
+                    if (!(association->receipt & kReceiptTag) || !directSlot.current(association->receipt ^ kReceiptTag, GetTickCount64(), scope) ||
+                        scope.connection != pipe::observation_connection() || scope.load != loadsequence::stamp() ||
+                        scope.lifecycle != wo216::lifecycle_observation_stamp() || scope.lifeRevision != p4::life_revision())
+                        association->receipt = 0;
+                }
+#endif
+                g_heldDone.erase(d);
+            }
             *outLen = 34;
             return wo163::kROk;
         }
@@ -773,4 +819,19 @@ int status_text(char* out, int n) {
         c_corrRetired.load(), c_noValues.load());
 }
 
+uint8_t handle(uint8_t op, const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t* outLen) {
+    return handle_result(op, body, len, out, cap, outLen, nullptr);
+}
+#ifdef KCDMP_TEST_BOUND_RECEIPT_APPLY
+uint8_t handle_test_result(uint8_t op, const uint8_t* body, size_t len, uint8_t* out, size_t cap,
+                           size_t* outLen, HitAssociation& association) {
+    association = {};
+    if (!observe_direct() || main_thread::main_thread_id() != GetCurrentThreadId()) return wo163::kRFailed;
+    if (!body || !len || body[0] != op || (op != kOpRealHit && op != wo178::kOpHeldResult))
+        return wo163::kRBadRequest;
+    const auto result = handle_result(op, body, len, out, cap, outLen, &association);
+    if (result != wo163::kROk) association = {};
+    return result;
+}
+#endif
 }   // namespace kcdmp::wo173

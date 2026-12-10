@@ -54,6 +54,7 @@ namespace fixtureload {enum class Access{Live};bool allows(uint64_t stamp,Access
 namespace wo216 {uint64_t lifecycle_observation_stamp(){return current.life*2+1;}}
 namespace pipe {uint64_t observation_connection(){return current.connection;}}
 namespace p4 {uint64_t revision=1;uint64_t life_revision(){return revision;} uint64_t edge=0;uint64_t life_edge_tick(){return edge;}}
+@ASSOCIATION@
 @SUBJECT@
 namespace kcdmp::holders {
 Table table;
@@ -97,7 +98,7 @@ bool consume(uint64_t id) {
     if(!supported || nowTick>=ticket.deadline || !ticket.subject.matches(capture("same")))return false;
     ++writes; return true;
 }
-namespace wo163 {constexpr int kROk=0,kRFailed=5;}
+namespace wo163 {constexpr int kROk=0,kRFailed=5,kRBadRequest=1;}
 namespace wo178 {bool hold_on(){return true;}}
 namespace wo166 {bool striking_recently(unsigned){return window;}}
 namespace kcdmp::wo178rules {constexpr double kHoldS=1;bool should_hold(bool on,bool,double){return on;}}
@@ -137,12 +138,12 @@ Result replay(const Request& rq){
     }
     return res;
 }}
-struct Held {std::vector<uint8_t> body;double t0;uint32_t id,avatarEid; directreceipt::Subject origin; Subject fixtureOrigin;};
+struct Held {HitAssociation association{};std::vector<uint8_t> body;double t0;uint32_t id,avatarEid; directreceipt::Subject origin; Subject fixtureOrigin;};
 std::vector<Held> g_held;
-std::map<uint32_t,std::vector<uint8_t>> g_heldDone;
+std::map<uint32_t,DoneRow> g_heldDone;
 std::atomic<unsigned> c_held{},c_heldEngine{},c_heldRaw{},c_heldOther{};
 uint32_t g_heldSeq=0;
-uint8_t do_real_hit(const uint8_t*,size_t,uint8_t* out,size_t,size_t* outLen,bool mayHold,bool* held,double heldS,directreceipt::Subject* admission,const directreceipt::Subject* queued,const Subject& origin){
+uint8_t do_real_hit(const uint8_t*,size_t,uint8_t* out,size_t,size_t* outLen,bool mayHold,bool* held,double heldS,directreceipt::Subject* admission,const directreceipt::Subject* queued,HitAssociation* association,const Subject& origin){
     auto fb=window?Fallback::None:Fallback::NoSwingWindow;
     const uint32_t avatarEid=1,veid=current.eid;
     const int f=0;bool strikeForCall=false;std::string name="same";
@@ -151,7 +152,7 @@ uint8_t do_real_hit(const uint8_t*,size_t,uint8_t* out,size_t,size_t* outLen,boo
     @ENGINE@
     out[0]=fb==Fallback::None;*outLen=33;return wo163::kROk;
 }
-int submit(const Subject& origin){
+int submit(const Subject& origin,HitAssociation* association=nullptr){
     uint8_t packet[40]{},result[33]{};packet[34]=1;
     auto* body=packet;size_t len=sizeof packet,cap=sizeof result,written=0;
     auto* out=result;auto* outLen=&written;
@@ -159,6 +160,11 @@ int submit(const Subject& origin){
     return wo163::kROk;
 }
 @DRAIN@
+int poll(uint32_t key,HitAssociation* association,uint8_t (&out)[34],size_t* outLen){
+    uint8_t body[5]{28};std::memcpy(body+1,&key,4);
+    size_t len=5,cap=34;
+    @POLL@
+}
 int main(){
     unsigned tests=0;
     for(int deferred=0;deferred<=1;++deferred)for(int n=0;n<15;++n){
@@ -293,6 +299,35 @@ int main(){
         if(i==9)g_bound.at("same").pendingDrop=1;
         if(i==11)nowTick+=2000;
         if(apply_test_receipt(id)!=(i==0) || apply_test_receipt(id) || poseWrites!=unsigned(i==0))return 21;
+        ++tests;
+    }
+    for(int mode=0;mode<5;++mode){
+        current={42,&a,&actorA,10,100,1,0,1};g_bound["same"]={false,0,&a,100,1,42,10};
+        supported=seen=returned=completeRecord=true;changeDuringCall=wrongRecordWuid=blocked=false;
+        nowTick=100;window=false;
+        auto frame=readerprobe::read(readerprobe::kWo163,{18},10);
+        readerbinding::Scope reader(readerprobe::limit(frame),{1,1,1});
+        HitAssociation aRow{},bRow{},direct{},result{};
+        submit(capture("same"),&aRow);auto aKey=g_heldSeq;
+        submit(capture("same"),&bRow);auto bKey=g_heldSeq;
+        if(!aRow.request || aRow.request==bRow.request || aRow.receipt || bRow.receipt)return 25;
+        window=true;submit(capture("same"),&direct);
+        if(!direct.receipt || direct.receipt==aKey || direct.request==bRow.request)return 26;
+        tick_held(.5);
+        auto expected=g_heldDone.at(bKey).association.receipt;
+        if(g_heldDone.at(aKey).association.receipt!=direct.receipt+1 || expected!=direct.receipt+2 ||
+            expected!=(kReceiptTag | directSlot.id))return 27;
+        if(mode==1)++current.connection;
+        if(mode==2)++current.load;
+        if(mode==3)nowTick+=2000;
+        if(mode==4)submit(capture("same"),&direct);
+        uint8_t payload[34]{};size_t size=0;
+        poll(aKey,&result,payload,&size);
+        if(size!=34 || payload[0]!=2 || result.request!=aRow.request || result.receipt)return 28;
+        poll(bKey,&result,payload,&size);
+        if(size!=34 || payload[0]!=2 || result.request!=bRow.request || result.receipt!=(mode==0?expected:0))return 29;
+        result={};poll(bKey,&result,payload,&size);
+        if(payload[0] || result.receipt || result.request)return 30;
         ++tests;
     }
     std::printf("WO173 receipt prototype: %u cases passed\n",tests);
