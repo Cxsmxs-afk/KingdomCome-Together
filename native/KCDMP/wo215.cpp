@@ -1647,6 +1647,13 @@ Rp replay_frame(Route& r, const RouteIn& in, const float body[3], int& used) {
 static std::atomic<uint64_t> g_bindingWatermark{0};
 uint64_t binding_watermark() { return g_bindingWatermark.load(); }
 
+uint64_t try_observe_binding(uint32_t eid) {
+    std::unique_lock<std::mutex> lock(g_ordMu, std::try_to_lock);
+    if (!lock) return 0;
+    const auto slot = g_routeBindings.find(eid);
+    return slot == g_routeBindings.end() ? 0 : slot->second.generation;
+}
+
 uint64_t published_binding(uint32_t eid) {
     std::lock_guard<std::mutex> lock(g_ordMu);
     const auto slot = g_routeBindings.find(eid);

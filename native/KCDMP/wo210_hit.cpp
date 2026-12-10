@@ -3,6 +3,8 @@
 // content belong to Warhorse Studios and PLAION. Unofficial, free, not affiliated with or endorsed by them.
 // WO-210 E.2: the local player's blow on a copy, filtered the engine's way (wo210_hit.h).
 #include "wo210_hit.h"
+#include "wo215.h"
+#include "main_thread.h"
 #include "wo210.h"
 #include "wo210_rules.h"
 #include "wo210_kd.h"
@@ -19,6 +21,8 @@
 #include "log.h"
 #include "motion.h"
 #include "npc_drive.h"
+#include "npcprov.h"
+#include "pipe_server.h"
 #include "rttr_abi.h"
 #include "script_context.h"
 #include <windows.h>
@@ -95,7 +99,9 @@ bool listed(uint32_t eid) {
 }
 
 // ---- the gate's queue to the main tick ------------------------------------------------------------------------------------------
+std::atomic<bool> g_contactTrace{false};
 struct Blow {
+    ContactObservation contact;
     uint32_t eid = 0;
     int32_t type = -1;
     float strength = 0;
@@ -167,14 +173,19 @@ bool gate(void* rpg, void* result, void* hitIn, void* flags) {
         switch_off("the attacker actor's scope");
         return true;   // nothing ran: filtered all the same
     }
-    hits::dry_run_begin();   // the hit hook runs the engine's own call and nothing of ours (no "hit by the player" mark: the report is ours)
+    Blow b{};
+    if (g_contactTrace.load(std::memory_order_relaxed)) {
+        b.contact.binding = wo215::try_observe_binding(veid);
+        b.contact.load = loadsequence::stamp();
+        b.contact.connection = pipe::observation_connection();
+    }
+    hits::dry_run_begin(b.contact.connection ? &b.contact : nullptr);   // the hit hook runs the engine's own call and nothing of ours (no "hit by the player" mark: the report is ours)
     const bool ran = fault::guarded(g_siteCore, [&] { reinterpret_cast<CoreFn>(g_rph.core)(rpg, result, &str, &intentional, hitIn, 0, type, flags); });
     hits::dry_run_end();
     fault::guarded(g_siteUnscope, [&] { reinterpret_cast<UnscopeFn>(g_rph.scopeDtor)(scope); });
     if (!ran) { c_dryFaults.fetch_add(1); switch_off("the hit core's dry run"); return true; }
     // RPGProcessHit's epilogue: one target per swing (the strength after the intended target is 0)
     if (!skip) fault::guarded(g_siteSetter, [&] { reinterpret_cast<SetF>(g_rph.setter)(static_cast<uint8_t*>(model) + g_rph.strOff, intentional ? 0.0f : str); });
-    Blow b{};
     b.eid = veid; b.type = type; b.strength = strength; b.intentional = intentional; b.skipFilter = skip;
     if (g_fxArmed.load(std::memory_order_acquire) && wo210::fix_on(kFixHitFx) &&
         fault::guarded(g_siteRead, [&] { std::memcpy(b.fx, result, kResultBytes); })) {
@@ -282,15 +293,18 @@ void install() {
     if (!inlinehook::install_gate4(g_rphFn, hookpro::kRpgProcessHit, sizeof hookpro::kRpgProcessHit, &gate, &why)) {
         g_why = "the patch was refused"; logf("WO210-HITLOCAL not armed: %s (%s)", g_why, why ? why : "?"); return;
     }
+    char contactFlag[2]{};
+    g_contactTrace.store(GetEnvironmentVariableA("KCDMP_TEST_NPCPROV_CONTACT", contactFlag, sizeof contactFlag) == 1 &&
+        contactFlag[0] == '1' && npcprov::selected().count != 0);
     g_armed.store(true);
     g_why = "armed";
     char a[96], c[96];
     anchor::describe(g_rphFn, a, sizeof a);
     anchor::describe(reinterpret_cast<const void*>(s.core), c, sizeof c);
     logf("WO210-HITLOCAL armed: RPGProcessHit=%s gated (label + prologue), core=%s (%d engine dry runs of %d calls), model +0x%X, type +0x%X, "
-         "strength +0x%X, victim id hit-in +0x%X -> +0x%X, repeat timeout tuning +0x%X; impact: %s (reactions at actor +0x%X, OnHit tests flags +0x%X)",
+         "strength +0x%X, victim id hit-in +0x%X -> +0x%X, repeat timeout tuning +0x%X; impact: %s (reactions at actor +0x%X, OnHit tests flags +0x%X)%s",
          a, c, dry, all, s.modelOff, s.typeOff, s.strOff, s.detOff, s.vidOff, s.timeoutOff, fx ? "OnHit by the actor's own hit event" : g_fxInstallWhy,
-         g_hdrOff, g_onHitFlagsOff);
+         g_hdrOff, g_onHitFlagsOff, g_contactTrace.load() ? " contact_probe=armed" : "");
 }
 
 // ---- main tick ---------------------------------------------------------------------------------------------------------------------
@@ -376,6 +390,27 @@ void deliver(const Blow& b) {
             logf("WO210-HITLOCAL impact switched OFF for this session: OnHit faulted -- filtered blows play nothing on the copy");
         } else fx = "played";
         (std::strcmp(fx, "played") == 0 ? c_fx : c_fxSkipped).fetch_add(1);
+    }
+    if (b.contact.connection && main_thread::main_thread_id() == GetCurrentThreadId()) {
+        // A delivery-time name only selects log output. It cannot identify the hit victim.
+        const auto& selection = npcprov::selected();
+        const int slot = selection.index(name_of(b.eid));
+        static unsigned observations[4]{}; // Main thread, at most eight per selected name/process
+        if (slot >= 0 && observations[slot] < 8) {
+            ++observations[slot];
+            const uint64_t stamp = loadsequence::stamp();
+            const auto deliveryBinding = wo215::try_observe_binding(b.eid);
+            const bool comparable = loadsequence::gate(stamp) == loadsequence::Gate::Play && loadsequence::generation_stamp(stamp) &&
+                b.contact.comparable(b.eid, stamp, pipe::observation_connection(), deliveryBinding);
+            char load[32];
+            npcprov::format_load(b.contact.load, load);
+            deferred_log::Scope defer;
+            logf("MP-NPCPROV stage=guest-dry-contact name=%s queued_eid=0x%X record_eid=0x%X "
+                 "record_wuid=%016llx load_gen=%s records=%u capture_binding=%llu delivery_binding=%llu comparable=%u origin=insufficient",
+                 selection.names[slot], b.eid, b.contact.eid, static_cast<unsigned long long>(b.contact.wuid),
+                 load, unsigned(b.contact.records), static_cast<unsigned long long>(b.contact.binding),
+                 static_cast<unsigned long long>(deliveryBinding), unsigned(comparable));
+        }
     }
     // the report: the LocalHit frame with no numbers, by the player, "judge it there"
     void* soul = hits::soul_of_eid(b.eid);
