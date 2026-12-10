@@ -15,6 +15,20 @@ if [ "$label" = ci ]; then
     python3 -B tools/Test-Skills.py
     native_tmp="$(mktemp -d)"
     trap 'rm -rf -- "$native_tmp"' EXIT
+    # Lua 5.1 and its standard libraries exercise the shipped scripts; an incompatible VM fails the gate.
+    lua51="${LUA51:-lua5.1}"
+    if ! command -v "$lua51" >/dev/null; then
+        echo "H07 fixtures require PUC Lua 5.1. Install lua5.1 or set LUA51 to its executable." >&2
+        exit 1
+    fi
+    "$lua51" -e 'assert(_VERSION == "Lua 5.1" and not jit, "PUC Lua 5.1 required")'
+    "$lua51" tools/Test-H07ReleaseFence.lua
+    "$lua51" tools/Test-H07StandInTrace.lua
+    for suite in test_npc_placement.py test_npc_provenance.py; do
+        python3 -B tools/sim/run-required-python.py discover -s tools/digest -p "$suite"
+    done
+    "${CXX:-c++}" -std=c++17 -O2 native/tests/transfer_probe/main.cpp -o "$native_tmp/transfer-probe"
+    "$native_tmp/transfer-probe"
     cat > "$native_tmp/main.cpp" <<'EOF'
 #include <cstdio>
 

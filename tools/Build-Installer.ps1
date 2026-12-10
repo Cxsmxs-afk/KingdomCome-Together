@@ -246,6 +246,10 @@ if (-not $SkipPublish) {
         & python -B (Join-Path $PSScriptRoot "sim\run-required-python.py") discover -s (Join-Path $PSScriptRoot "savegame") -p $suite
         if ($LASTEXITCODE -ne 0) { throw "tools\savegame\$suite FAILED. Not shipping." }
     }
+    foreach ($suite in @("test_npc_placement.py", "test_npc_provenance.py")) {
+        & python -B (Join-Path $PSScriptRoot "sim\run-required-python.py") discover -s (Join-Path $PSScriptRoot "digest") -p $suite
+        if ($LASTEXITCODE -ne 0) { throw "H07 digest suite $suite FAILED. Not shipping." }
+    }
     Write-Host "Save round trip, live part (WO-175 S5) ..."
     & python (Join-Path $PSScriptRoot "Test-WO175SaveRoundTrip.py")
     $rt = $LASTEXITCODE
@@ -273,6 +277,12 @@ if (-not $SkipPublish) {
     $nativeOutput | Write-Host
     if ($nativeExit -ne 0) { throw "native unit tests FAILED. Not shipping." }
     Assert-KcdNativeResults $nativeOutput 12488
+
+    $transferTests = Join-Path $root "native\build\tests\KCDMP_TransferProbeTests.exe"
+    if (-not (Test-Path $transferTests -PathType Leaf)) { throw "Missing transfer probe suite: $transferTests" }
+    Write-Host "Transfer save probe tests ..."
+    & $transferTests
+    if ($LASTEXITCODE -ne 0) { throw "Transfer save probe tests FAILED. Not shipping." }
 
     # WO-157: sign the payload before anything runs it or hashes it (the smoke below runs the signed
     # files; the install manifest further down describes the signed bytes).

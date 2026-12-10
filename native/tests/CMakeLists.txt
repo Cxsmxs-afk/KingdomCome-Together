@@ -27,5 +27,6 @@ add_library(KCDMP_EdgeGame SHARED edge_payload_frame.cpp)
 target_link_libraries(KCDMP_EdgeGame PRIVATE KCDMP_EdgeFramework)
 set_target_properties(KCDMP_EdgeGame PROPERTIES OUTPUT_NAME WHGame)
 
-# Explicit compile-only/engine-free target for the disposable transfer-save diagnostic.
+# Separate engine-free binary, built alongside the native suite for the release gate.
 add_executable(KCDMP_TransferProbeTests EXCLUDE_FROM_ALL transfer_probe/main.cpp)
+add_dependencies(KCDMP_NativeTests KCDMP_TransferProbeTests)
