@@ -413,15 +413,16 @@ void configure(bool enabled) {
     g_enabled = enabled;
 }
 
-void forget(uint32_t eid) {
+void forget(uint32_t eid, uint64_t binding) {
+    if (!binding) return;
     const auto body = g_bodies.find(eid);
-    if (body != g_bodies.end()) {
+    if (body != g_bodies.end() && body->second.binding == binding) {
         forget_pending(eid, body->second, "body-released");
         g_bodies.erase(body);
     }
     for (auto it = g_observing.begin(); it != g_observing.end();) {
         const auto& watched = it->second;
-        if (watched.eid != eid) {
+        if (watched.eid != eid || watched.binding != binding) {
             ++it;
             continue;
         }

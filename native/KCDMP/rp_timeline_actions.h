@@ -31,7 +31,7 @@ HandObservation handle_ranged_hand(const uint8_t* bytes, size_t size, Scope rece
 
 void configure(bool enabled);
 void reset();
-void forget(uint32_t eid);
+void forget(uint32_t eid, uint64_t binding);
 Receipt submit(const uint8_t* bytes, size_t size, Scope received, uint64_t readMs);
 Receipt register_combat(const uint8_t* bytes, size_t size, Scope received);
 Receipt submit_combat(const uint8_t* bytes, size_t size, Scope received, uint64_t readMs);

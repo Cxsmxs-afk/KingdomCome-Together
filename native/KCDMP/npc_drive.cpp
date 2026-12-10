@@ -540,21 +540,24 @@ bool owns_cleanup_target(Puppet& p) {
     return false;
 }
 
+bool retire_local(std::unordered_map<std::string, Puppet>::iterator it) {
+    const auto& body = it->second;
+    if (!bodydrive::can_retire_local(body.eid, body.playoutBinding) ||
+        !wo215::retire_replaced_binding(body.eid, body.playoutBinding)) return false;
+    const auto playout = g_playoutByEid.find(body.eid);
+    if (playout != g_playoutByEid.end() && playout->second.binding == body.playoutBinding)
+        g_playoutByEid.erase(playout);
+    rptimeline::forget(body.eid, body.playoutBinding);
+    rpctrl::forget(body.eid, body.playoutBinding);
+    rpmeasure::forget(body.eid, body.playoutBinding);
+    timelineactions::forget(body.eid, body.playoutBinding);
+    wo210kd::retire_fall(body.eid, body.playoutBinding);
+    g_bound.erase(it);
+    return true;
+}
+
 bool drop(std::unordered_map<std::string, Puppet>::iterator it, uint8_t reason, bool tell) {
-    if (it->second.superseded) {
-        // Bind publication already excluded an active outgoing driver and
-        // superseded its route. An EID-only cleanup here would address B.
-        const auto& body = it->second;
-        if (!holders::forget(body.eid, body.playoutBinding)) return false;
-        const auto playout = g_playoutByEid.find(body.eid);
-        if (playout != g_playoutByEid.end() && playout->second.binding == body.playoutBinding)
-            g_playoutByEid.erase(playout);
-        rptimeline::forget(body.eid, body.playoutBinding);
-        rpctrl::forget(body.eid, body.playoutBinding);
-        rpmeasure::forget(body.eid, body.playoutBinding);
-        g_bound.erase(it);
-        return true;
-    }
+    if (it->second.superseded) return retire_local(it);
     it->second.pendingDrop = reason;
     it->second.tellDrop = tell;
     if (!holders::can_stop_for_drop(it->second.eid, it->second.playoutBinding) ||
@@ -564,8 +567,9 @@ bool drop(std::unordered_map<std::string, Puppet>::iterator it, uint8_t reason, 
          it->second.eid, static_cast<unsigned long long>(it->second.writes));
     motion::body_released(it->second.key.c_str(), it->second.eid);   // WO-121: gait/combat hand the body back
     rptimeline::forget(it->second.eid, it->second.playoutBinding);
+    wo210kd::retire_fall(it->second.eid, it->second.playoutBinding);
     rpmeasure::forget(it->second.eid, it->second.playoutBinding);
-    timelineactions::forget(it->second.eid);
+    timelineactions::forget(it->second.eid, it->second.playoutBinding);
     rpctrl::forget(it->second.eid, it->second.playoutBinding);
     if (tell) notify_drop(reason, it->second.name);
     if (reason == kNotLiving) {   // WO-147: remembered for the hit gate (a ragdoll is a moment, not a release)
@@ -1661,13 +1665,25 @@ void tick() {
     }
     for (auto it = g_bound.begin(); it != g_bound.end();) {
         auto body = it++;
-        if (pipeClosed) drop(body, kPipeClosed, false);
-        else if (body->second.pendingDrop != kOk) {
+        if (body->second.strictReleasePending && !body->second.superseded) {
+            const auto& p = body->second;
+            const auto stamp = loadsequence::stamp();
+            if (!loadsequence::allows(stamp, loadsequence::Access::Live)) continue;
+            void* current = engine::entity_by_id(p.eid);
+            if (current && current != p.ent && p.acquiredWuid) {
+                const auto wuid = actions::entity_wuid(current);
+                if (wuid && wuid != p.acquiredWuid && loadsequence::stamp() == stamp &&
+                    engine::entity_by_id(p.eid) == current) retire_local(body);
+                continue;
+            }
+        }
+        if (pipeClosed || body->second.pendingDrop != kOk) {
             const auto& p = body->second;
             if (!p.superseded && p.strictReleasePending && (p.receiptLoad != loadsequence::stamp() ||
                 p.receiptConnection != pipe::observation_connection() ||
                 engine::entity_by_id(p.eid) != p.ent || !is_a(get_physics(p.ent), g_vftLiving))) continue;
-            drop(body, p.pendingDrop, p.tellDrop);
+            if (pipeClosed) drop(body, kPipeClosed, false);
+            else drop(body, p.pendingDrop, p.tellDrop);
         }
     }
     const uint64_t loadStamp = loadsequence::stamp();

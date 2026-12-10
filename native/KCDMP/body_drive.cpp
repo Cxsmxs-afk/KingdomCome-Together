@@ -632,6 +632,12 @@ bool pending(uint32_t eid, uint64_t binding) {
     return binding && it != g_drv.end() && it->second.binding == binding && it->second.request.active();
 }
 
+bool can_retire_local(uint32_t eid, uint64_t binding) {
+    const auto it = g_drv.find(eid);
+    return binding && (it == g_drv.end() || !it->second.request.active() ||
+                       (it->second.binding && it->second.binding != binding));
+}
+
 bool ready_for_rebind(uint32_t eid) {
     const auto it = g_drv.find(eid);
     return it == g_drv.end() || !it->second.request.active();

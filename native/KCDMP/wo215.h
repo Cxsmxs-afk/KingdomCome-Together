@@ -31,6 +31,7 @@ bool route_armed();      // A.0's request was found on this build (and has not f
 
 // ---- A: one bound body, one frame (main thread; npc_drive.cpp's writer asks before it writes) ----
 bool publish_route_binding(uint32_t eid, uint64_t binding);
+bool retire_replaced_binding(uint32_t eid, uint64_t binding);
 void forget_route_binding(uint32_t eid, uint64_t binding);
 
 struct RouteIn {

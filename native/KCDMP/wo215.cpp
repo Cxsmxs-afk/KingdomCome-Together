@@ -1649,6 +1649,21 @@ bool publish_route_binding(uint32_t eid, uint64_t binding) {
     return true;
 }
 
+bool retire_replaced_binding(uint32_t eid, uint64_t binding) {
+    std::lock_guard<std::mutex> lock(g_ordMu);
+    const auto slot = g_routeBindings.find(eid);
+    const auto lease = g_leases.find(eid);
+    const auto route = g_routes.find(eid);
+    if (!binding || (slot != g_routeBindings.end() && slot->second.generation == binding && slot->second.inCall) ||
+        (lease != g_leases.end() && (!lease->second.binding || lease->second.binding == binding)) ||
+        (route != g_routes.end() && route->second.binding == binding &&
+         (route->second.active || route->second.pendingSeq))) return false;
+    if (!holders::forget(eid, binding)) return false;
+    if (slot != g_routeBindings.end() && slot->second.generation == binding) g_routeBindings.erase(slot);
+    if (route != g_routes.end() && route->second.binding == binding) g_routes.erase(route);
+    return true;
+}
+
 void forget_route_binding(uint32_t eid, uint64_t binding) {
     std::lock_guard<std::mutex> lock(g_ordMu);
     auto slot = g_routeBindings.find(eid);

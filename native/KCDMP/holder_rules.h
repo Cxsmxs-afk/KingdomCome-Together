@@ -166,7 +166,8 @@ public:
     bool forget(uint32_t eid, uint64_t binding) {
         if (!binding) return false;
         const auto it = bodies_.find(eid);
-        if (it == bodies_.end() || it->second.binding != binding) return true;
+        if (it == bodies_.end()) return true;
+        if (it->second.binding != binding) return it->second.binding != 0;
         return forget(eid);
     }
 

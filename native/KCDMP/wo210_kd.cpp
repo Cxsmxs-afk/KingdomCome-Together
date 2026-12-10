@@ -397,6 +397,14 @@ bool held_down(uint32_t eid) {
     return it != g_heldAt.end() && npcdrive::now_s() - it->second <= kHeldStaleS;
 }
 
+void retire_fall(uint32_t eid, uint64_t binding) {
+    const auto it = g_follow.find(eid);
+    if (!binding || it == g_follow.end() || it->second.binding != binding) return;
+    g_kd.erase(eid);
+    g_heldAt.erase(eid);
+    g_follow.erase(it);
+}
+
 void forget(uint32_t eid) { g_kd.erase(eid); g_heldAt.erase(eid); g_follow.erase(eid); clear_buff_pose(eid); }
 
 // ---- C.1 / C.2: a body dead without the death reaction, finished the engine's way (op 142, main thread) ----------------------------

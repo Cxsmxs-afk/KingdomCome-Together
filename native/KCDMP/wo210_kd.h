@@ -31,6 +31,7 @@ void note_buff_pose(uint32_t eid, bool down);
 void clear_buff_pose(uint32_t eid);
 
 // A copy the joiner's world no longer drives (released, gone): forgotten without a call.
+void retire_fall(uint32_t eid, uint64_t binding);
 void forget(uint32_t eid);
 
 int status(char* out, int n);

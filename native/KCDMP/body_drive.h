@@ -69,6 +69,7 @@ Remote remote_frame(const RemoteIn& in, float observed[3]);
 // False while the previous controller request could still move the body.
 bool release(uint32_t eid, const char* why, uint64_t binding = 0);
 bool pending(uint32_t eid, uint64_t binding);
+bool can_retire_local(uint32_t eid, uint64_t binding);
 bool ready_for_rebind(uint32_t eid);
 // This body's gait, start and stop are the engine's own this frame (the gait inputs and the owner's walk family stay off it).
 bool driven(uint32_t eid);
