@@ -112,8 +112,11 @@ foreach ($rel in $Files) {
 foreach ($rel in $Files) {
     if ($rel -notlike '*.lua') { continue }
     $full = Join-Path $SrcRoot $rel
-    $head = [byte[]](Get-Content $full -Encoding Byte -TotalCount 3)
-    if ($head.Length -ge 3 -and $head[0] -eq 0xEF -and $head[1] -eq 0xBB -and $head[2] -eq 0xBF) {
+    $stream = [IO.File]::OpenRead($full)
+    try {
+        $hasBom = ($stream.ReadByte() -eq 0xEF -and $stream.ReadByte() -eq 0xBB -and $stream.ReadByte() -eq 0xBF)
+    } finally { $stream.Dispose() }
+    if ($hasBom) {
         Write-Host "FAILED: $rel starts with a UTF-8 BOM." -ForegroundColor Red
         Write-Host '  Lua 5.1 cannot parse it and the whole script will fail to load.'
         Write-Host '  Rewrite it without a BOM, e.g.:'
