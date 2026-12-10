@@ -608,7 +608,24 @@ struct RangedProof {
 timelineactions::Scope ranged_scope() {
     return {wo216::lifecycle_observation_stamp(), pipe::observation_connection(), p4::life_edge_tick()};
 }
+// Captured on Main when the local command accepts a bound NPC.
+struct ShotBinding {
+    uint32_t eid = 0;
+    uint64_t token = 0;
+
+    static ShotBinding capture(const std::string& name) {
+        ShotBinding result;
+        result.token = npcdrive::activity_binding(name.c_str(), result.eid);
+        return result;
+    }
+    bool current(const std::string& name) const {
+        uint32_t actual = 0;
+        return token && npcdrive::activity_binding(name.c_str(), actual) == token && actual == eid;
+    }
+};
+
 struct InFlight {
+    ShotBinding binding;
     uint32_t eid = 0; uint32_t seq = 0; int reqId = -1;
     std::string name; std::string frag;
     double started = 0; bool done = false; uint8_t result = 0xFF;
@@ -661,12 +678,13 @@ int call_request(void* ctx, void* req) {
     return id;
 }
 
-std::optional<holders::Permit> request_pose(uint32_t eid, uint16_t holdMs) {
+std::optional<holders::Permit> request_pose(uint32_t eid, uint16_t holdMs, uint64_t accepted) {
     using holders::Holder;
     const Holder old = holders::of(eid);
     const bool activity = old == Holder::Seat || old == Holder::Activity;
-    uint64_t binding = 0;
+    uint64_t binding = accepted;
     if (!activity && !npcdrive::begin_oneshot(eid, holdMs, binding)) return std::nullopt;
+    if (accepted && binding != accepted) return std::nullopt;
     auto permit = holders::may_place(eid, activity ? old : Holder::OneShot, "wo143.one_shot_pose", holders::Claim::Available, binding);
     if (!permit) return std::nullopt;
     return std::optional<holders::Permit>(std::move(permit));
@@ -676,13 +694,13 @@ std::optional<holders::Permit> request_pose(uint32_t eid, uint16_t holdMs) {
 // does it for the player; action == false: a request with no extra action (ends
 // whatever one-shot or loop the body plays). alignWuid 0 = in place.
 int request_on(uint32_t eid, bool action, const char* fragment, const char* tags, uint64_t alignWuid, uint32_t seq, char* why, size_t whyN,
-               std::string* kept = nullptr) {
+               std::string* kept = nullptr, uint64_t binding = 0) {
     why[0] = 0;
     if (!g_animArmed) { _snprintf_s(why, whyN, _TRUNCATE, "not armed"); return -3; }
     void* ctx = X::context_of(eid);
     void* obj = npc_object(eid);
     if (!ctx || !obj) { _snprintf_s(why, whyN, _TRUNCATE, "no NPC-state context"); return -3; }
-    auto permit = request_pose(eid, 300);
+    auto permit = request_pose(eid, 300, binding);
     if (!permit) { _snprintf_s(why, whyN, _TRUNCATE, "body held by another path"); return -3; }
     uint64_t noAlign = 0, noTrig = 0;
     rd64(g_invalidAlign, 0, &noAlign); rd64(g_invalidTrigger, 0, &noTrig);
@@ -753,17 +771,21 @@ bool body_paused(uint32_t eid) {
 
 // Start a one-shot (or, fragment empty, end the running one) on a body.
 int start_shot(const std::string& name, const char* frag, const char* tags, uint64_t alignWuid, bool holdBody, char* why, size_t whyN,
-               bool guard = false, RangedProof ranged = {}) {
-    void* e = ranged.token ? ranged.entity : X::entity_named(name.c_str());
+               bool guard = false, RangedProof ranged = {}, ShotBinding binding = {}) {
+    if (binding.token && !binding.current(name)) {
+        _snprintf_s(why, whyN, _TRUNCATE, "NPC binding expired");
+        return -3;
+    }
+    void* e = binding.token ? engine::entity_by_id(binding.eid) : ranged.token ? ranged.entity : X::entity_named(name.c_str());
     const uint32_t eid = e ? engine::entity_id(e) : 0;
     if (!eid) { _snprintf_s(why, whyN, _TRUNCATE, "no body named %s here", name.c_str()); return -3; }
     const uint32_t seq = ++g_seq;
     InFlight f{};
-    f.eid = eid; f.seq = seq; f.name = name; f.frag = frag ? frag : ""; f.started = now_s();
+    f.binding = binding; f.eid = eid; f.seq = seq; f.name = name; f.frag = frag ? frag : ""; f.started = now_s();
     f.ranged = ranged;
     g_flight.push_back(f);   // before the call: a synchronous callback finds it
     std::string kept;
-    const int id = request_on(eid, frag && *frag, frag, tags, alignWuid, seq, why, whyN, &kept);
+    const int id = request_on(eid, frag && *frag, frag, tags, alignWuid, seq, why, whyN, &kept, binding.token);
     InFlight& me = g_flight.back();
     if (id < 0) { g_flight.pop_back(); return id; }
     me.reqId = id; me.kept = kept;
@@ -789,7 +811,7 @@ bool change_pending(uint32_t eid) {
     int32_t v = -1;
     return ctx && copy_bytes(static_cast<char*>(ctx) + g_pendingOff, &v, sizeof v) && v != -1;
 }
-struct Deferred { std::string name, frag, tags; uint64_t alignW = 0; uint8_t flags = 0; bool stop = false; double at = 0; };
+struct Deferred { ShotBinding binding; std::string name, frag, tags; uint64_t alignW = 0; uint8_t flags = 0; bool stop = false; double at = 0; };
 std::unordered_map<uint32_t, Deferred> g_deferred;
 
 void synchronize_load(uint64_t stamp) {
@@ -809,26 +831,25 @@ std::atomic<uint32_t> c_deferred{0}, c_deferReplaced{0}, c_deferStarted{0}, c_de
 constexpr double kDeferMaxS = 3.0;
 void deferred_tick(double now) {
     for (auto it = g_deferred.begin(); it != g_deferred.end();) {
-        if (!engine::entity_by_id(it->first) || now - it->second.at > kDeferMaxS) { c_deferExpired.fetch_add(1); it = g_deferred.erase(it); continue; }
+        if (!it->second.binding.current(it->second.name) || now - it->second.at > kDeferMaxS) { c_deferExpired.fetch_add(1); it = g_deferred.erase(it); continue; }
         if (change_pending(it->first)) { ++it; continue; }
         const Deferred d = it->second;
         it = g_deferred.erase(it);
         char why[128];
-        const int id = d.stop ? start_shot(d.name, "", "", 0, false, why, sizeof why)
-                              : start_shot(d.name, d.frag.c_str(), d.tags.c_str(), d.alignW, false, why, sizeof why, (d.flags & 2) != 0 && d.alignW != 0);
+        const int id = d.stop ? start_shot(d.name, "", "", 0, false, why, sizeof why, false, {}, d.binding)
+                              : start_shot(d.name, d.frag.c_str(), d.tags.c_str(), d.alignW, false, why, sizeof why, (d.flags & 2) != 0 && d.alignW != 0, {}, d.binding);
         if (id >= 0) c_deferStarted.fetch_add(1);
         else logf("WO143-SHOT %s '%s' (waited for the copy's own change) not started: %s", d.name.c_str(), d.frag.c_str(), why);
     }
 }
 // true: deferred (the caller answers ok with request id 0)
-bool defer_if_pending(const std::string& nm, const std::string& frag, const std::string& tags, uint64_t alignW, uint8_t flags, bool stop) {
+bool defer_if_pending(const std::string& nm, const std::string& frag, const std::string& tags, uint64_t alignW, uint8_t flags, bool stop, ShotBinding binding) {
     if (!wo210::on(wo210rules::kBitOneRequest)) return false;
-    void* e = X::entity_named(nm.c_str());
-    const uint32_t eid = e ? engine::entity_id(e) : 0;
-    if (!eid || !change_pending(eid)) return false;
+    const uint32_t eid = binding.eid;
+    if (!binding.token || !change_pending(eid)) return false;
     auto ins = g_deferred.try_emplace(eid);
     if (!ins.second) c_deferReplaced.fetch_add(1);
-    ins.first->second = Deferred{nm, frag, tags, alignW, flags, stop, now_s()};
+    ins.first->second = Deferred{binding, nm, frag, tags, alignW, flags, stop, now_s()};
     const uint32_t k = c_deferred.fetch_add(1) + 1;
     if (k <= 20 || k % 100 == 0)
         logf("WO210-REQ npc=%s '%s': its context still processes a change of its own -- asked when it is free (one pending request per copy) [n=%u]",
@@ -836,11 +857,11 @@ bool defer_if_pending(const std::string& nm, const std::string& frag, const std:
     return true;
 }
 
-bool tick_body(uint32_t eid) {
+bool tick_body(uint32_t eid, uint64_t binding = 0) {
     void* obj = npc_object(eid);
     void* ctx = X::context_of(eid);
     if (!obj || !ctx) return false;
-    auto permit = request_pose(eid, 1);
+    auto permit = request_pose(eid, 1, binding);
     if (!permit) return false;
     const bool pre = fcall_void(g_ctxPreUpdate, ctx);
     const bool exec = fcall_void(g_execUpdate, static_cast<void*>(static_cast<char*>(obj) + kObjExec));
@@ -852,6 +873,10 @@ bool tick_body(uint32_t eid) {
 void flight_tick(double now) {
     for (auto it = g_flight.begin(); it != g_flight.end();) {
         InFlight& f = *it;
+        if (f.binding.token && !f.binding.current(f.name)) {
+            it = g_flight.erase(it);
+            continue;
+        }
         void* entity = engine::entity_by_id(f.eid);
         if (f.ranged.token && (f.ranged.entity != entity || !(f.ranged.scope == ranged_scope()) || !npcdrive::is_bound_eid(f.eid))) {
             timelineactions::observed(f.ranged.token, false);
@@ -866,7 +891,7 @@ void flight_tick(double now) {
         const double minGap = g_tickHz.load() > 0 ? 1.0 / g_tickHz.load() : 0.0;
         if (!f.done && !expired && f.ticked && now - f.lastTick >= minGap && engine::entity_by_id(f.eid)) {
             f.lastTick = now;
-            if (tick_body(f.eid)) { ++f.ticks; c_ticks.fetch_add(1); }
+            if (tick_body(f.eid, f.binding.token)) { ++f.ticks; c_ticks.fetch_add(1); }
         }
         // WO-201 B9: a paused copy's one-shot that never started anything of its own in kPlayCheckS (the field: 734 of 1,363 gave up
         // only after 15 s, each tick re-planning the body -- a lumberjack's copy shown without its woodchopping can never play its chop)
@@ -889,7 +914,7 @@ void flight_tick(double now) {
                          f.frag.c_str(), std::sqrt(dx * dx + dy * dy + dz * dz));
                     f.done = true; f.result = kResultMovedAway;
                     char why[96];
-                    request_on(f.eid, false, "", "", 0, ++g_seq, why, sizeof why);
+                    request_on(f.eid, false, "", "", 0, ++g_seq, why, sizeof why, nullptr, f.binding.token);
                     if (g_minigameHolds.erase(f.eid)) npcdrive::set_activity_hold(f.eid, false);
                 }
             }
@@ -1443,14 +1468,16 @@ uint8_t handle(const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t
             if (g) { alignW = X::wuid_of(g); if (!alignW) { logf("WO143-SHOT %s '%s': the object is not in this world, skipped", nm.c_str(), frag.c_str()); return kRNotFound; } }
             char why[128];
             c_shotsIn.fetch_add(1);
-            if (!avatar && defer_if_pending(nm, frag, tags, alignW, flags, false)) {   // WO-210 H.1
+            const ShotBinding binding = avatar ? ShotBinding{} : ShotBinding::capture(nm);
+            if (!avatar && !binding.token) return kRNotFound;
+            if (!avatar && defer_if_pending(nm, frag, tags, alignW, flags, false, binding)) {   // WO-210 H.1
                 std::memset(out, 0, 4); *outLen = 4;
                 return kROk;
             }
             // a copy is never held for its one-shot: the host's stream already carries the aligned place (J3: the
             // innkeeper, held for an aligned table cleaning, walked off under the tick on her own pending walk and
             // was snapped back); an avatar's aligned minigame entry holds through op 9
-            const int id = start_shot(nm, frag.c_str(), tags.c_str(), alignW, false, why, sizeof why, (flags & 2) != 0 && alignW != 0);
+            const int id = start_shot(nm, frag.c_str(), tags.c_str(), alignW, false, why, sizeof why, (flags & 2) != 0 && alignW != 0, {}, binding);
             if (id < 0) logf("WO143-SHOT %s '%s' tags '%s' not started: %s", nm.c_str(), frag.c_str(), tags.c_str(), why);
             const uint32_t u = static_cast<uint32_t>(id);
             out[0] = static_cast<uint8_t>(u); out[1] = static_cast<uint8_t>(u >> 8); out[2] = static_cast<uint8_t>(u >> 16); out[3] = static_cast<uint8_t>(u >> 24);
@@ -1493,9 +1520,12 @@ uint8_t handle(const uint8_t* body, size_t len, uint8_t* out, size_t cap, size_t
             std::string nm; size_t at = 0;
             if (!name_at(1, &nm, &at) || nm.empty() || len != at) return kRBadRequest;
             if (!g_animArmed) return kRNotArmed;
-            if (std::strncmp(nm.c_str(), "kcd2mp_", 7) != 0 && defer_if_pending(nm, "", "", 0, 0, true)) return kROk;   // WO-210 H.1
+            const bool avatar = !std::strncmp(nm.c_str(), "kcd2mp_", 7);
+            const ShotBinding binding = avatar ? ShotBinding{} : ShotBinding::capture(nm);
+            if (!avatar && !binding.token) return kRNotFound;
+            if (!avatar && defer_if_pending(nm, "", "", 0, 0, true, binding)) return kROk;   // WO-210 H.1
             char why[128];
-            const int id = start_shot(nm, "", "", 0, false, why, sizeof why);
+            const int id = start_shot(nm, "", "", 0, false, why, sizeof why, false, {}, binding);
             if (id < 0) logf("WO143-SHOT %s stop not requested: %s", nm.c_str(), why);
             return id >= 0 ? kROk : kRFailed;
         }
