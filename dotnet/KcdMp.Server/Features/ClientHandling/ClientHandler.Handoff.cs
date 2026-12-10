@@ -7,23 +7,30 @@ namespace KcdMp.Server.Features.ClientHandling;
 
 public partial class ClientHandler
 {
-    // Offline sequencing preview only. Registration is a host assertion, not a body readback.
+    // Offline sequencing preview. No wire handler supplies an authenticated body binding.
     internal readonly record struct NpcNetId(ulong Value);
     internal readonly record struct PreviewOwner(Guid Relay, Guid HostRun, uint World, NpcNetId Npc, ulong Epoch);
     internal readonly record struct HandoffTicket(PreviewOwner From, ulong Generation);
-    private sealed record PendingHandoff(HandoffTicket Ticket, ClientSession Candidate, long Start, TimeSpan Lifetime, bool Quiesced);
+    private sealed record PendingHandoff(HandoffTicket Ticket, ClientSession Candidate, long Start, TimeSpan Lifetime, bool Quiesced, bool Taken);
     private sealed class PreviewNpc(PreviewOwner owner, ClientSession session)
     {
         public PreviewOwner Owner = owner;
         public ClientSession? Session = session;
         public PendingHandoff? Pending;
+        public HandoffTicket? Recovery;
+        public ClientSession? PreviousOwner;
         public void AbandonPending()
         {
-            if (Pending?.Quiesced == true) Session = null;
+            if (Pending is { Quiesced: true } stopped)
+            {
+                Recovery = stopped.Ticket;
+                PreviousOwner = Session;
+                Session = null;
+            }
             Pending = null;
         }
 
-        public void Fence() { Session = null; Pending = null; }
+        public void Fence() { Session = null; Pending = null; PreviousOwner = null; Recovery = null; }
     }
 
     private readonly Dictionary<NpcNetId, PreviewNpc> _previewNpcs = new();
@@ -46,7 +53,7 @@ public partial class ClientHandler
         if (client == _sessionHost) { _previewNpcs.Clear(); return; }
         foreach (var npc in _previewNpcs.Values)
         {
-            if (npc.Session == client)
+            if (npc.Session == client || npc.PreviousOwner == client)
             {
                 npc.Fence();
                 if (_sessionHost is { } host && PreviewHost(host, npc.Owner.World) &&
@@ -73,15 +80,35 @@ public partial class ClientHandler
             _previewBegun - _previewCommits - _previewAborts - pending, pending != 0);
     }
 
-    internal PreviewOwner? RegisterPreviewNpc(ClientSession host, uint world, NpcNetId id)
+    internal enum PreviewDecision { Accepted, UnknownNpc, NotOwner, StaleEpoch, Fenced, WrongPhase, BodyUnverified }
+
+    internal PreviewDecision RegisterPreviewNpc(ClientSession host, uint world, NpcNetId id)
     {
         lock (_lock)
         {
-            if (!PreviewHost(host, world) || id.Value == 0 || _previewNpcs.ContainsKey(id) ||
-                _previewNpcs.Count >= 4096 || _previewSerial == ulong.MaxValue) return null;
-            var owner = new PreviewOwner(RosterInstance, host.AnnouncedRunId, world, id, ++_previewSerial);
-            _previewNpcs.Add(id, new(owner, host));
-            return owner;
+            if (!PreviewHost(host, world)) return PreviewDecision.NotOwner;
+            return PreviewDecision.BodyUnverified;
+        }
+    }
+
+    internal PreviewDecision RecoverHandoff(ClientSession sender, HandoffTicket ticket, bool reclaim, out PreviewOwner owner)
+    {
+        lock (_lock)
+        {
+            owner = default;
+            if (!_previewNpcs.TryGetValue(ticket.From.Npc, out var npc)) return PreviewDecision.UnknownNpc;
+            Expire(npc);
+            if (npc.Owner != ticket.From) return PreviewDecision.StaleEpoch;
+            if (npc.Recovery is not { } stopped) return PreviewDecision.WrongPhase;
+            if (ticket != stopped) return PreviewDecision.StaleEpoch;
+            if (_sessionHost is not { } host || !PreviewHost(host, ticket.From.World) ||
+                host.AnnouncedRunId != ticket.From.HostRun || !PreviewReady(sender) ||
+                sender != (reclaim ? host : npc.PreviousOwner)) return PreviewDecision.NotOwner;
+            if (_previewSerial == ulong.MaxValue) return PreviewDecision.Fenced;
+            npc.Fence();
+            npc.Session = sender;
+            owner = npc.Owner = ticket.From with { Epoch = ++_previewSerial };
+            return PreviewDecision.Accepted;
         }
     }
 
@@ -95,7 +122,8 @@ public partial class ClientHandler
             if (npc.Owner != owner || npc.Pending != null || npc.Session is null || npc.Session == candidate ||
                 !PreviewReady(npc.Session)) return null;
             var ticket = new HandoffTicket(owner, ++_previewSerial);
-            npc.Pending = new(ticket, candidate, PreviewClock.GetTimestamp(), lifetime, false);
+            npc.Pending = new(ticket, candidate, PreviewClock.GetTimestamp(),
+                lifetime > TimeSpan.FromSeconds(2) ? TimeSpan.FromSeconds(2) : lifetime, false, false);
             ++_previewBegun;
             return ticket;
         }
@@ -120,11 +148,24 @@ public partial class ClientHandler
         }
     }
 
+    internal PreviewDecision TakenHandoff(ClientSession sender, HandoffTicket ticket)
+    {
+        lock (_lock)
+        {
+            if (!_previewNpcs.ContainsKey(ticket.From.Npc)) return PreviewDecision.UnknownNpc;
+            if (CurrentPreview(ticket) is not { Pending: { } p } npc) return PreviewDecision.StaleEpoch;
+            if (p.Candidate != sender) return PreviewDecision.NotOwner;
+            if (!p.Quiesced || p.Taken) return PreviewDecision.WrongPhase;
+            npc.Pending = p with { Taken = true };
+            return PreviewDecision.Accepted;
+        }
+    }
+
     internal bool CommitHandoff(ClientSession sender, HandoffTicket ticket)
     {
         lock (_lock)
         {
-            if (CurrentPreview(ticket) is not { Pending: { Quiesced: true } p } npc || sender != _sessionHost) return false;
+            if (CurrentPreview(ticket) is not { Pending: { Quiesced: true, Taken: true } p } npc || sender != _sessionHost) return false;
             npc.Session = p.Candidate;
             npc.Owner = ticket.From with { Epoch = ticket.Generation };
             npc.Pending = null;
