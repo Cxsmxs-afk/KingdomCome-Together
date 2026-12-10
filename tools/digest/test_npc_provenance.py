@@ -37,12 +37,17 @@ class AuditTests(unittest.TestCase):
 
     def test_guest_lua_witness_stays_separate(self):
         row = ("[KCD2-MP] MP-NPC-DIST role=guest session=1 gen=2 rev=3 npc=Bandit_A "
-               "expected=abc/123 state=readable sample_eid=E tracked_name=0 "
+               "expected=12345678-1234-1234-1234-123456789abc/0123456789abcdef state=readable sample_eid=E tracked_name=0 "
                "puppet_eid_match=1 parked_name_record=0 standin=exact-owned token=sample")
         with tempfile.TemporaryDirectory() as directory:
             lua = Path(directory, "kcd.log")
             for line, expected in ((row, "exact-owned"), (row.replace("guest", "host"), "unconfirmed"),
                                    (row.replace("token=sample", "token=-"), "unconfirmed"),
+                                   (row.replace("0123456789abcdef", "123"), "unconfirmed"),
+                                   (row.replace("0123456789abcdef", "0" * 16), "unconfirmed"),
+                                   (row.replace("12345678-1234-1234-1234-123456789abc",
+                                                "00000000-0000-0000-0000-000000000000"), "unconfirmed"),
+                                   (row.replace("sample_eid=E", "sample_eid=oops"), "unconfirmed"),
                                    (row.replace("Bandit_A", "Bandit_B"), "unconfirmed")):
                 with self.subTest(line=line):
                     lua.write_text(line, encoding="utf-8")

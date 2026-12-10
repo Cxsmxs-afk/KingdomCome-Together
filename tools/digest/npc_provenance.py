@@ -15,6 +15,7 @@ BUILD = re.compile(r"\bKCDMP\.dll attached, pid=[0-9]+ build=(\S+)$")
 MARKER = re.compile(r"(?<!\S)MP-NPCPROV ")
 NAME = re.compile(r"[a-zA-Z0-9_-]{1,63}")
 GUID = re.compile(r"[0-9a-f]{16}")
+LUA_EXPECTED = re.compile(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/([0-9a-f]{16})")
 MISSING = "missing"
 OBSERVED_FIELDS = ("eid", "wuid", "body_guid", "body_guid_str", "by_guid_ok",
                    "load_gen", "local_control_stamp", "rebind")
@@ -135,7 +136,13 @@ def lua_observation(lines, number, name):
         fields = tokens(payload) if marker else {}
         required = {"role": "guest", "npc": name, "state": "readable",
                     "puppet_eid_match": "1", "standin": "exact-owned"}
-        exact = (all(fields.get(key) == value for key, value in required.items())
+        # readIdentity emits a nonzero shared Soul plus the four nonzero-as-a-group
+        # body words. Matching their format only validates the local log record.
+        identity = LUA_EXPECTED.fullmatch(fields.get("expected", ""))
+        eid = fields.get("sample_eid", "")
+        exact = (identity is not None and identity[1].replace("-", "").strip("0")
+                 and identity[2].strip("0") and re.fullmatch(r"[0-9a-fA-F]+", eid)
+                 and eid.strip("0") and all(fields.get(key) == value for key, value in required.items())
                  and all(fields.get(key) not in (None, "-", "missing", "nil")
                          for key in ("token", "session", "gen", "rev", "expected", "sample_eid")))
         return {"line": number, "reported_standin": "exact-owned" if exact else "unconfirmed"}
