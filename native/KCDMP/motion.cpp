@@ -362,7 +362,7 @@ void on_update_tags(void* actor) {
 // sender's requested velocity), so they are classed (gait::speed_class).
 
 // Pending avatar events (pipe thread -> main thread).
-struct PendingEvent { uint8_t kind; uint32_t eid; uint64_t binding = 0; };
+struct PendingEvent { uint8_t kind; uint32_t eid; uint64_t binding = 0, connection = 0; };
 std::mutex g_evMutex;
 std::vector<PendingEvent> g_events;
 struct FigureJump { uint64_t binding; void* ent = nullptr; double acceptedAt = 0; bool airborne = false; };
@@ -1611,8 +1611,9 @@ uint8_t on_avatar_event(const uint8_t* body, size_t len) {
     PendingEvent e{ body[0], 0 };
     std::memcpy(&e.eid, body + 1, 4);
     if (e.kind == 1) {
+        e.connection = pipe::observation_connection();
         e.binding = wo215::published_binding(e.eid);
-        if (!e.binding) return 5;
+        if (!e.connection || !e.binding) return 5;
     }
     std::lock_guard<std::mutex> lock(g_evMutex);
     if (g_events.size() < 64) g_events.push_back(e);
@@ -2034,10 +2035,10 @@ void tick() {
         // Only this attached figure's current actor may receive the request.
         if (!ent || it == g_bodies.end() || !it->second.avatar || it->second.ent != ent) continue;
         Body& b = it->second;
-        if (!current_jump_binding(e.eid, e.binding)) continue;
+        if (e.connection != pipe::observation_connection() || !current_jump_binding(e.eid, e.binding)) continue;
         if (holders::of(e.eid) == holders::Holder::Driver) {
             const auto scope = jump_scope(e.eid, ent);
-            if (scope.actor == b.actor && scope.actor && scope.connection)
+            if (scope.actor == b.actor && scope.actor && scope.connection == e.connection)
                 g_deferredJumps.try_emplace(e.eid, DeferredJump{e.binding, scope, now + remote::kJumpHandoverS});
         } else {
             launch_stream_jump(b, ent, now, e.binding);

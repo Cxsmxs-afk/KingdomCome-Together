@@ -610,17 +610,20 @@ timelineactions::Scope ranged_scope() {
 }
 // Captured on Main when the local command accepts a bound NPC.
 struct ShotBinding {
+    uint64_t connection = 0;
     uint32_t eid = 0;
     uint64_t token = 0;
 
     static ShotBinding capture(const std::string& name) {
         ShotBinding result;
+        result.connection = pipe::observation_connection();
+        if (!result.connection) return result;
         result.token = npcdrive::activity_binding(name.c_str(), result.eid);
         return result;
     }
     bool current(const std::string& name) const {
         uint32_t actual = 0;
-        return token && npcdrive::activity_binding(name.c_str(), actual) == token && actual == eid;
+        return token && connection == pipe::observation_connection() && npcdrive::activity_binding(name.c_str(), actual) == token && actual == eid;
     }
 };
 

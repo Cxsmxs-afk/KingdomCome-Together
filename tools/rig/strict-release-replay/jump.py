@@ -17,7 +17,8 @@ code = """
 #include <string>
 using namespace kcdmp;
 namespace remote=kcdmp::motion::remote;
-uint64_t token=1;
+uint64_t token=1, connection=1;
+namespace kcdmp::pipe {uint64_t observation_connection(){return connection;}}
 int calls=0;
 int entity, actor;
 namespace engine { void* entity_by_id(uint32_t){return &entity;} }
@@ -47,9 +48,10 @@ int main(int argc,char**argv){
     auto result=on_avatar_event(frame,5);
     if(scenario=="missing")return !result || !g_events.empty();
     if(result || g_events.size()!=1)return 1;
+    if(scenario=="connection")++connection;
     if(scenario=="before-main")++token;
     tick();
-    if(scenario=="before-main")return !g_deferredJumps.empty() || calls;
+    if(scenario=="before-main" || scenario=="connection")return !g_deferredJumps.empty() || calls;
     if(g_deferredJumps.size()!=1 || calls)return 1;
     if(scenario=="before-submit")++token;
     holders::owner=holders::Holder::Writer;
@@ -60,6 +62,6 @@ int main(int argc,char**argv){
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp)/"jump"
     subprocess.run([os.environ.get("CXX","c++"),"-std=c++17","-I",str(root/"native/KCDMP"),"-x","c++","-","-o",str(exe)],input=code,text=True,check=True)
-    failures=[s for s in ("own","before-main","before-submit","missing") if subprocess.run([exe,s]).returncode]
-    print("Jump queue:", failures or "4/4 passed")
+    failures=[s for s in ("own","before-main","before-submit","missing","connection") if subprocess.run([exe,s]).returncode]
+    print("Jump queue:", failures or "5/5 passed")
     raise SystemExit(bool(failures))

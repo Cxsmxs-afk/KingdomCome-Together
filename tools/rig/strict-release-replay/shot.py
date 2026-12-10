@@ -20,7 +20,8 @@ code = r"""
 #include <string>
 using namespace std;
 using namespace kcdmp;
-uint64_t token=1;
+uint64_t token=1, connection=1;
+namespace kcdmp::pipe {uint64_t observation_connection(){return connection;}}
 bool pending=true;
 uint32_t calls=0;
 
@@ -72,16 +73,17 @@ int main(int argc,char**argv){
         holders::t.forget(42);
         holders::t.select(42,h,0,++token);
     }
+    if(scenario=="connection")++connection;
     pending=false;
     deferred_tick(1);
-    return !g_deferred.empty() || calls!=(scenario=="replacement"?0:1);
+    return !g_deferred.empty() || calls!=((scenario=="replacement" || scenario=="connection")?0:1);
 }
 """
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp)/"shot"
     subprocess.run([os.environ.get("CXX","c++"),"-std=c++17","-I",str(root/"native/KCDMP"),"-x","c++","-","-o",str(exe)],input=code,text=True,check=True)
     failures=[]
-    for case in ("seat","activity","replacement","missing"):
+    for case in ("seat","activity","replacement","missing","connection"):
         if subprocess.run([exe,case]).returncode: failures.append(case)
-    print("WO143:",failures or "4/4 passed")
+    print("WO143:",failures or "5/5 passed")
     raise SystemExit(bool(failures))
