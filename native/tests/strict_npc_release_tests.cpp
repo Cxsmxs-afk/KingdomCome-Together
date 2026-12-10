@@ -2,8 +2,17 @@
 // Standalone portable test: c++ -std=c++17 strict_npc_release_tests.cpp
 #include "../KCDMP/npc_strict_release.h"
 #include <cstdlib>
+#include <initializer_list>
 using namespace kcdmp::npcdrive;
 int main() {
+    BindRequest entry{};
+    for (bool on : {false, true}) {
+        entry.on = on;
+        entry.strict = false;
+        if (binding_request_admitted(entry, 17) || !binding_request_admitted(entry, 0)) return 1;
+        entry.strict = true;
+        if (binding_request_admitted(entry, 17) == on || !binding_request_admitted(entry, 0)) return 1;
+    }
     int first{}, replacement{};
     struct Body {
         uint64_t receipt, receiptLoad, receiptConnection;

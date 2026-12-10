@@ -1416,8 +1416,11 @@ uint8_t bind_main(const BindRequest& req, uint64_t* accepted) {
         !loadsequence::allowed(req.readerLoad, req.readerLoad, loadsequence::Access::Live)))
         return kEntityGone;
     const std::string key = lower(req.name);
+    auto bound = g_bound.find(key);
+    if (bound != g_bound.end() && !binding_request_admitted(req, bound->second.receipt))
+        return kOwnerBusy;
     if (!req.on) {
-        auto it = g_bound.find(key);
+        auto it = bound;
         if (req.strict) {
             auto result = strict_release(req, it == g_bound.end() ? nullptr : &it->second,
                 [](uint32_t eid) { return engine::entity_by_id(eid); },
@@ -1439,7 +1442,7 @@ uint8_t bind_main(const BindRequest& req, uint64_t* accepted) {
     }
     if (req.strict && g_lastBindingReceipt == UINT64_MAX) return kTableFull;
     auto issueReceipt = [&](Puppet& p) {
-        if (!req.strict) { p.receipt = 0; return; }
+        if (!req.strict) return;
         p.receiptLoad = req.readerLoad;
         p.receiptConnection = req.readerConnection;
         *accepted = p.receipt = ++g_lastBindingReceipt;
