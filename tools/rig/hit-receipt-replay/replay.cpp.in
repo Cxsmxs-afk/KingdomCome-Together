@@ -1,0 +1,140 @@
+// Test-only prototype. No engine pointers cross a process or get dereferenced after capture.
+#include "wo165_rules.h"
+#include "wo173_rules.h"
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <vector>
+#include <string>
+using namespace kcdmp;
+using namespace wo173rules;
+struct Subject {
+    unsigned eid;
+    const void* entity;
+    const void* combat;
+    uint64_t binding,wuid,load,life,connection;
+    bool matches(const Subject& b) const {
+        return entity && combat && eid && binding && wuid && load && connection &&
+            eid==b.eid && entity==b.entity && combat==b.combat && binding==b.binding &&
+            wuid==b.wuid && load==b.load && life==b.life && connection==b.connection;
+    }
+};
+int a,actorA,b,actorB;
+Subject current{42,&a,&actorA,10,100,1,0,1};
+struct Puppet {bool superseded=false; int pendingDrop=0; void* ent=nullptr;
+    uint64_t acquiredWuid=0,acquiredLoad=0;uint32_t eid=0;uint64_t playoutBinding=0;};
+constexpr int kOk=0;
+std::map<std::string,Puppet> g_bound;
+std::string lower(const char* name){return name;}
+namespace engine {const void* entity_by_id(uint32_t eid){return eid==current.eid?current.entity:nullptr;}}
+namespace actions {uint64_t entity_wuid(void* ent){return current.entity==ent?current.wuid:0;}}
+namespace loadsequence {uint64_t stamp(){return current.load;}
+bool old_generation(uint64_t a,uint64_t b){return a!=b;}}
+@BINDING@
+Subject capture(const char* key) {
+    auto result=current;
+    result.binding=activity_binding(key,result.eid);
+    return result;
+}
+struct Receipt { Subject subject{}; uint64_t id=0,deadline=0; } pending;
+uint64_t serial=0, delivered=0,nowTick=1;
+bool supported=true,window=true,seen=true,returned=true,blocked=false,changeDuringCall=false;
+unsigned calls=0,writes=0;
+bool consume(uint64_t id) {
+    if(!id || id!=pending.id)return false;
+    const auto ticket=pending;
+    pending={}; // matching requests are single-use even on refusal
+    if(!supported || nowTick>=ticket.deadline || !ticket.subject.matches(capture("same")))return false;
+    ++writes; return true;
+}
+namespace wo163 {constexpr int kROk=0;}
+namespace wo178 {bool hold_on(){return true;}}
+namespace wo166 {bool striking_recently(unsigned){return window;}}
+namespace kcdmp::wo178rules {constexpr double kHoldS=1;bool should_hold(bool on,bool,double){return on;}}
+std::atomic<bool> g_reactOn{false},g_reactFaulted{false};
+void logf(const char*,...){}
+void switch_off(const char*){}
+double now_s(){return 0;}
+namespace kcdmp::wo165 {
+enum {kOk=0,kFault=1,kFlagSkipFilter=1,kFlagIntended=2,kFlagReact=4};
+struct Request {unsigned attackerEid{},victimEid{},flags{}; int fields{}; bool strikeForCall{}; Subject origin{};};
+struct Result {int reason=kOk;Outcome outcome=Outcome::None;};
+const char* reason_name(int){return "";}
+bool call_process(int,int,void*,uint8_t* input,uint8_t* flags,bool* ret){
+    const void* target=nullptr;std::memcpy(&target,input+0x10,sizeof target);
+    if(target!=current.combat)std::abort();
+    ++calls;*ret=returned;flags[0]=blocked;
+    if(changeDuringCall)++g_bound.at("same").playoutBinding;
+    return true;
+}
+Result replay(const Request& rq){
+    Result res;const Subject atCall=capture("same");
+    uint8_t hitIn[kHitInBytes]{},flags[kFlagsBytes]{},details[kDetailsBytes]{},sub[kSubHitBytes]{};
+    auto* vCa=const_cast<void*>(atCall.combat);bool ownBlock=false;
+    @INPUT@
+    int g_fnProcess=0,rpg=0;void* result=nullptr;bool ok=false,ret=false;
+    @CALL@
+    struct {bool seen;uint8_t rec[0x90];}cap{seen,{}};
+    @OUTCOME@
+    if(supported && ok && res.outcome==Outcome::Hit && rq.victimEid==atCall.eid &&
+       rq.origin.matches(atCall) && atCall.matches(capture("same"))){
+        pending={atCall,++serial,nowTick+10}; // fixture units only
+        delivered=pending.id;
+    }
+    return res;
+}}
+struct Held {std::vector<uint8_t> body;double t0;uint32_t id,avatarEid; Subject origin;};
+std::vector<Held> g_held;
+std::map<uint32_t,std::vector<uint8_t>> g_heldDone;
+std::atomic<unsigned> c_held{},c_heldEngine{},c_heldRaw{},c_heldOther{};
+uint32_t g_heldSeq=0;
+uint8_t do_real_hit(const uint8_t*,size_t,uint8_t* out,size_t,size_t* outLen,bool mayHold,bool* held,double,const Subject& origin){
+    auto fb=window?Fallback::None:Fallback::NoSwingWindow;
+    @HOLD@
+    const uint32_t avatarEid=1,veid=current.eid;
+    const int f=0;bool strikeForCall=false;std::string name="same";
+    @ENGINE@
+    out[0]=fb==Fallback::None;*outLen=33;return wo163::kROk;
+}
+int submit(const Subject& origin){
+    uint8_t packet[40]{},result[33]{};packet[34]=1;
+    auto* body=packet;size_t len=sizeof packet,cap=sizeof result,written=0;
+    auto* out=result;auto* outLen=&written;
+    @HELD_ENTRY@
+    return wo163::kROk;
+}
+@DRAIN@
+int main(){
+    unsigned tests=0;
+    for(int deferred=0;deferred<=1;++deferred)for(int n=0;n<15;++n){
+        current={42,&a,&actorA,10,100,1,0,1};
+        g_bound["same"]={false,0,&a,100,1,42,10};
+        Subject admitted=capture("same");
+        supported=n!=1;seen=n!=2;returned=n!=3;blocked=n==4;changeDuringCall=n==5;
+        if(n==6)admitted.binding=0;
+        window=!deferred;writes=calls=0;pending={};delivered=0;nowTick=1;
+        submit(admitted);
+        if(deferred){
+            if(g_held.size()!=1 || delivered || calls)return 1;
+            if(n==7){current={42,&b,&actorB,11,101,1,0,1};g_bound["same"]={false,0,&b,101,1,42,11};}
+            window=true;tick_held(.5);
+            if(!g_held.empty())return 2;
+        }
+        if(calls!=1)return 3;
+        const bool issued=n==0 || (n==7&&!deferred) || n>=8;
+        if(bool(delivered)!=issued)return 4;
+        if(n==8)current={42,&b,&actorB,11,101,1,0,1};
+        if(n==9)++current.load;
+        if(n==10)++current.connection;
+        if(n==11)++current.life;
+        if(n==12)nowTick=11;
+        if(n==13)++current.wuid;
+        if(n==14)++g_bound.at("same").playoutBinding;
+        if(consume(delivered+1))return 5;
+        const bool expect=n==0 || (n==7&&!deferred);
+        if(consume(delivered)!=expect || consume(delivered) || writes!=unsigned(expect))return 6;
+        ++tests;
+    }
+    std::printf("WO173 receipt prototype: %u cases passed\n",tests);
+}
